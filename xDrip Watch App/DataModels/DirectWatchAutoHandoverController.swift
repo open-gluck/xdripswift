@@ -97,8 +97,8 @@ extension DirectWatchAutoHandover {
     /// The mode is off and its last request is cancelled, so the Watch can no longer take the sensor.
     var onStopped: () -> Void = {}
     var battery: () -> String = { "" }
-    /// False while the Watch collects in another way.
-    var isAllowed: () -> Bool = { true }
+    /// False while the Watch collects in another way, and nil while that can't be read.
+    var isAllowed: () -> Bool? = { true }
     var sleep: (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 
     private(set) var saved: Saved?
@@ -161,7 +161,7 @@ extension DirectWatchAutoHandover {
         guard let record = saved?.record else { return nil }
         guard isEnabled else { return .off }
         guard record.peripheralID != nil, !isSensorUnknown else { return .notMet }
-        guard record.anchor != nil else { return .ageUnknown }
+        guard record.anchor != nil, saved?.alerts != nil else { return .ageUnknown }
         switch record.phase {
         case .holding: return .holding
         case .released: return .released
@@ -189,26 +189,26 @@ extension DirectWatchAutoHandover {
 
     // MARK: - On and off
 
-    /// Call once at launch. `isAllowed` is false while another Watch collection is set up.
-    func launch(isAllowed: Bool) {
+    /// Call at launch, and again when `isAllowed` is known. It is false while another Watch collection is set up.
+    func launch(isAllowed: Bool?) {
         if loadFailed { write("OFF, the saved state could not be read") }
-        guard let saved else { return }
+        guard let saved, let isAllowed else { return }
         if isEnabled, !isAllowed { return turnOff("another Watch collection is set up") }
         guard isEnabled || saved.mayHavePendingRequest else { return }
         write("app started, \(isEnabled ? saved.record.phase.rawValue : "off, cancelling the pending request")")
         startRadio()
     }
 
-    func turnOn(_ record: Auto.WatchRecord, alerts: Alerts? = nil, adjustment: WatchCollectionAdjustment? = nil,
-                uploadRevision: Double? = nil, settingsAt: Date? = nil) -> Bool {
+    /// `next` must be complete, because the radio can use it at once, and a relaunch continues with it.
+    func turnOn(_ next: Saved) -> Bool {
         if isEnabled { turnOff("replaced") }
         // Also one that is still waiting to cancel. It would never use the new sensor.
         endRadio()
-        let mayHavePendingRequest = saved?.mayHavePendingRequest ?? false
-        guard save(Saved(record: record, mayHavePendingRequest: mayHavePendingRequest, alerts: alerts, adjustment: adjustment,
-                         uploadRevision: uploadRevision ?? saved?.uploadRevision, settingsAt: settingsAt)) else { return false }
+        var next = next
+        next.mayHavePendingRequest = saved?.mayHavePendingRequest ?? next.mayHavePendingRequest
+        guard save(next) else { return false }
         loadFailed = false
-        write("ON, \(record.canConnect ? "waiting for the sensor" : "NOT MET: the Watch has not met this sensor yet"), \(battery())")
+        write("ON, \(next.record.canConnect ? "waiting for the sensor" : "NOT MET: the Watch has not met this sensor yet"), \(battery())")
         startRadio()
         onChange()
         return true
@@ -251,13 +251,13 @@ extension DirectWatchAutoHandover {
         return message.sentAt >= settingsAt || settingsAt > now().addingTimeInterval(Auto.Limits.clockTolerance)
     }
 
-    /// `knownPeripheralID` must belong to the sensor of the message. `isAllowed` is false while the Watch collects in another way.
-    func receive(_ message: Auto.PhoneMessage, settings: Settings?, knownPeripheralID: UUID?, isAllowed: Bool) {
+    /// `knownPeripheralID` must belong to the sensor of the message. `isAllowed` is as above.
+    func receive(_ message: Auto.PhoneMessage, settings: Settings?, knownPeripheralID: UUID?, isAllowed: Bool?) {
+        guard let isAllowed else { return write("message ignored, the saved readings can't be read yet") }
         retryLoading()
         let now = now()
         let mode = message.mode
         let settings = settings.flatMap { acceptsSettings(of: message, isComplete: $0.isComplete) ? $0 : nil }
-        let settingsAt = settings?.isComplete == true ? message.sentAt : nil
         guard isAllowed || !mode.isEnabled else {
             return write("message ignored, another Watch collection is set up")
         }
@@ -267,20 +267,55 @@ extension DirectWatchAutoHandover {
             if loadFailed, abs(now.timeIntervalSince(message.sentAt)) > Auto.Limits.messageIsFreshFor {
                 return write("message ignored, it is too old to replace the state that could not be read")
             }
-            let record = Auto.WatchRecord(mode: mode, peripheralID: knownPeripheralID, anchor: message.anchor)
+            // Also for "off", because a lost request can only be cancelled with the sensor's identifier.
+            let new = adding(message, settings, knownPeripheralID, to: Saved(record: .init(mode: mode), mayHavePendingRequest: loadFailed))
             if mode.isEnabled {
-                _ = turnOn(record, alerts: settings?.alerts, adjustment: settings?.adjustment, uploadRevision: settings?.uploadRevision,
-                           settingsAt: settingsAt)
-            } else if save(Saved(record: record, mayHavePendingRequest: loadFailed)) {
+                _ = turnOn(new)
+            } else if save(new) {
                 loadFailed = false
                 startRadio()
             }
-        } else if var record = saved?.record, record.apply(mode) {
-            changeMode(to: record, isNewCollection: record.mode.generation != saved?.record.mode.generation, settings: settings,
-                       settingsAt: settingsAt)
+            return
         }
-        guard isEnabled, var next = saved, next.record.mode.generation == mode.generation else { return }
+        guard let old = saved else { return }
+        var next = old
+        let isNewer = next.record.apply(mode)
+        guard next.record.mode.generation == mode.generation else { return }
+        if !next.record.mode.isEnabled {
+            guard isNewer else { return }
+            turnOff("the iPhone turned it off")
+            // Keep the revision, so that the report confirms this message and an older one cannot turn it on again.
+            guard var off = saved else { return }
+            off.record = next.record
+            off.record.turnOff()
+            return keep(off)
+        }
+        if isNewer, !old.record.mode.isEnabled || old.record.mode.generation != mode.generation {
+            // These belong to one sensor or mode. The alerts and the upload revision stay until others arrive.
+            if old.record.mode.sensorUID != mode.sensorUID { next.adjustment = nil }
+            (next.alertsAt, next.settingsAt) = (nil, nil)
+            _ = turnOn(adding(message, settings, knownPeripheralID, to: next))
+            return
+        }
+        next = adding(message, settings, knownPeripheralID, to: next)
+        guard next != old else { return }
+        if isNewer {
+            // Only a saved revision may be confirmed. The news counts in any case.
+            guard save(next) else { return keep(adding(message, settings, knownPeripheralID, to: old)) }
+            write("settings of the iPhone changed")
+            if next.record.mode.profile != old.record.mode.profile { endRadio() }
+        } else {
+            keep(next)
+        }
+        updateRadio(next.record)
+        startRadio()
+        onChange()
+    }
 
+    /// Everything of a message except the mode itself, so that one save covers all of it.
+    private func adding(_ message: Auto.PhoneMessage, _ settings: Settings?, _ knownPeripheralID: UUID?, to old: Saved) -> Saved {
+        var next = old
+        let now = now()
         if let anchor = message.anchor { next.record.apply(anchor, at: now) }
         next.record.apply(phoneNumber: message.phoneNumber)
         if next.record.peripheralID == nil { next.record.peripheralID = knownPeripheralID }
@@ -290,25 +325,20 @@ extension DirectWatchAutoHandover {
             write("iPhone news, \(Int(now.timeIntervalSince(news.measuredAt))) s old: Bluetooth \(news.isBluetoothOn ? "on" : "off"), "
                 + "sensor link \(news.isLinkEnabled ? "on" : "off"), last own reading \(reading)")
         }
-        if let settings {
-            // The alerts of a later message stay, also when all settings arrive after it.
-            if next.alertsAt.map({ message.sentAt >= $0 || $0 > now.addingTimeInterval(Auto.Limits.clockTolerance) }) ?? true {
-                next.alerts = settings.alerts ?? next.alerts
-                next.adjustment = settings.adjustment ?? next.adjustment
-                next.alertsAt = message.sentAt
-            }
-            next.uploadRevision = settings.uploadRevision ?? next.uploadRevision
-            next.settingsAt = settingsAt ?? next.settingsAt
+        guard let settings else { return next }
+        // The alerts of a later message stay, also when all settings arrive after it.
+        if next.alertsAt.map({ message.sentAt >= $0 || $0 > now.addingTimeInterval(Auto.Limits.clockTolerance) }) ?? true {
+            next.alerts = settings.alerts ?? next.alerts
+            next.adjustment = settings.adjustment ?? next.adjustment
+            next.alertsAt = message.sentAt
         }
-        guard next != saved else { return }
-        keep(next)
-        updateRadio(next.record)
-        startRadio()
-        onChange()
+        next.uploadRevision = settings.uploadRevision ?? next.uploadRevision
+        if settings.isComplete { next.settingsAt = message.sentAt }
+        return next
     }
 
     private func updateRadio(_ record: Auto.WatchRecord) {
-        if let anchor = record.anchor { radio?.update(anchor: anchor, phoneNumber: record.phoneNumber ?? 0) }
+        if let radio, let anchor = record.anchor { radio.update(anchor: anchor, phoneNumber: highestNumber().0) }
     }
 
     /// Reading can fail for a moment, for example before the first unlock after a restart.
@@ -321,40 +351,12 @@ extension DirectWatchAutoHandover {
         onChange()
     }
 
-    private func changeMode(to record: Auto.WatchRecord, isNewCollection: Bool, settings: Settings?, settingsAt: Date?) {
-        guard var next = saved else { return }
-        guard record.mode.isEnabled else {
-            turnOff("the iPhone turned it off")
-            // Keep the revision, so that the report confirms this message and an older one cannot turn it on again.
-            guard var off = saved else { return }
-            off.record = record
-            off.record.turnOff()
-            keep(off)
-            return
-        }
-        guard isEnabled, !isNewCollection else {
-            // An adjustment belongs to one sensor.
-            let isSameSensor = record.mode.sensorUID == next.record.mode.sensorUID
-            _ = turnOn(record, alerts: settings?.alerts ?? next.alerts,
-                       adjustment: settings.map { $0.adjustment } ?? (isSameSensor ? next.adjustment : nil),
-                       uploadRevision: settings?.uploadRevision, settingsAt: settingsAt)
-            return
-        }
-        let needsNewRadio = record.mode.profile != next.record.mode.profile
-        next.record = record
-        guard save(next) else { return }
-        write("settings of the iPhone changed")
-        guard needsNewRadio, radio != nil else { return }
-        endRadio()
-        startRadio()
-    }
-
     /// Sent to the iPhone with other messages.
     func report(from defaults: UserDefaults = .standard) -> Auto.WatchReport? {
         saveAgain()
         guard let saved, !loadFailed else { return nil }
         let mode = saved.record.mode
-        let (lastNumber, isCertain) = lastNumber(from: defaults)
+        let (lastNumber, isCertain) = highestNumber(from: defaults)
         // A request that is still being cancelled could connect once more. And after a relaunch only the saved state counts.
         let isStopped = !isEnabled && !saved.mayHavePendingRequest && !needsSave && isCertain
         return Auto.WatchReport(generation: mode.generation, revision: mode.revision, isEnabled: !isStopped,
@@ -362,28 +364,18 @@ extension DirectWatchAutoHandover {
                                 needsSettings: isEnabled && saved.settingsAt == nil ? true : nil)
     }
 
-    /// The highest number this Watch used for the sensor. The settings are written later than the files, so a relaunch can lose
-    /// them. Not certain while a file can't be read.
-    private func lastNumber(from defaults: UserDefaults) -> (UInt16, isCertain: Bool) {
+    /// The highest number known for the sensor, for the radio and for the iPhone. The settings are written later than the files,
+    /// so a relaunch can lose them. Not certain while a file can't be read.
+    private func highestNumber(from defaults: UserDefaults = .standard) -> (UInt16, isCertain: Bool) {
         guard let record = saved?.record else { return (0, false) }
         let uid = record.mode.sensorUID
         // The settings belong to the sensor that the Watch used last, which can be an earlier one.
-        var highest = defaults.libreSensorUID == uid ? defaults.libreActiveSensorUnlockCount : 0
-        guard let profile = try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: record.mode.profile) else { return (highest, true) }
-        let files = [Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: profile.unlockCode).url,
-                     Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: profile.unlockCode)]
-        var isCertain = true
-        for (index, file) in files.enumerated() {
-            do {
-                let number = index == 0 ? try Auto.load(Auto.Reservation.self, from: file)?.number : try Auto.load(UInt16.self, from: file)
-                highest = max(highest, number ?? 0)
-            } catch is DecodingError {
-                // Damaged for good. The Watch counts with the sensor's age, so its numbers are not above this one.
-                let minute = record.anchor?.minute(at: now()) ?? 0
-                highest = max(highest, record.phoneNumber ?? 0, minute < 32_000 ? minute * 2 + 1 : 0)
-            } catch { isCertain = false }
-        }
-        return (highest, isCertain)
+        let known = max(record.phoneNumber ?? 0, defaults.libreSensorUID == uid ? defaults.libreActiveSensorUnlockCount : 0)
+        guard let profile = try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: record.mode.profile) else { return (known, true) }
+        guard let files = try? Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: profile.unlockCode).saved() else { return (known, false) }
+        // Damaged for good. The Watch counts with the sensor's age, so its numbers are not above this one.
+        let estimate = files.isDamaged ? (record.anchor?.minute(at: now()) ?? 0) * 2 + 1 : 0
+        return (max(known, files.highest, estimate), true)
     }
 
     /// The user doesn't allow uploads, whatever is still waiting.
@@ -411,6 +403,8 @@ extension DirectWatchAutoHandover {
         }
         guard radio == nil, var next = saved, isEnabled || next.mayHavePendingRequest else { return }
         if !isEnabled, next.record.peripheralID == nil { return requestIsGone() }
+        // Without alerts, a low could stay unnoticed.
+        if isEnabled, next.alerts == nil { return }
         // To cancel, no sensor age is needed.
         guard let id = next.record.peripheralID, let anchor = next.record.anchor ?? (isEnabled ? nil : .init(sensorMinute: 0, receivedAt: now())) else { return }
         guard let radio = makeRadio(next.record.mode.profile, id, { [weak self] in self?.log($0) }) else {
@@ -426,7 +420,7 @@ extension DirectWatchAutoHandover {
         pendingLoggedAt = nil
         self.radio = radio
         radio.onEvent = { [weak self] in self?.handle($0) }
-        radio.begin(anchor: anchor, phoneNumber: next.record.phoneNumber ?? 0, mayUnlock: isEnabled)
+        radio.begin(anchor: anchor, phoneNumber: highestNumber().0, mayUnlock: isEnabled)
     }
 
     private func endRadio() {
@@ -468,10 +462,13 @@ extension DirectWatchAutoHandover {
 
     func background() {
         isInForeground = false
-        // A link from before a relaunch counts as good while its next reading isn't due yet.
-        let gap = saved?.record.gapWhileConnected(at: now()) ?? 0
-        if connection?.isAdopted == true, gap < Auto.Limits.firstReadingWait + 60, !isPaused { return staysAwake = false }
         prepareForSuspension()
+        guard radio != nil, !isLinkKnown, !isSensorUnknown else { return }
+        // Closed straight after a launch, before Bluetooth said whether there is a link.
+        Task { [weak self] in
+            for _ in 0..<10 where self?.isLinkKnown == false { await self?.sleep(0.2) }
+            if let self, !self.isInForeground, !self.staysAwake { self.prepareForSuspension() }
+        }
     }
 
     /// Call when the app is opened, and after each wake or message.
@@ -733,9 +730,7 @@ extension DirectWatchAutoHandover {
         guard !isReleasing else { return }
         var record = record
         if reading.isWatchBackfill {
-            guard frame != nil, let episode = record.episode, let start = record.holdStartedAt,
-                  Auto.permitsBackfill(measuredAt: reading.timeStamp, takenOverAt: start,
-                                       lastPhoneReadingAt: record.evidence?.lastOwnReadingAt) else { return }
+            guard frame != nil, let episode = record.episode, record.permitsBackfill(measuredAt: reading.timeStamp) else { return }
             store(reading, episode: episode)
             return
         }

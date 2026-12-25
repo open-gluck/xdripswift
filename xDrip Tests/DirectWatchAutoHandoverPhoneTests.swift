@@ -74,7 +74,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.sensorWasScanned()
         XCTAssertTrue(sent.isEmpty)
         XCTAssertNil(numbers.current)
-        XCTAssertTrue(phone.replyPayload.isEmpty)
+        XCTAssertTrue(phone.replyPayload(to: nil).isEmpty)
         XCTAssertNil(phone.importableReadings([], activeSensorID: "session", sensorStartDate: start))
         XCTAssertEqual(phone.journal.appended(to: Data("watch".utf8)), Data("watch".utf8))
     }
@@ -170,7 +170,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         // The Watch hasn't heard of it yet.
         relaunched.receive(report(on, isEnabled: true, number: 10_601))
         XCTAssertEqual(numbers.current?.awaitsWatchOff, true)
-        XCTAssertFalse(relaunched.replyPayload.isEmpty)
+        XCTAssertFalse(relaunched.replyPayload(to: nil).isEmpty)
         XCTAssertEqual(try message().mode, off)
         // The Watch was here in this same minute, with a higher number.
         XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(300)), .refused(.minuteAlreadyUsed))
@@ -180,7 +180,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         relaunched.receive(report(off, isEnabled: false, number: 10_603))
         XCTAssertNil(numbers.current)
         XCTAssertEqual(stockNumber, 10_603)
-        XCTAssertTrue(relaunched.replyPayload.isEmpty)
+        XCTAssertTrue(relaunched.replyPayload(to: nil).isEmpty)
     }
 
     func testAWatchThatCannotFollowDoesNotCauseAnEndlessExchange() throws {
@@ -214,7 +214,6 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
              reading(profile.readingIDPrefix + "5020", minutes: 20), reading(profile.readingIDPrefix + "5005", mgDl: 0)],
             activeSensorID: "session", sensorStartDate: at(-5_000))
         XCTAssertEqual(batch?.readings, [good])
-        XCTAssertEqual(batch?.uploadsLateReadings, true)
         XCTAssertNil(phone.importableReadings([good], activeSensorID: "next", sensorStartDate: start))
     }
 
@@ -500,7 +499,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         relaunched.receive(report(mode, isEnabled: true))
         relaunched.receive(.init(generation: mode.generation, isFinished: false))
         XCTAssertFalse(relaunched.setOn(true))
-        XCTAssertTrue(relaunched.replyPayload.isEmpty)
+        XCTAssertTrue(relaunched.replyPayload(to: nil).isEmpty)
         XCTAssertTrue(sent.isEmpty)
         XCTAssertNotNil(numbers.current)
         XCTAssertEqual(numbers.current?.awaitsWatchOff, false)
@@ -523,7 +522,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(relaunched.isOn && relaunched.isActive)
         XCTAssertEqual(relaunched.watchReport, first.watchReport)
         XCTAssertNotNil(relaunched.watchReport)
-        XCTAssertEqual(Auto.PhoneMessage.decode(relaunched.replyPayload)?.mode, try message().mode)
+        XCTAssertEqual(Auto.PhoneMessage.decode(relaunched.replyPayload(to: nil))?.mode, try message().mode)
     }
 
     // MARK: - The way of a reading
@@ -545,7 +544,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         }
         numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: now)
         numbers.readingAccepted(sensorUID: uid, at: now)
-        watch.receive(try XCTUnwrap(Auto.PhoneMessage.decode(phone.replyPayload)), settings: nil, knownPeripheralID: UUID(), isAllowed: true)
+        watch.receive(try XCTUnwrap(Auto.PhoneMessage.decode(phone.replyPayload(to: nil))), settings: .init(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), isComplete: false), knownPeripheralID: UUID(), isAllowed: true)
         let profile = try XCTUnwrap(watch.profile)
         now = at(3)
         radio.onEvent?(.connected)
@@ -571,7 +570,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let received = try JSONDecoder().decode([DirectWatchBgReading].self, from: data)
         let accepted = try XCTUnwrap(phone.importableReadings(received, activeSensorID: "session", sensorStartDate: at(-5_000)))
         XCTAssertEqual(accepted.readings, stored)
-        XCTAssertTrue(accepted.uploadsLateReadings)
+        XCTAssertTrue(accepted.readings.allSatisfy { $0.isAutomatic == true }, "that decides on the late upload")
         pending.subtract(accepted.readings.map(\.id))
         XCTAssertTrue(batch().isEmpty)
     }
@@ -604,8 +603,19 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         // A reading that is only too new can still be right.
         XCTAssertTrue(phone.refusedReadings([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
                                                    timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)], activeSensorID: "next").isEmpty)
-        phone.sensorIsGone("session")
-        XCTAssertEqual(phone.refusedReadings([good], activeSensorID: "next"), [good.id])
+        // The sensor ended a moment before this reading, was deleted, or can't be looked up now.
+        phone.readSensorEnd = { $0 == "session" ? self.at(-3.5) : nil }
+        XCTAssertEqual(phone.earlierReadings([good], activeSensorID: "next").count, 1)
+        XCTAssertTrue(phone.refusedReadings([good], activeSensorID: "next").isEmpty)
+        for end in [at(-5), .distantPast] {
+            phone.readSensorEnd = { $0 == "session" ? end : nil }
+            XCTAssertTrue(phone.earlierReadings([good], activeSensorID: "next").isEmpty)
+            XCTAssertEqual(phone.refusedReadings([good], activeSensorID: "next"), [good.id])
+        }
+        phone.readSensorEnd = { _ in throw CancellationError() }
+        XCTAssertTrue(phone.earlierReadings([good], activeSensorID: "next").isEmpty)
+        XCTAssertTrue(phone.refusedReadings([good], activeSensorID: "next").isEmpty)
+        phone.readSensorEnd = { _ in nil }
 
         for index in 0..<5 {
             sensor = .ready(profile(uid: otherUID, session: "session \(index)"))
@@ -757,12 +767,20 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let phone = phone()
         phone.readEssentials = { essentials }
         phone.setOn(true)
-        XCTAssertEqual(Auto.EssentialSettings.decode(phone.replyPayload), essentials)
+        XCTAssertEqual(Auto.EssentialSettings.decode(phone.replyPayload(to: nil)), essentials)
         XCTAssertNil(Auto.EssentialSettings.decode(try XCTUnwrap(sent.last)), "all settings are in this one")
-        phone.receive(report(try message().mode, isEnabled: true))
-        XCTAssertNil(Auto.EssentialSettings.decode(phone.replyPayload))
+        let mode = try message().mode
+        phone.receive(report(mode, isEnabled: true))
+        XCTAssertNil(Auto.EssentialSettings.decode(phone.replyPayload(to: report(mode, isEnabled: true))))
+        XCTAssertEqual(Auto.EssentialSettings.decode(phone.replyPayload(to: nil)), essentials, "the Watch lost its state since the last report")
+
+        // Just after a launch the iPhone doesn't know its sensor yet.
+        sensor = .unknown
+        let relaunched = self.phone()
+        relaunched.refresh()
+        XCTAssertEqual(Auto.EssentialSettings.decode(relaunched.replyPayload(to: nil)), essentials)
         phone.setOn(false)
-        XCTAssertNil(Auto.EssentialSettings.decode(phone.replyPayload))
+        XCTAssertNil(Auto.EssentialSettings.decode(phone.replyPayload(to: nil)))
     }
 
     func testWithoutTheSensorsAgeThereIsNoMeeting() throws {
@@ -881,7 +899,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
                 case 6...7:
                     // Any message, so also an old one that arrives late.
                     guard let payload = chance(70) ? sent.last : sent.randomElement(using: &random), let message = Auto.PhoneMessage.decode(payload) else { break }
-                    watch.receive(message, settings: nil, knownPeripheralID: UUID(), isAllowed: true)
+                    watch.receive(message, settings: .init(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), isComplete: false), knownPeripheralID: UUID(), isAllowed: true)
                     if message.mode.generation == watch.saved?.record.mode.generation { known.watch = max(known.watch, message.phoneNumber ?? 0) }
                     for _ in 0..<5 { await Task.yield() }
                 case 8:
@@ -889,7 +907,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
                         phone.receive(report)
                         if report.sensorUID == currentUID { known.phone = max(known.phone, report.lastNumber) }
                     }
-                    if let reply = Auto.PhoneMessage.decode(phone.replyPayload), chance(70) { watch.receive(reply, settings: nil, knownPeripheralID: UUID(), isAllowed: true) }
+                    if let reply = Auto.PhoneMessage.decode(phone.replyPayload(to: nil)), chance(70) { watch.receive(reply, settings: .init(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), isComplete: false), knownPeripheralID: UUID(), isAllowed: true) }
                     for _ in 0..<5 { await Task.yield() }
                 default:
                     if chance(10) {

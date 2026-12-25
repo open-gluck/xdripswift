@@ -68,7 +68,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(Auto.nextNumber(after: nil, anchor: anchor, at: at(-6_000), device: .phone), .failure(.ageUnknown))
         XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: .max, anchor: anchor, at: start, device: .phone), .failure(.outOfRange))
         XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: .max - 1, anchor: anchor, at: start, device: .watch), .failure(.outOfRange))
-        XCTAssertNotNil(try? Auto.nextNumber(after: nil, anchor: anchor, at: at(15 * 24 * 60), device: .watch).get())
+        XCTAssertEqual(try? Auto.nextNumber(after: nil, anchor: anchor, at: at(18_000), device: .watch).get().number, 46_001, "at the end of the longest life")
     }
 
     func testReservationsSurviveARelaunchAndSeparateSensors() throws {
@@ -627,6 +627,58 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(next(.max - 1, .phone), .failure(.outOfRange))
     }
 
+    /// Both clocks went forward by more than a sensor lasts, and are corrected later.
+    func testAnAgeBeyondTheSensorsLifeDoesNotUseUpTheNumbers() throws {
+        let anchor = Auto.Anchor(sensorMinute: 1_000, receivedAt: start)
+        XCTAssertEqual(anchor.minute(at: at(22_040)), 23_040)
+        XCTAssertNil(anchor.minute(at: at(22_041)))
+        let day = 24.0 * 60
+        var highest: UInt16 = 2_000
+        for (days, device) in [(20, .phone), (23, .watch), (23.1, .phone), (40, .watch)] as [(Double, Auto.Device)] {
+            let next = try Auto.nextNumber(after: nil, otherKnownNumber: highest, anchor: anchor, at: at(days * day), device: device).get().number
+            XCTAssertGreaterThan(next, highest)
+            XCTAssertLessThan(next, 2_020)
+            highest = next
+        }
+        let corrected = try Auto.nextNumber(after: nil, otherKnownNumber: highest, anchor: anchor, at: at(60), device: .phone).get()
+        XCTAssertEqual(corrected.number, 2_120)
+    }
+
+    /// The file of reservations was written, but the state was not, and then the app ended.
+    func testAReservationCountsAlsoWhenTheStateIsOlder() throws {
+        for isOff in [false, true] {
+            try withNumbers { directory, numbers in
+                let url = directory.appendingPathComponent("direct-watch-auto-phone-numbers.json")
+                let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+                numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+                XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(10_000))
+                if isOff { XCTAssertTrue(numbers.turnOff()) }
+                let state = try Data(contentsOf: url)
+                XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: at(1)), .number(10_002))
+                try state.write(to: url)
+                let relaunched = Auto.PhoneNumbers(directory: directory)
+                XCTAssertEqual(relaunched.highestNumber(sensorUID: uid), 10_002, "for the Watch")
+                guard isOff else { return }
+                try setReadable(false, store.url)
+                XCTAssertNil(relaunched.watchIsOff(sensorUID: uid, lastNumber: 9_999), "it could be higher")
+                try setReadable(true, store.url)
+                XCTAssertEqual(relaunched.watchIsOff(sensorUID: uid, lastNumber: 9_999), 10_002)
+                XCTAssertEqual(relaunched.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: at(2)), .number(10_003))
+            }
+        }
+    }
+
+    func testAStockNumberOfASensorOfTheModeIsSavedBeforeItIsUsed() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 20))
+            try setWritable(false, directory)
+            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
+            try setWritable(true, directory)
+            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .stock)
+        }
+    }
+
     func testLastingRefusalsAreRetriedLessOften() {
         var pacing = Auto.RefusalPacing()
         for _ in 0..<20 { pacing.refused(.minuteAlreadyUsed) }
@@ -841,11 +893,61 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertNil(Auto.sensorMinute(ofReadingID: "libre2:ab:x", prefix: "libre2:ab:"))
     }
 
-    func testBackfillStartsAtTheLastPhoneReading() {
-        XCTAssertTrue(Auto.permitsBackfill(measuredAt: at(5), takenOverAt: at(10), lastPhoneReadingAt: at(4)))
-        XCTAssertFalse(Auto.permitsBackfill(measuredAt: at(4), takenOverAt: at(10), lastPhoneReadingAt: at(4)))
-        XCTAssertFalse(Auto.permitsBackfill(measuredAt: at(5), takenOverAt: at(10), lastPhoneReadingAt: nil))
-        XCTAssertTrue(Auto.permitsBackfill(measuredAt: at(11), takenOverAt: at(10), lastPhoneReadingAt: at(12)))
+    func testHistoryStartsAfterTheLastKnownReading() {
+        var record = record()
+        XCTAssertFalse(record.permitsBackfill(measuredAt: at(5)))
+        read(&record, 10)
+        XCTAssertFalse(record.permitsBackfill(measuredAt: at(9)), "the iPhone may have it")
+        XCTAssertTrue(record.permitsBackfill(measuredAt: at(11)))
+        // The iPhone was away during the release, and said nothing.
+        for minute in 11...30 { read(&record, Double(minute)) }
+        record.release(at: at(30))
+        read(&record, 37)
+        XCTAssertEqual(record.holdStartedAt, at(37))
+        XCTAssertTrue(record.permitsBackfill(measuredAt: at(31)))
+        XCTAssertFalse(record.permitsBackfill(measuredAt: at(30)))
+        // Its news arrives later. The Watch only fills the gap after the reading of the iPhone.
+        XCTAssertTrue(record.apply(news(at: 38, reading: 33), at: at(38)))
+        XCTAssertFalse(record.permitsBackfill(measuredAt: at(33)))
+        XCTAssertTrue(record.permitsBackfill(measuredAt: at(34)))
+    }
+
+    func testAnotherGenerationKeepsWhatBelongsToTheSensor() {
+        var record = record()
+        record.apply(phoneNumber: 12_000)
+        XCTAssertTrue(record.apply(mode(generation: UUID(), revision: 2)))
+        XCTAssertEqual(record.phoneNumber, 12_000)
+        XCTAssertNotNil(record.anchor)
+        XCTAssertTrue(record.apply(mode(generation: UUID(), revision: 3, uid: Data([9]))))
+        XCTAssertNil(record.phoneNumber)
+    }
+
+    // MARK: - Saved files
+
+    func testAnArchiveIsNotWrittenBeforeItWasRead() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("archive.json")
+        var first = DirectWatchArchive<[String]>(url: url)
+        XCTAssertThrowsError(try first.write([]))
+        XCTAssertNil(try first.read(), "nothing was saved yet")
+        try first.write(["reading"])
+
+        try setReadable(false, url)
+        var second = DirectWatchArchive<[String]>(url: url)
+        XCTAssertThrowsError(try second.read())
+        XCTAssertThrowsError(try second.write([]))
+        try setReadable(true, url)
+        XCTAssertEqual(try second.read(), ["reading"])
+        XCTAssertNoThrow(try second.write(["reading", "next"]))
+
+        // A damaged one would never be readable. The state starts from nothing, and a copy stays.
+        try Data("broken".utf8).write(to: url)
+        var third = DirectWatchArchive<[String]>(url: url)
+        XCTAssertNil(try third.read())
+        XCTAssertTrue(third.wasDamaged)
+        try third.write([])
+        XCTAssertEqual(try Data(contentsOf: third.damagedURL), Data("broken".utf8))
     }
 }
 

@@ -54,5 +54,13 @@ class SensorsAccessor {
         
         return returnValue
     }
+    
+    /// Nil when there is no sensor with this id
+    static func sensor(id: String, in context: NSManagedObjectContext) throws -> Sensor? {
+        let fetchRequest: NSFetchRequest<Sensor> = Sensor.fetchRequest()
+        fetchRequest.predicate = NSPredicate(format: "id == %@", id)
+        fetchRequest.fetchLimit = 1
+        return try context.fetch(fetchRequest).first
+    }
 }
 

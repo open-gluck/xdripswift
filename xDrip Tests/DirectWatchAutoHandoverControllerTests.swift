@@ -75,6 +75,13 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         return .init(mode: mode, peripheralID: peripheralID, anchor: .init(sensorMinute: 5_000, receivedAt: start))
     }
 
+    private static let alerts = DirectWatchAutoHandoverController.Alerts(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil)
+
+    /// The mode with all that the Watch needs to collect.
+    private func ready(peripheralID: UUID? = UUID()) throws -> DirectWatchAutoHandoverController.Saved {
+        .init(record: try record(peripheralID: peripheralID), alerts: Self.alerts)
+    }
+
     private func send(_ event: Auto.RadioEvent, _ minutes: Double) { now = at(minutes); radio.onEvent?(event) }
 
     private func reading(_ minutes: Double, isBackfill: Bool = false) -> DirectWatchBgReading {
@@ -93,7 +100,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     private func started() throws -> DirectWatchAutoHandoverController {
         let controller = controller()
-        XCTAssertTrue(controller.turnOn(try record()))
+        XCTAssertTrue(controller.turnOn(try ready()))
         send(.bluetooth(isOn: true), 0)
         send(.requestNeeded(.disconnected), 0)
         return controller
@@ -146,7 +153,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     }
 
     private func receive(_ message: Auto.PhoneMessage, by controller: DirectWatchAutoHandoverController,
-                         settings: DirectWatchAutoHandoverController.Settings? = nil, knownPeripheralID: UUID? = nil, isAllowed: Bool = true) {
+                         settings: DirectWatchAutoHandoverController.Settings? = .init(alerts: alerts, isComplete: false), knownPeripheralID: UUID? = nil, isAllowed: Bool? = true) {
         controller.receive(message, settings: settings, knownPeripheralID: knownPeripheralID, isAllowed: isAllowed)
     }
 
@@ -155,7 +162,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         let mode = try record().mode
         receive(message(mode), by: controller, isAllowed: false)
         XCTAssertNil(controller.saved)
-        receive(message(mode), by: controller, settings: .init(uploadRevision: 7))
+        receive(message(mode), by: controller, settings: .init(alerts: Self.alerts, uploadRevision: 7))
         XCTAssertTrue(controller.isEnabled)
         XCTAssertTrue(radios.isEmpty)
         XCTAssertTrue(logged("NOT MET"))
@@ -227,7 +234,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testUploadsKeepTheirSettingsAfterTheModeIsOffUntilTheyAreDone() throws {
         let controller = controller()
-        receive(message(try record().mode), by: controller, settings: .init(uploadRevision: 7), knownPeripheralID: UUID())
+        receive(message(try record().mode), by: controller, settings: .init(alerts: Self.alerts, uploadRevision: 7), knownPeripheralID: UUID())
         controller.uploadsFinished()
         XCTAssertEqual(controller.saved?.uploadRevision, 7)
         controller.turnOff("test")
@@ -525,7 +532,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testAnUnfinishedCancellationIsDoneAtTheNextLaunch() async throws {
         let first = controller()
-        XCTAssertTrue(first.turnOn(try record()))
+        XCTAssertTrue(first.turnOn(try ready()))
         // Bluetooth never became ready before the app ended.
         first.turnOff("test")
         XCTAssertEqual(radio.ends, 0)
@@ -541,7 +548,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testANewGenerationEndsTheOldRadioFirst() async throws {
         let controller = try started()
-        XCTAssertTrue(controller.turnOn(try record()))
+        XCTAssertTrue(controller.turnOn(try ready()))
         XCTAssertEqual(radios.count, 1)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(radios.count, 2)
@@ -561,7 +568,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testASensorTheWatchHasNotMetIsShown() throws {
         let controller = controller()
-        XCTAssertTrue(controller.turnOn(try record(peripheralID: nil)))
+        XCTAssertTrue(controller.turnOn(try ready(peripheralID: nil)))
         XCTAssertTrue(radios.isEmpty)
         XCTAssertEqual(controller.state, .notMet)
         XCTAssertTrue(logged("NOT MET"))
@@ -569,7 +576,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testAfterMeetingTheSensorTheIPhoneGoesFirst() throws {
         let controller = controller()
-        XCTAssertTrue(controller.turnOn(try record(peripheralID: nil)))
+        XCTAssertTrue(controller.turnOn(try ready(peripheralID: nil)))
         let sensor = try XCTUnwrap(controller.sensorToMeet)
         XCTAssertEqual(sensor.name, "ABBOTTTESTSERIAL")
         controller.sensorMet(UUID(), generation: UUID())
@@ -723,21 +730,111 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(radio.requests, [0])
     }
 
-    /// The user opens the app for a moment just after a relaunch, between two readings.
-    func testAGoodLinkSurvivesAShortLookAtTheApp() throws {
-        for (minutes, disconnects) in [(0.5, 0), (1.5, 1)] {
+    /// The user opens the app for a moment just after a relaunch. Only a reading since then proves that the link is good.
+    func testAShortLookAtTheAppDoesNotLeaveASilentLink() throws {
+        for sends in [false, true] {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             _ = try started()
             connect(0)
             frame(0)
-            now = at(minutes)
+            now = at(0.5)
             let relaunched = controller()
             relaunched.launch(isAllowed: true)
-            send(.stillStreaming, minutes)
+            send(.stillStreaming, 0.5)
             relaunched.foreground()
+            if sends { frame(1) }
             relaunched.background()
-            XCTAssertEqual(radio.disconnects, disconnects)
+            XCTAssertEqual(radio.disconnects, sends ? 0 : 1)
         }
+    }
+
+    /// The app is closed again before Bluetooth said anything.
+    func testALinkThatIsFoundAfterClosingTheAppIsClosedToo() async throws {
+        _ = try started()
+        connect(0)
+        frame(0)
+        now = at(0.5)
+        let relaunched = controller()
+        relaunched.sleep = { _ in await Task.yield() }
+        relaunched.launch(isAllowed: true)
+        relaunched.foreground()
+        relaunched.background()
+        send(.requestNeeded(.connected), 0.5)
+        for _ in 0..<100 where radio.disconnects == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(radio.disconnects, 1)
+    }
+
+    /// The Watch can't read whether it collects in another way. That must not turn the mode off.
+    func testNothingChangesWhileTheOtherCollectionIsUnknown() throws {
+        _ = try started()
+        let mode = try savedRecord().mode
+        let record = try savedRecord()
+        for isUnreadable in [false, true] {
+            if isUnreadable { try setReadable(false, stateURL) }
+            let relaunched = controller()
+            relaunched.isAllowed = { nil }
+            let count = radios.count
+            relaunched.launch(isAllowed: nil)
+            if isUnreadable { try setReadable(true, stateURL) }
+            relaunched.foreground()
+            receive(message(mode, revision: 5, isEnabled: false), by: relaunched, isAllowed: nil)
+            relaunched.background()
+            XCTAssertTrue(relaunched.isEnabled)
+            XCTAssertEqual(radios.count, count)
+            XCTAssertEqual(try savedRecord(), record)
+            relaunched.launch(isAllowed: true)
+            XCTAssertEqual(radios.count, count + 1)
+        }
+    }
+
+    /// The app can end after the first save, and then continues with what is in it.
+    func testTheFirstSaveOfAModeHasEverythingOfTheMessage() throws {
+        let controller = try started()
+        let mode = try savedRecord().mode
+        receive(message(mode, phoneNumber: 12_000), by: controller)
+        var saved: Auto.WatchRecord?
+        controller.log = { [unowned self] in if $0.contains(" ON, ") { saved = try? self.savedRecord() } }
+        for (revision, number, expected) in [(2.0, nil, 12_000), (3, 12_010, 12_010), (4, 11_000, 12_010)] as [(Double, UInt16?, UInt16)] {
+            let next = Auto.Mode(generation: UUID(), revision: revision, isEnabled: true, sensorUID: uid, profile: mode.profile)
+            now = at(revision)
+            receive(message(next, readingAt: at(1), phoneNumber: number), by: controller)
+            XCTAssertEqual(saved?.mode.revision, revision)
+            XCTAssertEqual(saved?.phoneNumber, expected)
+            XCTAssertNotNil(saved?.anchor)
+            XCTAssertEqual(saved?.evidence?.lastOwnReadingAt, at(1))
+        }
+    }
+
+    /// The lost state may have had a request that watchOS still keeps.
+    func testAnOffAfterADamagedStateStillCancelsTheRequest() throws {
+        _ = try started()
+        let mode = try savedRecord().mode
+        try Data("broken".utf8).write(to: stateURL)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        receive(message(mode, revision: 2, isEnabled: false), by: relaunched, knownPeripheralID: UUID())
+        XCTAssertEqual(radio.began, [false])
+        XCTAssertEqual(relaunched.report()?.isEnabled, true)
+
+        // On again, but not ready to start.
+        try Data("broken".utf8).write(to: stateURL)
+        let second = controller()
+        let count = radios.count
+        receive(message(mode, revision: 3), by: second, settings: nil, knownPeripheralID: UUID())
+        XCTAssertEqual(radios.count, count)
+        XCTAssertEqual(second.saved?.mayHavePendingRequest, true)
+    }
+
+    func testWithoutAlertsTheWatchIsNotReady() throws {
+        let controller = controller()
+        let mode = try record().mode
+        receive(message(mode), by: controller, settings: nil, knownPeripheralID: UUID())
+        XCTAssertEqual(controller.state, .ageUnknown)
+        XCTAssertEqual(controller.report()?.needsSettings, true)
+        XCTAssertTrue(radios.isEmpty)
+        receive(message(mode), by: controller)
+        XCTAssertEqual(controller.state, .waiting)
+        XCTAssertEqual(radios.count, 1)
     }
 
     /// Off and relaunched, and the storage fails just then.
@@ -775,7 +872,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     func testWithoutTheSensorsAgeTheWatchIsNotReady() throws {
         let mode = try record().mode
         let controller = controller()
-        controller.receive(.init(mode: mode, anchor: nil, evidence: message(mode).evidence), settings: nil, knownPeripheralID: UUID(), isAllowed: true)
+        controller.receive(.init(mode: mode, anchor: nil, evidence: message(mode).evidence), settings: .init(alerts: Self.alerts, isComplete: false), knownPeripheralID: UUID(), isAllowed: true)
         XCTAssertEqual(controller.state, .ageUnknown)
         XCTAssertNil(controller.sensorToMeet)
         XCTAssertTrue(radios.isEmpty)
@@ -858,7 +955,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
         // Off while watchOS doesn't know the sensor, so no further event comes.
         let second = self.controller()
-        XCTAssertTrue(second.turnOn(try record()))
+        XCTAssertTrue(second.turnOn(try ready()))
         send(.bluetooth(isOn: true), 0)
         send(.sensorUnknown, 0)
         second.turnOff("test")
@@ -868,8 +965,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testANewGenerationReplacesARadioThatOnlyWaitsToCancel() async throws {
         let controller = controller()
-        XCTAssertTrue(controller.turnOn(try record()))
-        XCTAssertTrue(controller.turnOn(try record()))
+        XCTAssertTrue(controller.turnOn(try ready()))
+        XCTAssertTrue(controller.turnOn(try ready()))
         for _ in 0..<100 where radios.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(radios.map(\.ends), [1, 0])
         XCTAssertTrue(radio.mayUnlock)
@@ -877,7 +974,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testARadioCannotUnlockAfterTheModeIsOff() throws {
         let controller = controller()
-        XCTAssertTrue(controller.turnOn(try record()))
+        XCTAssertTrue(controller.turnOn(try ready()))
         XCTAssertTrue(radio.mayUnlock)
         controller.turnOff("test")
         XCTAssertFalse(radio.mayUnlock)
@@ -908,7 +1005,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         let mode = try savedRecord().mode
         now = at(5)
         controller.receive(.init(mode: mode, anchor: nil, evidence: .init(generation: mode.generation, sensorUID: uid, measuredAt: now,
-            isBluetoothOn: false, isLinkEnabled: true, lastOwnReadingAt: nil)), settings: nil, knownPeripheralID: nil, isAllowed: true)
+            isBluetoothOn: false, isLinkEnabled: true, lastOwnReadingAt: nil)), settings: .init(alerts: Self.alerts, isComplete: false), knownPeripheralID: nil, isAllowed: true)
         now = at(6)
         controller.check("message")
         XCTAssertEqual(radio.disconnects, 1)
@@ -1059,7 +1156,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
                     return controller
                 }
                 var controller = makeController()
-                XCTAssertTrue(controller.turnOn(try record()))
+                XCTAssertTrue(controller.turnOn(try ready()))
                 await controller.handleWake()
                 var nextFrame = now
                 var longestGap: TimeInterval = 0

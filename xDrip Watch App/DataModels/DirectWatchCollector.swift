@@ -498,7 +498,7 @@ extension DirectWatchSingleLinkRadio {
         if canUseAutoHandover, let revision = autoHandover.saved?.uploadRevision {
             uploadCoordinator.restoreSingleLinkUploads(revision: revision)
         }
-        autoHandover.launch(isAllowed: canUseAutoHandover)
+        autoHandover.launch(isAllowed: autoHandoverPermission)
         if let grant = activeSingleLink, grant.restart.awaitsStart == true { startAfterAutoHandover(grant.radio, for: grant.id) }
         if returnedUploadGrantID != nil { uploadCoordinator.retryPendingUploads() }
         // Old automatic high and sensor alerts are no longer part of the Watch alert settings.
@@ -1175,6 +1175,9 @@ extension DirectWatchSingleLinkRadio {
             && DirectWatchSingleLinkPolicy.pendingWatchReturnID(for: watchGrant) == nil
     }
 
+    /// Nil while the saved state can't be read. That is not another collection, so it must not turn the mode off.
+    private var autoHandoverPermission: Bool? { archive.isRead ? canUseAutoHandover : nil }
+
     private func connectAutoHandover() {
         autoHandover.log = { [weak self] in self?.log($0) }
         autoHandover.battery = {
@@ -1183,7 +1186,7 @@ extension DirectWatchSingleLinkRadio {
             defer { device.isBatteryMonitoringEnabled = false }
             return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
         }
-        autoHandover.isAllowed = { [weak self] in self?.canUseAutoHandover == true }
+        autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
         autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
         autoHandover.onStopped = { [weak self] in self?.sendAutoHandoverReport() }
         autoHandover.deliver = { [weak self] in self?.acceptAutoHandoverReading($0, episode: $1) ?? false }
@@ -1230,16 +1233,18 @@ extension DirectWatchSingleLinkRadio {
         var received: DirectWatchAutoHandoverController.Settings?
         if canUseAutoHandover, autoHandover.acceptsSettings(of: message),
            let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
-           let settings = try? JSONDecoder().decode(GrantSettings.self, from: data), settings.isValid,
-           settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0 {
-            uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
-            received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment, uploadRevision: settings.nightscout.revision)
+           let settings = try? JSONDecoder().decode(GrantSettings.self, from: data), settings.isValid {
+            // Older upload settings are left out. The alerts have their own date.
+            let isComplete = settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0
+            if isComplete { uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true) }
+            received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment,
+                             uploadRevision: isComplete ? settings.nightscout.revision : nil, isComplete: isComplete)
         } else if let essentials = DirectWatchAutoHandover.EssentialSettings.decode(payload) {
             received = .init(alerts: essentials.alerts, adjustment: essentials.adjustment, isComplete: false)
         }
         let sensor = DirectWatchAutoHandover.KnownSensor.load()
         autoHandover.receive(message, settings: received, knownPeripheralID: sensor?.uid == message.mode.sensorUID ? sensor?.peripheralID : nil,
-                             isAllowed: canUseAutoHandover)
+                             isAllowed: autoHandoverPermission)
         autoHandover.check("message")
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }

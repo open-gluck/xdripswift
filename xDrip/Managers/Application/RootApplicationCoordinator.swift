@@ -1141,10 +1141,7 @@ import AppIntents
             do {
                 let context = coreDataManager.mainManagedObjectContext
                 guard let result = try Self.insertEarlierWatchReadings(group.readings, sensorID: group.sensorID, deviceName: group.deviceName,
-                                                                       receivedAt: Date(), context: context) else {
-                    autoHandover.sensorIsGone(group.sensorID)
-                    continue
-                }
+                                                                       receivedAt: Date(), context: context) else { continue }
                 let dates = result.inserted.map(\.timeStamp)
                 Self.rememberLateWatchReadings(dates)
                 guard coreDataManager.saveChangesSynchronously() else { continue }
@@ -1167,10 +1164,7 @@ import AppIntents
     static func insertEarlierWatchReadings(
         _ readings: [DirectWatchBgReading], sensorID: String, deviceName: String, receivedAt: Date, context: NSManagedObjectContext
     ) throws -> (confirmed: [String], inserted: [BgReading], rows: [BgReading])? {
-        let sensorRequest: NSFetchRequest<Sensor> = Sensor.fetchRequest()
-        sensorRequest.predicate = NSPredicate(format: "id == %@", sensorID)
-        sensorRequest.fetchLimit = 1
-        guard let sensor = try context.fetch(sensorRequest).first else { return nil }
+        guard let sensor = try SensorsAccessor.sensor(id: sensorID, in: context) else { return nil }
         let entries = readings.compactMap { reading in reading.overlapBounds.map { (reading: reading, bounds: $0) } }
             .sorted { $0.reading.timeStamp < $1.reading.timeStamp }
         guard let first = entries.map(\.bounds.lowerBound).min(), let last = entries.map(\.bounds.upperBound).max() else { return ([], [], []) }
@@ -1314,11 +1308,15 @@ import AppIntents
             return (reading, glucose, bounds)
         }
         guard let overlap = WatchImportOverlap(ranges: prepared.map({ ($0.glucose, $0.bounds) })) else { return [] }
-        // Only new or changed rows need an upload. The Watch can send the same reading more than once.
-        if batch.uploadsLateReadings {
+        // The Watch can deliver automatic readings after newer ones were uploaded, also to a manual handover. Only new or changed
+        // rows need an upload, because it can send the same reading more than once.
+        let automatic = prepared.filter { $0.reading.isAutomatic == true }
+        // Before the normal upload of this import.
+        let positions = uploadPositions
+        if !automatic.isEmpty {
             let rows = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound,
                 on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true).filter { $0.sensor == sensor }
-            Self.rememberLateWatchReadings(prepared.compactMap { entry in
+            Self.rememberLateWatchReadings(automatic.compactMap { entry in
                 Self.lateUploadDate(of: entry.reading, existing: rows.first { overlap.matches($0.timeStamp, for: entry.glucose) })
             })
         }
@@ -1326,8 +1324,6 @@ import AppIntents
         let live = !batch.historyOnly && prepared.contains {
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
         }
-        // Before the normal upload of this import.
-        let positions = uploadPositions
         processNewGlucoseData(glucoseData: &data, sensorAge: nil, allowLiveDownstream: live,
                               watchImportOverlap: overlap, watchImportSource: batch.source)
         // A saved duplicate is also acknowledged: it confirms secondary Watch collection
@@ -1344,7 +1340,7 @@ import AppIntents
         if !confirmed.isEmpty {
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
         }
-        if batch.uploadsLateReadings, !confirmed.isEmpty {
+        if confirmed.contains(where: { $0.isAutomatic == true }) {
             let unfinished = Self.unfinishedLateWatchReadings
             uploadLateWatchReadings(stored.filter { $0.valueIsFromWatch && unfinished.contains($0.timeStamp) }, positions: positions)
         }

@@ -12,7 +12,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 7
+    static let version = 8
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -81,6 +81,8 @@ enum DirectWatchAutoHandover {
         /// How long the Watch does without delayed requests after they failed, before it tries them again.
         static let delayRetryAfter: TimeInterval = 24 * 60 * 60
         static let clockTolerance: TimeInterval = 60
+        /// In sensor minutes, a little more than any Libre 2 lasts. An older sensor means that the clock was changed.
+        static let longestSensorLife = 16 * 24 * 60
         /// Only a message written this recently may start the mode again after the Watch lost its saved state.
         static let messageIsFreshFor: TimeInterval = 60
         /// After a refused unlock number the iPhone asks for the sensor again this much later.
@@ -108,10 +110,10 @@ enum DirectWatchAutoHandover {
         let receivedAt: Date
 
         /// Rounded to the nearest minute, as connections happen close to the second on which a sensor minute starts.
+        /// Nil for an impossible age.
         func minute(at date: Date) -> UInt16? {
-            let minutes = date.timeIntervalSince(receivedAt) / 60
-            guard minutes.isFinite else { return nil }
-            return UInt16(exactly: (Double(sensorMinute) + minutes).rounded())
+            let minute = (Double(sensorMinute) + date.timeIntervalSince(receivedAt) / 60).rounded()
+            return minute >= 0 && minute <= Double(Limits.longestSensorLife) ? UInt16(minute) : nil
         }
 
         /// When `minute(at:)` changes, half a minute before the next sensor minute starts.
@@ -183,26 +185,38 @@ enum DirectWatchAutoHandover {
     /// Keeps the last number of one sensor. It is saved before use, so a crash can skip a number but never repeat one.
     struct NumberStore {
         let url: URL
+        private let manualURL: URL
+
+        struct SavedNumbers {
+            /// The last one of this mode.
+            var last: Reservation?
+            /// Also counts a manual collection.
+            var highest: UInt16 = 0
+            /// A damaged file counts as empty, because it must not lock the sensor out for good.
+            var isDamaged = false
+        }
 
         init(directory: URL, sensorUID: Data, unlockCode: UInt32) {
             url = directory.appendingPathComponent("direct-watch-auto-number-\(sensorUID.hexEncodedString())-\(unlockCode).json")
+            manualURL = manualNumberURL(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
         }
 
-        /// Nil when nothing was saved or the file is damaged. Throws when it can't be read now.
-        func last() throws -> Reservation? {
-            do { return try DirectWatchAutoHandover.load(Reservation.self, from: url) }
-            catch is DecodingError { return nil }
+        /// The only place that answers what this device saved for the sensor. Throws when a file can't be read now.
+        func saved() throws -> SavedNumbers {
+            var saved = SavedNumbers()
+            do { saved.last = try DirectWatchAutoHandover.load(Reservation.self, from: url) } catch is DecodingError { saved.isDamaged = true }
+            var manual: UInt16?
+            do { manual = try DirectWatchAutoHandover.load(UInt16.self, from: manualURL) } catch is DecodingError { saved.isDamaged = true }
+            saved.highest = max(saved.last?.number ?? 0, manual ?? 0)
+            return saved
         }
 
         func reserve(otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device) -> Result<Reservation, NumberRefusal> {
             do {
-                let last: Reservation?
-                do { last = try DirectWatchAutoHandover.load(Reservation.self, from: url) }
-                catch is DecodingError where otherKnownNumber > 0 {
-                    // A damaged file must not lock the sensor out for good. The caller keeps the last number as well.
-                    last = nil
-                }
-                let next = nextNumber(after: last, otherKnownNumber: otherKnownNumber, anchor: anchor, at: now, device: device)
+                let saved = try saved()
+                // The caller keeps the last number as well.
+                if saved.isDamaged, otherKnownNumber == 0 { return .failure(.storage) }
+                let next = nextNumber(after: saved.last, otherKnownNumber: max(otherKnownNumber, saved.highest), anchor: anchor, at: now, device: device)
                 if case .success(let reservation) = next { try DirectWatchSettings.writeJSONAtomically(reservation, to: url) }
                 return next
             } catch { return .failure(.storage) }
@@ -276,6 +290,21 @@ enum DirectWatchAutoHandover {
             lock.withLock { state.flatMap { state in state.stockFloor.map { ($0, state.sensorUID) } } }
         }
 
+        /// The highest number known for the sensor of the mode, for the Watch.
+        func highestNumber(sensorUID: Data) -> UInt16? {
+            lock.withLock {
+                reloadIfNeeded()
+                guard let state, state.sensorUID == sensorUID else { return nil }
+                let highest = (try? highestNumber(state)) ?? state.highestNumber
+                return highest > 0 ? highest : nil
+            }
+        }
+
+        /// The file of reservations is written first, so it can be ahead of the state. Throws while it can't be read.
+        private func highestNumber(_ state: State) throws -> UInt16 { max(state.highestNumber, try store(of: state).saved().highest) }
+
+        private func store(of state: State) -> NumberStore { .init(directory: directory, sensorUID: state.sensorUID, unlockCode: state.unlockCode) }
+
         /// Returns false when it could not be saved. The mode must then stay off.
         func turnOn(sensorUID: Data, unlockCode: UInt32, stockNumber: UInt16 = 0, sensorStartDate: Date? = nil) -> Bool {
             change(replacesDamaged: true) { state in
@@ -296,12 +325,13 @@ enum DirectWatchAutoHandover {
 
         func turnOff() -> Bool { change { if $0?.stockFloor == nil { $0?.awaitsWatchOff = true } } }
 
-        /// The Watch no longer competes, so the stock numbers can go on. Returns the number they must stay above.
+        /// The Watch no longer competes, so the stock numbers can go on. Returns the number they must stay above, or nil
+        /// when it isn't certain or not saved. The Watch then confirms it again later.
         func watchIsOff(sensorUID: Data, lastNumber: UInt16) -> UInt16? {
             var floor: UInt16?
             let saved = change { state in
-                guard var old = state, old.awaitsWatchOff, old.sensorUID == sensorUID else { return }
-                floor = max(old.highestNumber, lastNumber)
+                guard var old = state, old.awaitsWatchOff, old.sensorUID == sensorUID, let highest = try? highestNumber(old) else { return }
+                floor = max(highest, lastNumber)
                 old.awaitsWatchOff = false
                 old.stockFloor = floor
                 state = old
@@ -339,7 +369,8 @@ enum DirectWatchAutoHandover {
                     loadFailed = false
                 }
                 guard var next = state, next.sensorUID == sensorUID, next.unlockCode == unlockCode else { return .stock }
-                let choice = Self.choose(after: stockNumber, state: next, store: store, at: now)
+                let choice: Choice
+                do { choice = try choose(after: stockNumber, state: next, store: store, at: now) } catch { return .refused(.storage) }
                 switch choice {
                 case .stock: next.phoneNumber = stockNumber < .max ? stockNumber + 1 : stockNumber
                 case .number(let number): next.phoneNumber = number
@@ -347,26 +378,24 @@ enum DirectWatchAutoHandover {
                 }
                 do { try DirectWatchSettings.writeJSONAtomically(next, to: url) } catch {
                     // Only the store protects a number against a second use. Without it, this file has to.
-                    if choice != .stock, next.anchor == nil || next.stockFloor != nil { return .refused(.storage) }
+                    if next.anchor == nil || next.stockFloor != nil { return .refused(.storage) }
                 }
                 state = next
                 return choice
             }
         }
 
-        private static func choose(after stockNumber: UInt16, state: State, store: NumberStore, at now: Date) -> Choice {
+        private func choose(after stockNumber: UInt16, state: State, store: NumberStore, at now: Date) throws -> Choice {
             if state.stockFloor != nil {
-                let floor = state.highestNumber
+                let floor = try highestNumber(state)
                 if stockNumber >= floor { return .stock }
                 return floor < .max - 1 ? .number(floor + 1) : .refused(.outOfRange)
             }
             guard let anchor = state.anchor else {
                 // Only a frame tells the age of a new sensor. The Watch can know it already, from an earlier use of the mode.
-                let last: Reservation?
-                do { last = try store.last() } catch { return .refused(.storage) }
-                let known = max(state.highestNumber, last?.number ?? 0)
+                let known = try highestNumber(state)
                 // The Watch never used this sensor, and the stock number is the latest one.
-                if state.watchNumber == 0, last == nil, stockNumber >= known { return .stock }
+                if state.watchNumber == 0, try store.saved().last == nil, stockNumber >= known { return .stock }
                 let above = Int(max(known, stockNumber)) + 1
                 let even = above + above % 2
                 return even < Int(UInt16.max) ? .number(UInt16(even)) : .refused(.outOfRange)
@@ -546,7 +575,7 @@ enum DirectWatchAutoHandover {
 
     enum WatchState: String, Codable {
         case off, unreadable, waiting, holding, released
-        /// The Watch needs the sensor's age from the iPhone before it can connect.
+        /// The Watch needs the sensor's age and the alert settings from the iPhone before it can connect.
         case ageUnknown
         /// The Watch doesn't know the Bluetooth identifier of this sensor.
         case notMet
@@ -644,6 +673,8 @@ enum DirectWatchAutoHandover {
         private(set) var phoneNumber: UInt16?
         private(set) var phase = Phase.waiting
         private(set) var holdStartedAt: Date?
+        /// The last reading of the Watch before this hold.
+        private(set) var readingBeforeHoldAt: Date?
         /// Identifies one period of Watch collection, also on its readings.
         private(set) var episode: UUID?
         private(set) var lastWatchReadingAt: Date?
@@ -659,23 +690,24 @@ enum DirectWatchAutoHandover {
         private(set) var notBefore: Date?
         private(set) var delayReason: DelayReason?
 
-        init(mode: Mode, peripheralID: UUID? = nil, anchor: Anchor? = nil) {
+        init(mode: Mode, peripheralID: UUID? = nil, anchor: Anchor? = nil, phoneNumber: UInt16? = nil) {
             self.mode = mode
             self.peripheralID = peripheralID
             self.anchor = anchor
+            self.phoneNumber = phoneNumber
         }
 
         var canConnect: Bool { mode.isEnabled && peripheralID != nil && anchor != nil }
 
         // MARK: Mode and news
 
-        /// Returns false for an old message. Another sensor or generation starts from nothing.
+        /// Returns false for an old message. Another sensor starts from nothing, and another generation with what belongs to the sensor.
         mutating func apply(_ next: Mode) -> Bool {
             guard next.revision.isFinite, next.revision > mode.revision else { return false }
             if next.sensorUID != mode.sensorUID {
                 self = Self(mode: next)
             } else if next.generation != mode.generation {
-                self = Self(mode: next, peripheralID: peripheralID, anchor: anchor)
+                self = Self(mode: next, peripheralID: peripheralID, anchor: anchor, phoneNumber: phoneNumber)
             } else if next.isEnabled {
                 mode = next
             } else {
@@ -770,7 +802,15 @@ enum DirectWatchAutoHandover {
                 failedTries = 0
             }
             holdStartedAt = now
+            readingBeforeHoldAt = previousReading
             episode = UUID()
+        }
+
+        /// For readings from the sensor's history. The ones after the last known reading are missing on both devices, also
+        /// those from before this hold.
+        func permitsBackfill(measuredAt date: Date) -> Bool {
+            guard let holdStartedAt else { return false }
+            return date > min(holdStartedAt, evidence?.lastOwnReadingAt ?? readingBeforeHoldAt ?? holdStartedAt)
         }
 
         private func phoneCollected(after start: Date, before end: Date) -> Bool {
@@ -958,10 +998,5 @@ enum DirectWatchAutoHandover {
     static func sensorMinute(ofReadingID id: String, prefix: String) -> UInt16? {
         guard id.hasPrefix(prefix) else { return nil }
         return UInt16(id.dropFirst(prefix.count))
-    }
-
-    /// The Watch may send history from after the iPhone's last own reading, not only from after its own start.
-    static func permitsBackfill(measuredAt: Date, takenOverAt: Date, lastPhoneReadingAt: Date?) -> Bool {
-        measuredAt > min(takenOverAt, lastPhoneReadingAt ?? takenOverAt)
     }
 }

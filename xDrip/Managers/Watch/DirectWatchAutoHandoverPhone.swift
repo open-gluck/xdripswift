@@ -111,6 +111,8 @@ extension DirectWatchAutoHandover {
         var watchReport: Auto.WatchReport?
         /// The modes of the last sensors, newest first. The Watch can still have readings of them.
         var earlierModes: [Auto.Mode]?
+        /// Without secrets. The last known ones, for when they can't be read, for example just after a launch.
+        var essentials: Auto.EssentialSettings?
     }
 
     static let maximumEarlierModes = 3
@@ -127,6 +129,9 @@ extension DirectWatchAutoHandover {
     var readBluetooth: () -> Bool? = { nil }
     var readSettings: () -> Data? = { nil }
     var readEssentials: () -> Auto.EssentialSettings? = { nil }
+    /// When a sensor ended: nil while it has not, and `.distantPast` for a deleted one, whose readings have no place any more.
+    /// Throws when that can't be read now.
+    var readSensorEnd: (String) throws -> Date? = { _ in nil }
     /// Sends now when the Watch is reachable, and otherwise replaces the message that is still waiting for it.
     /// Returns false when nothing can be sent yet.
     var send: ([String: Any]) -> Bool = { _ in false }
@@ -159,8 +164,6 @@ extension DirectWatchAutoHandover {
     private var lastSettings: Data?
     /// Refusals repeat until the next sensor minute, and are written down once.
     private var isRefused = false
-    /// Found again after a relaunch, so it isn't saved.
-    private var missingSensorIDs = Set<String>()
 
     init(directory: URL, numbers: Auto.PhoneNumbers, now: @escaping () -> Date = { Date() }) {
         url = directory.appendingPathComponent("direct-watch-auto-phone.json")
@@ -257,6 +260,11 @@ extension DirectWatchAutoHandover {
         case .ready(let profile): enable(profile)
         }
         guard isActive else { return repeatOff() }
+        if essentials != saved.essentials {
+            var next = saved
+            next.essentials = essentials
+            _ = save(next)
+        }
         // Settings contain credentials, so they are only compared here and never saved.
         if let settings = readSettings(), settings != lastSettings { sendMessage() }
     }
@@ -295,6 +303,11 @@ extension DirectWatchAutoHandover {
                              sensorUID: profile.sensorUID, profile: data)
         var next = saved
         next.mode = mode
+        if old?.sensorUID != profile.sensorUID {
+            // The adjustment belongs to one sensor.
+            next.essentials = saved.essentials.map { .init(alerts: $0.alerts, adjustment: nil) }
+        }
+        next.essentials = readEssentials() ?? next.essentials
         if let old, let session = Self.profile(of: old)?.physicalSensorSessionId, session != profile.physicalSensorSessionId {
             next.earlierModes = Array(([old] + (next.earlierModes ?? [])).prefix(Self.maximumEarlierModes))
         }
@@ -326,13 +339,16 @@ extension DirectWatchAutoHandover {
 
     // MARK: - News for the Watch
 
-    /// Goes with every answer to the Watch, so without the settings.
-    var replyPayload: [String: Any] {
+    private var essentials: Auto.EssentialSettings? { readEssentials() ?? saved.essentials }
+
+    /// Goes with every answer to the Watch, so without the upload settings. `report` is what came with the question.
+    func replyPayload(to report: Auto.WatchReport?) -> [String: Any] {
         guard isLoaded(), isActive || numbers.current?.awaitsWatchOff == true || watchReport?.isEnabled == true else { return [:] }
         guard let message else { return [:] }
-        // The Watch may learn of this mode only from here, and must not collect without its alerts.
-        let isNew = watchReport?.revision != message.mode.revision || watchReport?.needsSettings == true
-        guard message.mode.isEnabled, isNew, let essentials = readEssentials() else { return message.payload }
+        // The Watch may learn of this mode only from here, and must not collect without its alerts. An earlier report proves
+        // nothing, because the Watch can have lost its state since.
+        let isKnown = report?.generation == message.mode.generation && report?.revision == message.mode.revision && report?.needsSettings != true
+        guard message.mode.isEnabled, !isKnown, let essentials else { return message.payload }
         return message.payload.merging(essentials.payload, uniquingKeysWith: { _, new in new })
     }
 
@@ -341,7 +357,7 @@ extension DirectWatchAutoHandover {
         let state = numbers.current.flatMap { $0.sensorUID == mode.sensorUID ? $0 : nil }
         let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: readBluetooth() ?? isBluetoothOn,
                                           isLinkEnabled: isLinkEnabled(), lastOwnReadingAt: state?.lastReadingAt)
-        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: state?.phoneNumber)
+        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: numbers.highestNumber(sensorUID: mode.sensorUID))
     }
 
     private func sendMessage() {
@@ -350,7 +366,7 @@ extension DirectWatchAutoHandover {
         let settings = readSettings()
         if message.mode.isEnabled {
             if let settings { payload[Auto.PhoneMessage.settingsKey] = settings }
-            else if let essentials = readEssentials() { payload.merge(essentials.payload, uniquingKeysWith: { _, new in new }) }
+            else if let essentials { payload.merge(essentials.payload, uniquingKeysWith: { _, new in new }) }
         }
         guard send(payload) else { return }
         lastSettings = settings
@@ -472,43 +488,48 @@ extension DirectWatchAutoHandover {
         }
         guard !accepted.isEmpty else { return nil }
         return DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
-                                      historyOnly: false, uploadsLateReadings: true)
+                                      historyOnly: false)
     }
 
     /// Readings of sensors that are no longer active, with the sensor session they belong to. They only complete the history.
     func earlierReadings(_ readings: [DirectWatchBgReading], activeSensorID: String) -> [(sensorID: String, deviceName: String, readings: [DirectWatchBgReading])] {
         guard isLoaded() else { return [] }
-        return knownProfiles.filter { $0.binding.sensorSessionID != activeSensorID }.compactMap { profile in
+        return savedProfiles.filter { $0.binding.sensorSessionID != activeSensorID }.compactMap { profile in
+            // While the end can't be read, the Watch keeps them.
+            guard let end = try? lastAllowedDate(of: profile) else { return nil }
             let accepted = readings.filter {
                 $0.isAutomatic == true && $0.physicalSensorSessionId == profile.physicalSensorSessionId && Self.isUsable($0, of: profile)
-                    && $0.timeStamp >= profile.sensorStartDate && $0.timeStamp <= now().addingTimeInterval(Auto.Limits.clockTolerance)
+                    && $0.timeStamp >= profile.sensorStartDate && $0.timeStamp <= end
             }
             return accepted.isEmpty ? nil : (profile.binding.sensorSessionID, profile.advertisementName, accepted)
         }
     }
 
-    /// Readings that can never be accepted: of a sensor that is certainly unknown or deleted, or without a usable value.
+    /// Without an end, readings can still not be from the future.
+    private func lastAllowedDate(of profile: DirectWatchLibre2Profile) throws -> Date {
+        min(try readSensorEnd(profile.binding.sensorSessionID) ?? now(), now()).addingTimeInterval(Auto.Limits.clockTolerance)
+    }
+
+    /// Readings that can never be accepted: of a sensor that is certainly unknown or deleted, from after its end, or without
+    /// a usable value.
     func refusedReadings(_ readings: [DirectWatchBgReading], activeSensorID: String?) -> [String] {
         // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
         guard isLoaded(), let activeSensorID, !savedProfiles.isEmpty else { return [] }
-        let profiles = knownProfiles
+        let profiles = savedProfiles
         return readings.filter { reading in
             guard reading.isAutomatic == true else { return false }
             guard let profile = profiles.first(where: { $0.physicalSensorSessionId == reading.physicalSensorSessionId }) else {
                 return !reading.physicalSensorSessionId.hasSuffix(activeSensorID)
             }
-            return !Self.isUsable(reading, of: profile)
+            if !Self.isUsable(reading, of: profile) { return true }
+            guard let end = try? readSensorEnd(profile.binding.sensorSessionID) else { return false }
+            return reading.timeStamp > end.addingTimeInterval(Auto.Limits.clockTolerance)
         }.map(\.id)
     }
-
-    /// The user deleted this sensor, so its readings have no place any more.
-    func sensorIsGone(_ sensorID: String) { missingSensorIDs.insert(sensorID) }
 
     private var savedProfiles: [DirectWatchLibre2Profile] {
         ([saved.mode].compactMap { $0 } + (saved.earlierModes ?? [])).compactMap { Self.profile(of: $0) }
     }
-
-    private var knownProfiles: [DirectWatchLibre2Profile] { savedProfiles.filter { !missingSensorIDs.contains($0.binding.sensorSessionID) } }
 
     private static func isUsable(_ reading: DirectWatchBgReading, of profile: DirectWatchLibre2Profile) -> Bool {
         Auto.sensorMinute(ofReadingID: reading.id, prefix: profile.readingIDPrefix) != nil

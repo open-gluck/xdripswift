@@ -24,8 +24,6 @@ struct DirectWatchImportBatch {
     /// Supplies the already-calibrated source when the phone transmitter is suspended.
     let source: Source?
     let historyOnly: Bool
-    /// Readings from before the last upload would otherwise stay behind the upload position of the cloud services.
-    var uploadsLateReadings = false
 }
 
 // WatchConnectivity delegate callbacks can trigger async AGP generation
@@ -240,6 +238,11 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         autoHandover.readEssentials = { [weak self] in
             guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
             return self.singleLink.automaticHandoverEssentials(for: profile.binding)
+        }
+        autoHandover.readSensorEnd = { [weak self] id in
+            guard let self else { throw CancellationError() }
+            guard let sensor = try SensorsAccessor.sensor(id: id, in: self.coreDataManager.mainManagedObjectContext) else { return .distantPast }
+            return sensor.endDate
         }
         autoHandover.latestReading = { [weak self] in
             guard let self, let sensor = self.sensorsAccessor.fetchActiveSensor() else { return nil }
@@ -540,13 +543,14 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             if let services = payload[DirectWatchUploadSettings.statusKey] as? [String: [String: Any]] {
                 self.traceWatchUploadStatus(services)
             }
-            if let report = DirectWatchAutoHandover.WatchReport.decode(payload) { self.autoHandover.receive(report) }
+            let autoReport = DirectWatchAutoHandover.WatchReport.decode(payload)
+            if let autoReport { self.autoHandover.receive(autoReport) }
             if let request = DirectWatchAutoHandover.MeetingRequest.decode(payload) { self.autoHandover.receive(request) }
             guard let data = payload["directWatchReadings"] as? Data, data.count <= 100_000,
                   let readings = try? JSONDecoder().decode([DirectWatchBgReading].self, from: data),
                   contextFence == nil ? readings.count <= ConstantsDirectWatch.maximumSyncBatchReadings : readings.count == 1 else {
                 reply?(DirectWatchCompatibility.outgoing(DirectWatchSettings.collectionControl?.payload ?? [:])
-                    .merging(self.autoHandover.replyPayload, uniquingKeysWith: { _, new in new }))
+                    .merging(self.autoHandover.replyPayload(to: autoReport), uniquingKeysWith: { _, new in new }))
                 return
             }
             let singleLinkGrant = self.singleLink.verifiedCollectingSingleLinkGrant()
@@ -576,7 +580,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 let refused = DirectWatchSettings.readingImportBlocked ? [] : self.autoHandover.refusedReadings(
                     admitted, activeSensorID: self.sensorsAccessor.fetchActiveSensor()?.id)
                 let response = DirectWatchCompatibility.outgoing(feedback.merging(DirectWatchSettings.collectionControl?.payload ?? [:], uniquingKeysWith: { _, new in new }))
-                    .merging(self.autoHandover.replyPayload, uniquingKeysWith: { _, new in new })
+                    .merging(self.autoHandover.replyPayload(to: autoReport), uniquingKeysWith: { _, new in new })
                     .merging(refused.isEmpty ? [:] : [DirectWatchAutoHandover.refusedReadingsKey: refused], uniquingKeysWith: { _, new in new })
                 if let reply { reply(response) }
                 else if !acknowledged.isEmpty || wantsBatchFeedback { self.session.transferUserInfo(response) }
