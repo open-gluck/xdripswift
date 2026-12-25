@@ -487,12 +487,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     func uploadLateWatchReadings(_ readings: [BgReading]) {
         guard let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading else { return }
         let late = readings.filter { $0.timeStamp < latestUploaded }.sorted { $0.timeStamp > $1.timeStamp }
-        guard let oldest = late.last else { return }
         let minutes = UserDefaults.standard.storeFrequentReadingsInNightscout
             ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes
         uploadRecoveredDexcomReadings(late.filter(
             minimumTimeBetweenTwoReadingsInMinutes: minutes, lastConnectionStatusChangeTimeStamp: nil,
-            timeStampLastProcessedBgReading: oldest.timeStamp.addingTimeInterval(-minutes * 60)))
+            timeStampLastProcessedBgReading: nil))
     }
 
     /// Recovered sensor readings can arrive after the normal upload cursor has passed them.

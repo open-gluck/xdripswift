@@ -226,6 +226,17 @@ public class HealthKitManager: NSObject {
         }
     }
 
+    /// Readings the Watch collected before the newest stored one. The normal storage continues after that one and would skip them.
+    func storeLateWatchReadings(_ readings: [BgReading]) {
+        guard let latestStored = UserDefaults.standard.timeStampLatestHealthKitStoreBgReading else { return }
+        let late = readings.filter { $0.timeStamp < latestStored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
+            .sorted { $0.timeStamp > $1.timeStamp }
+        replaceBgReadingsInHealthKit(bgReadings: late.filter(
+            minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit
+                ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes,
+            lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil))
+    }
+
     /// Removes HealthKit samples for suppressed or user-deleted readings.
     public func deleteBgReadingsFromHealthKit(bgReadingIDs: [String]) {
         if !Thread.isMainThread {

@@ -1214,9 +1214,11 @@ import AppIntents
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
         }
         if batch.uploadsLateReadings, !confirmed.isEmpty {
-            nightscoutSyncManager?.uploadLateWatchReadings(stored.filter { row in
+            let late = stored.filter { row in
                 row.valueIsFromWatch && prepared.contains { overlap.matches(row.timeStamp, for: $0.glucose) }
-            })
+            }
+            nightscoutSyncManager?.uploadLateWatchReadings(late)
+            healthKitManager?.storeLateWatchReadings(late)
         }
         if batch.historyOnly { return confirmed.map(\.id) }
         // Trio checks source communication separately from glucose freshness. Watch imports
