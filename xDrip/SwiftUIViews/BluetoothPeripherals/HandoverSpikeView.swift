@@ -17,6 +17,7 @@ struct HandoverSpikeView: View {
     var body: some View {
         Form {
             Section("Sensor") {
+                row("Test version", "\(HandoverSpike.version)")
                 row("Sensor age", sensorAge.map { "\($0) min" } ?? "Wait for a reading")
                 row("Last unlock number", "\(currentNumber)")
                 row("Next with this test", nextNumber.map(String.init) ?? "-")

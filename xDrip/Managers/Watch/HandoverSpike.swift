@@ -36,6 +36,9 @@ enum HandoverSpike {
         #endif
     }
 
+    /// Shown on both screens and in the log, because the iPhone can reinstall an older Watch app.
+    static let version = 3
+
     // MARK: - Unlock numbers
 
     /// Both devices derive the number from the sensor age, so neither needs to know what the other used.
@@ -43,7 +46,12 @@ enum HandoverSpike {
     static func ageBasedCounter(after current: UInt16, sensorAge: Int, device: Device) -> UInt16? {
         guard current < UInt16.max, sensorAge >= 0,
               let base = UInt16(exactly: sensorAge * 2), base < UInt16.max - 1 else { return nil }
-        return max(current + 1, base + device.rawValue)
+        let fromAge = base + device.rawValue
+        guard fromAge <= current else { return fromAge }
+        // A retry within the same minute must stay on this device's own even or odd numbers.
+        let step: UInt16 = (current + 1) % 2 == device.rawValue ? 1 : 2
+        let (next, overflow) = current.addingReportingOverflow(step)
+        return overflow ? nil : next
     }
 
     static var usesAgeBasedNumbers: Bool {

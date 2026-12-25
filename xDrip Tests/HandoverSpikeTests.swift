@@ -12,7 +12,9 @@ final class HandoverSpikeTests: XCTestCase {
     }
 
     func testAgeBasedNumberNeverRepeatsOrGoesBack() {
-        XCTAssertEqual(HandoverSpike.ageBasedCounter(after: 10_000, sensorAge: 5_000, device: .phone), 10_001)
+        XCTAssertEqual(HandoverSpike.ageBasedCounter(after: 10_000, sensorAge: 5_000, device: .phone), 10_002)
+        XCTAssertEqual(HandoverSpike.ageBasedCounter(after: 10_001, sensorAge: 5_000, device: .phone), 10_002)
+        XCTAssertEqual(HandoverSpike.ageBasedCounter(after: 10_001, sensorAge: 5_000, device: .watch), 10_003)
         XCTAssertEqual(HandoverSpike.ageBasedCounter(after: 40_000, sensorAge: 5_000, device: .watch), 40_001)
     }
 
@@ -21,6 +23,7 @@ final class HandoverSpikeTests: XCTestCase {
         XCTAssertNil(HandoverSpike.ageBasedCounter(after: 0, sensorAge: 40_000, device: .phone))
         XCTAssertNil(HandoverSpike.ageBasedCounter(after: 0, sensorAge: Int(UInt16.max) / 2, device: .watch))
         XCTAssertNil(HandoverSpike.ageBasedCounter(after: .max, sensorAge: 1, device: .phone))
+        XCTAssertNil(HandoverSpike.ageBasedCounter(after: .max - 1, sensorAge: 1, device: .phone))
         XCTAssertNil(HandoverSpike.ageBasedCounter(after: 0, sensorAge: -1, device: .phone))
     }
 

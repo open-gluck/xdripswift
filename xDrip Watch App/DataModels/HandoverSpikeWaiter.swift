@@ -25,7 +25,7 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
     private static let keepGoingKey = "handoverSpike.keepGoing"
     private static let maximumFailures = 5
     private static let maximumEarlyReturns = 3
-    private static let releaseDelay: TimeInterval = 120
+    private static let releaseDelay: TimeInterval = 135
     private static let refreshInterval: TimeInterval = 15 * 60
 
     @Published private(set) var isArmed = false
@@ -65,7 +65,7 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         UserDefaults.standard.set(0, forKey: Self.failuresKey)
         UserDefaults.standard.set(0, forKey: Self.earlyReturnsKey)
         UserDefaults.standard.removeObject(forKey: Self.releasedAtKey)
-        HandoverSpike.log("Waiting turned on, sensor age \(sensor.age(at: .now)) min, keep going \(keepsGoing ? "on" : "off"), \(battery)")
+        HandoverSpike.log("Waiting turned on, test version \(HandoverSpike.version), sensor age \(sensor.age(at: .now)) min, keep going \(keepsGoing ? "on" : "off"), \(battery)")
         begin()
         scheduleRefresh()
     }
@@ -224,7 +224,7 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         let waited = armedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
         let sinceRelease = releasedAt.map { Int(Date().timeIntervalSince($0)) }
         let release = sinceRelease.map { ", \($0) s after the last release" } ?? ""
-        HandoverSpike.log("CONNECTED to the sensor \(waited) s after waiting was turned on\(release), \(appState)")
+        HandoverSpike.log("CONNECTED (test version \(HandoverSpike.version)) to the sensor \(waited) s after waiting was turned on\(release), \(appState)")
         // If watchOS ignores the delay, stop instead of taking the sensor from the iPhone every minute.
         if let sinceRelease, sinceRelease < Int(Self.releaseDelay) - 5 {
             let early = UserDefaults.standard.integer(forKey: Self.earlyReturnsKey) + 1
@@ -276,7 +276,9 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         let defaults = UserDefaults.standard
-        guard isArmed, sentCounter == nil,
+        // A restored connection can be discovered twice.
+        guard sentCounter == nil else { return }
+        guard isArmed,
               let write = service.characteristics?.first(where: { $0.uuid == writeID }),
               let receive = service.characteristics?.first(where: { $0.uuid == receiveID }),
               let uid = defaults.libreSensorUID, uid.count >= 6, let info = defaults.librePatchInfo, info.count >= 6 else {
@@ -330,7 +332,7 @@ struct HandoverSpikeWatchView: View {
                 Toggle("Keep going", isOn: $waiter.keepsGoing)
                 Text(waiter.status).font(.footnote).foregroundStyle(.secondary)
             } footer: {
-                Text("First pass test 1 on the iPhone and leave its switch on. With Keep going, the Watch gives the iPhone 2 minutes after each reading, then waits again.")
+                Text("First pass test 1 on the iPhone and leave its switch on. With Keep going, the Watch gives the iPhone 135 seconds after each reading, then waits again. Test version \(HandoverSpike.version).")
             }
             Section("Newest first") {
                 ForEach(Array(lines.reversed().prefix(60).enumerated()), id: \.offset) { _, line in
