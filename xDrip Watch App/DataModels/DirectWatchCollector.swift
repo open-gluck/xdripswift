@@ -212,7 +212,8 @@ extension DirectWatchSingleLinkRadio {
     ) -> Set<String>? {
         guard !isConfigured, configuration == nil, returnedUploadGrantID == id,
               configurationRevision == revision, uploadCoordinator.allowsReturnedUpload(at: revision) else { return nil }
-        return Set(readings.lazy.filter { $0.collectionSessionId == id.generation && $0[keyPath: ownership] == true }.map(\.id))
+        // Readings of an earlier automatic collection can still wait as well.
+        return Set(readings.lazy.filter { ($0.collectionSessionId == id.generation || $0.isAutomatic == true) && $0[keyPath: ownership] == true }.map(\.id))
     }
 
     var activeSingleLinkSensorStartDate: Date? { activeSingleLink?.radio.sensorStartDate ?? autoHandover.profile?.sensorStartDate }
@@ -1042,12 +1043,13 @@ extension DirectWatchSingleLinkRadio {
         // Without a Dexcom setup, the general message says that uploads are off. The automatic mode has its own settings.
         if !autoHandover.isEnabled, autoHandover.saved?.uploadRevision != nil, !uploadCoordinator.hasPendingUploads { autoHandover.uploadsFinished() }
         let uploadSettings = DirectWatchAutoHandover.GeneralUploadSettings(
-            isEnabled: enabled, isAllowed: payload[DirectWatchUploadSettings.allowedKey] as? Bool, revision: revision,
+            isEnabled: enabled, isAllowed: payload[DirectWatchUploadSettings.allowedKey] as? Bool,
+            isForReturnedGrant: hasReturnedSettings && !autoHandover.isEnabled, revision: revision,
             automaticRevision: autoHandover.saved?.uploadRevision)
         let keepsAutoUploads = uploadSettings == .ignore
         let applyUploadSettings = { [self] in
             guard !keepsAutoUploads else { return }
-            if uploadSettings == .forbid { autoHandover.uploadsForbidden() }
+            autoHandover.uploadSettingsReplaced()
             uploadCoordinator.receiveConfiguration(payload, nightscout: nightscout, forReturnedGrant: isReturnedSetup)
         }
         let unavailableStatus = (payload["directWatchUnavailableReason"] as? String)

@@ -100,7 +100,7 @@ extension DirectWatchAutoHandover {
     }
 
     enum Status {
-        case manual, noSensor, notStarted, noAnswer, watchStopped, otherVersion, notMet, ageUnknown, phoneHasSensor, watchHasSensor, searching, turningOff
+        case manual, otherSetup, noSensor, notStarted, noAnswer, watchStopped, otherVersion, notMet, ageUnknown, phoneHasSensor, watchHasSensor, searching, turningOff
     }
 
     private struct Saved: Codable, Equatable {
@@ -124,6 +124,8 @@ extension DirectWatchAutoHandover {
     var readSensor: () -> Sensor = { .unknown }
     /// True from the start of a manual handover until the iPhone has the sensor back.
     var isManualHandoverActive: () -> Bool = { false }
+    /// The Watch still has a Dexcom setup, and would ignore this mode.
+    var hasOtherSetup: () -> Bool = { false }
     var isLinkEnabled: () -> Bool = { false }
     /// Nil while it isn't known, for example just after a launch.
     var readBluetooth: () -> Bool? = { nil }
@@ -220,6 +222,7 @@ extension DirectWatchAutoHandover {
         guard isOn else { return numbers.current?.awaitsWatchOff == true ? .turningOff : nil }
         guard let mode = saved.mode, mode.isEnabled else {
             if isManualHandoverActive() { return .manual }
+            if hasOtherSetup() { return .otherSetup }
             if case .ready = readSensor() { return .notStarted }
             return .noSensor
         }
@@ -255,6 +258,7 @@ extension DirectWatchAutoHandover {
         switch readSensor() {
         case _ where !saved.isOn: disable("the user turned it off")
         case _ where isManualHandoverActive(): disable("a manual handover is active")
+        case _ where hasOtherSetup(): disable("the Watch is set up for a Dexcom sensor")
         case .unavailable: disable("no usable Libre 2 sensor")
         case .unknown: break
         case .ready(let profile): enable(profile)
@@ -271,8 +275,14 @@ extension DirectWatchAutoHandover {
 
     /// The Watch must hear that the mode is off, whatever message was lost. Its confirmation ends this.
     private func repeatOff() {
-        if let floor = numbers.stockFloor { raiseStockNumber(floor.number, floor.sensorUID) }
-        guard let state = numbers.current else { return }
+        guard let state = numbers.current else {
+            // A manual handover starts with the stock number, so that one has to follow.
+            if !isManualHandoverActive(), case .ready(let profile) = readSensor(),
+               let number = numbers.highestNumber(sensorUID: profile.sensorUID, unlockCode: profile.unlockCode) {
+                raiseStockNumber(number, profile.sensorUID)
+            }
+            return
+        }
         if !state.awaitsWatchOff { _ = numbers.turnOff() }
         if isDue(after: Self.newsInterval) { sendMessage() }
     }
@@ -357,7 +367,7 @@ extension DirectWatchAutoHandover {
         let state = numbers.current.flatMap { $0.sensorUID == mode.sensorUID ? $0 : nil }
         let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: readBluetooth() ?? isBluetoothOn,
                                           isLinkEnabled: isLinkEnabled(), lastOwnReadingAt: state?.lastReadingAt)
-        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: numbers.highestNumber(sensorUID: mode.sensorUID))
+        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: unlockCode(of: mode.sensorUID).flatMap { numbers.highestNumber(sensorUID: mode.sensorUID, unlockCode: $0) })
     }
 
     private func sendMessage() {
@@ -409,7 +419,7 @@ extension DirectWatchAutoHandover {
 
     func receive(_ report: Auto.WatchReport) {
         // The number counts for the sensor, also when the Watch still follows an older mode.
-        numbers.watchUsed(report.lastNumber, sensorUID: report.sensorUID)
+        if let code = unlockCode(of: report.sensorUID) { numbers.watchUsed(report.lastNumber, sensorUID: report.sensorUID, unlockCode: code) }
         guard isLoaded() else { return }
         guard let mode = saved.mode, report.generation == mode.generation, report.sensorUID == mode.sensorUID,
               report.revision <= mode.revision else { return correct(report) }
@@ -426,6 +436,13 @@ extension DirectWatchAutoHandover {
         next.watchReport = report
         if next != saved { _ = save(next) }
         if report.revision < mode.revision || (isActive && report.needsSettings == true && lastSettings != nil) { repeatMessage() }
+    }
+
+    private func unlockCode(of sensorUID: Data) -> UInt32? {
+        if let state = numbers.current, state.sensorUID == sensorUID { return state.unlockCode }
+        if let profile = savedProfiles.first(where: { $0.sensorUID == sensorUID }) { return profile.unlockCode }
+        guard case .ready(let profile) = readSensor(), profile.sensorUID == sensorUID else { return nil }
+        return profile.unlockCode
     }
 
     /// The Watch follows another mode: it missed a change, or this iPhone lost its own, for example with a new installation.
@@ -489,6 +506,13 @@ extension DirectWatchAutoHandover {
         guard !accepted.isEmpty else { return nil }
         return DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
                                       historyOnly: false)
+    }
+
+    /// Without the values: the log can be shared.
+    func readingsImported(_ readings: [DirectWatchBgReading]) {
+        let dates = readings.filter { $0.isAutomatic == true }.map(\.timeStamp)
+        guard let first = dates.min(), let last = dates.max() else { return }
+        write("saved \(dates.count) readings of the Watch, measured \(first.ISO8601Format()) to \(last.ISO8601Format())")
     }
 
     /// Readings of sensors that are no longer active, with the sensor session they belong to. They only complete the history.

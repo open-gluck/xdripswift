@@ -226,6 +226,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 watchID: DirectWatchSingleLinkPhoneCoordinator.selectedWatchID(for: self.session))
         }
         autoHandover.isManualHandoverActive = { DirectWatchSettings.requiresLibreReturnBeforePhoneConnection }
+        autoHandover.hasOtherSetup = { DirectWatchSettings.configuration != nil }
         autoHandover.isLinkEnabled = { [weak self] in
             guard let manager = self?.bluetoothPeripheralManager, let transmitter = manager.getCGMTransmitter() as? CGMLibre2Transmitter else { return false }
             return manager.getBluetoothPeripheral(for: transmitter)?.blePeripheral.shouldconnect == true
@@ -270,7 +271,10 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                                                                               backgroundTime: UIApplication.shared.backgroundTimeRemaining) {
                     try? await Task.sleep(for: .seconds(1))
                 }
-                if !Task.isCancelled { self?.autoHandover.takeBack() }
+                if !Task.isCancelled {
+                    self?.autoHandover.journal.write("asking for the sensor again after \(Int(Date().timeIntervalSince(start))) s", at: Date())
+                    self?.autoHandover.takeBack()
+                }
                 time.end()
             }
             return true

@@ -184,15 +184,16 @@ enum DirectWatchAutoHandover {
         directory.appendingPathComponent("direct-watch-libre2-counter-\(sensorUID.hexEncodedString())-\(unlockCode).json")
     }
 
-    /// Keeps the last number of one sensor. It is saved before use, so a crash can skip a number but never repeat one.
+    /// Keeps the numbers of one sensor and unlock code. They are saved before use, so a crash can skip a number but never repeat one.
     struct NumberStore {
         let url: URL
-        private let manualURL: URL
+        /// The highest known number: on the Watch from a manual collection, on the iPhone from everything it used or was told.
+        private let highestURL: URL
 
         struct SavedNumbers {
             /// The last one of this mode.
             var last: Reservation?
-            /// Also counts a manual collection.
+            /// The highest one of both files.
             var highest: UInt16 = 0
             /// A damaged file counts as empty, because it must not lock the sensor out for good.
             var isDamaged = false
@@ -200,17 +201,21 @@ enum DirectWatchAutoHandover {
 
         init(directory: URL, sensorUID: Data, unlockCode: UInt32) {
             url = directory.appendingPathComponent("direct-watch-auto-number-\(sensorUID.hexEncodedString())-\(unlockCode).json")
-            manualURL = manualNumberURL(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
+            highestURL = manualNumberURL(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
         }
 
         /// The only place that answers what this device saved for the sensor. Throws when a file can't be read now.
         func saved() throws -> SavedNumbers {
             var saved = SavedNumbers()
             do { saved.last = try DirectWatchAutoHandover.load(Reservation.self, from: url) } catch is DecodingError { saved.isDamaged = true }
-            var manual: UInt16?
-            do { manual = try DirectWatchAutoHandover.load(UInt16.self, from: manualURL) } catch is DecodingError { saved.isDamaged = true }
-            saved.highest = max(saved.last?.number ?? 0, manual ?? 0)
+            var highest: UInt16?
+            do { highest = try DirectWatchAutoHandover.load(UInt16.self, from: highestURL) } catch is DecodingError { saved.isDamaged = true }
+            saved.highest = max(saved.last?.number ?? 0, highest ?? 0)
             return saved
+        }
+
+        func raise(to number: UInt16) throws {
+            if number > (try saved()).highest { try DirectWatchSettings.writeJSONAtomically(number, to: highestURL) }
         }
 
         func reserve(otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device) -> Result<Reservation, NumberRefusal> {
@@ -236,20 +241,12 @@ enum DirectWatchAutoHandover {
             var anchor: Anchor?
             /// After the mode is turned off, the Watch may not have heard of it and can still use higher numbers.
             var awaitsWatchOff = false
-            /// The highest number the Watch reported.
-            var watchNumber: UInt16 = 0
-            /// The last number this iPhone used, for the Watch.
-            var phoneNumber: UInt16?
             /// The last reading the iPhone accepted from the sensor itself.
             var lastReadingAt: Date?
-            /// Set when the Watch has stopped: stock numbers continue above this one. Kept, so that no crash can lose it.
-            var stockFloor: UInt16?
-
-            var highestNumber: UInt16 { max(watchNumber, phoneNumber ?? 0, stockFloor ?? 0) }
         }
 
         enum Choice: Equatable {
-            /// The mode is not used for this sensor: number as without it.
+            /// The mode is not used for this sensor, and no higher number is known: number as without it.
             case stock
             case number(UInt16)
             case refused(NumberRefusal)
@@ -259,8 +256,10 @@ enum DirectWatchAutoHandover {
         private let directory: URL
         private let url: URL
         private var state: State?
-        /// Also kept while the mode is off, so that it can start with the sensor's age.
-        private var latestFrame: (sensorUID: Data, anchor: Anchor)?
+        /// Also kept while the mode is off, so that it can start with the sensor's age and the last reading.
+        private var latest: (sensorUID: Data, anchor: Anchor, readingAt: Date?)?
+        /// The highest number this iPhone was told, per sensor and unlock code. It counts also while it can't be saved.
+        private var known: [URL: UInt16] = [:]
         private var loadFailed = false
         /// The file was read but makes no sense. Only then may it be replaced. Otherwise a later read can still work.
         private var isDamaged = false
@@ -276,7 +275,7 @@ enum DirectWatchAutoHandover {
         var current: State? {
             lock.withLock {
                 reloadIfNeeded()
-                return state?.stockFloor == nil ? state : nil
+                return state
             }
         }
 
@@ -287,125 +286,110 @@ enum DirectWatchAutoHandover {
             }
         }
 
-        /// The number that stock numbers must stay above, after the mode was turned off.
-        var stockFloor: (number: UInt16, sensorUID: Data)? {
-            lock.withLock { state.flatMap { state in state.stockFloor.map { ($0, state.sensorUID) } } }
-        }
-
-        /// The highest number known for the sensor of the mode, for the Watch.
-        func highestNumber(sensorUID: Data) -> UInt16? {
+        /// The highest number that this iPhone used or was told, also after the mode was turned off. Nil when there is none.
+        func highestNumber(sensorUID: Data, unlockCode: UInt32) -> UInt16? {
             lock.withLock {
-                reloadIfNeeded()
-                guard let state, state.sensorUID == sensorUID else { return nil }
-                let highest = (try? highestNumber(state)) ?? state.highestNumber
+                let store = store(sensorUID, unlockCode)
+                let highest = (try? highestNumber(in: store)) ?? known[store.url] ?? 0
                 return highest > 0 ? highest : nil
             }
         }
 
-        /// The file of reservations is written first, so it can be ahead of the state. Throws while it can't be read.
-        private func highestNumber(_ state: State) throws -> UInt16 { max(state.highestNumber, try store(of: state).saved().highest) }
+        private func store(_ sensorUID: Data, _ unlockCode: UInt32) -> NumberStore {
+            .init(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
+        }
 
-        private func store(of state: State) -> NumberStore { .init(directory: directory, sensorUID: state.sensorUID, unlockCode: state.unlockCode) }
+        /// Throws while the files can't be read.
+        private func highestNumber(in store: NumberStore) throws -> UInt16 { max(try store.saved().highest, known[store.url] ?? 0) }
+
+        /// For a number from elsewhere. Returns false when it could not be saved.
+        private func remember(_ number: UInt16, in store: NumberStore) -> Bool {
+            let highest = max(number, known[store.url] ?? 0)
+            guard highest > 0 else { return true }
+            known[store.url] = highest
+            return (try? store.raise(to: highest)) != nil
+        }
 
         /// Returns false when it could not be saved. The mode must then stay off.
         func turnOn(sensorUID: Data, unlockCode: UInt32, stockNumber: UInt16 = 0, sensorStartDate: Date? = nil) -> Bool {
-            change(replacesDamaged: true) { state in
-                if var old = state, old.sensorUID == sensorUID, old.unlockCode == unlockCode {
-                    old.watchNumber = max(old.watchNumber, old.stockFloor ?? 0)
-                    old.awaitsWatchOff = false
-                    old.stockFloor = nil
-                    state = old
-                } else {
+            guard lock.withLock({ remember(stockNumber, in: store(sensorUID, unlockCode)) }) else { return false }
+            return change(replacesDamaged: true) { state in
+                if state?.sensorUID == sensorUID, state?.unlockCode == unlockCode { state?.awaitsWatchOff = false } else {
                     state = State(sensorUID: sensorUID, unlockCode: unlockCode)
                     // The lost numbers followed the sensor's age. Its start date gives that age until the next frame.
                     if loadFailed { state?.anchor = sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) } }
                 }
-                if let latestFrame, latestFrame.sensorUID == sensorUID { state?.anchor = latestFrame.anchor }
-                if stockNumber > state?.phoneNumber ?? 0 { state?.phoneNumber = stockNumber }
+                guard let latest, latest.sensorUID == sensorUID else { return }
+                state?.anchor = latest.anchor
+                if let readingAt = latest.readingAt { state?.lastReadingAt = readingAt }
             }
         }
 
-        func turnOff() -> Bool { change { if $0?.stockFloor == nil { $0?.awaitsWatchOff = true } } }
+        func turnOff() -> Bool { change { $0?.awaitsWatchOff = true } }
 
         /// The Watch no longer competes, so the stock numbers can go on. Returns the number they must stay above, or nil
         /// when it isn't certain or not saved. The Watch then confirms it again later.
         func watchIsOff(sensorUID: Data, lastNumber: UInt16) -> UInt16? {
             var floor: UInt16?
             let saved = change { state in
-                guard var old = state, old.awaitsWatchOff, old.sensorUID == sensorUID, let highest = try? highestNumber(old) else { return }
+                guard let old = state, old.awaitsWatchOff, old.sensorUID == sensorUID else { return }
+                let store = store(sensorUID, old.unlockCode)
+                guard let highest = try? highestNumber(in: store), remember(max(highest, lastNumber), in: store) else { return }
                 floor = max(highest, lastNumber)
-                old.awaitsWatchOff = false
-                old.stockFloor = floor
-                state = old
+                state = nil
             }
             return saved ? floor : nil
         }
 
-        func watchUsed(_ number: UInt16, sensorUID: Data) {
-            _ = change { state in
-                guard let old = state, old.sensorUID == sensorUID, number > old.watchNumber else { return }
-                state?.watchNumber = number
-            }
+        func watchUsed(_ number: UInt16, sensorUID: Data, unlockCode: UInt32) {
+            lock.withLock { _ = remember(number, in: store(sensorUID, unlockCode)) }
         }
 
         func frameReceived(sensorMinute: UInt16, sensorUID: Data, at date: Date) {
             let anchor = Anchor(sensorMinute: sensorMinute, receivedAt: date)
-            lock.withLock { latestFrame = (sensorUID, anchor) }
-            _ = change { if $0?.sensorUID == sensorUID, $0?.stockFloor == nil { $0?.anchor = anchor } }
+            lock.withLock { latest = (sensorUID, anchor, latest?.sensorUID == sensorUID ? latest?.readingAt : nil) }
+            _ = change { if $0?.sensorUID == sensorUID { $0?.anchor = anchor } }
         }
 
         /// Separate from the frame, which can hold values that are not usable.
         func readingAccepted(sensorUID: Data, at date: Date) {
-            _ = change { if $0?.sensorUID == sensorUID, $0?.stockFloor == nil { $0?.lastReadingAt = date } }
+            lock.withLock { if latest?.sensorUID == sensorUID { latest?.readingAt = date } }
+            _ = change { if $0?.sensorUID == sensorUID { $0?.lastReadingAt = date } }
         }
 
         func next(after stockNumber: UInt16, sensorUID: Data, unlockCode: UInt32, at now: Date = Date()) -> Choice {
             lock.withLock {
                 reloadIfNeeded()
-                let store = NumberStore(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
-                // Nothing is known until the file can be read. The transmitter tries again.
+                // Nothing is known until the files can be read. The transmitter tries again.
                 if loadFailed, !isDamaged { return .refused(.storage) }
-                // This sensor used the mode, so the Watch may be ahead of the stock numbers.
-                if state == nil, loadFailed, FileManager.default.fileExists(atPath: store.url.path) {
-                    state = State(sensorUID: sensorUID, unlockCode: unlockCode, awaitsWatchOff: true)
+                let store = store(sensorUID, unlockCode)
+                guard let highest = try? highestNumber(in: store) else { return .refused(.storage) }
+                if state == nil, loadFailed, highest > 0 {
+                    // This sensor used the mode, so the Watch may still compete.
+                    let recovered = State(sensorUID: sensorUID, unlockCode: unlockCode, awaitsWatchOff: true)
+                    guard (try? DirectWatchSettings.writeJSONAtomically(recovered, to: url)) != nil else { return .refused(.storage) }
+                    state = recovered
                     loadFailed = false
                 }
-                guard var next = state, next.sensorUID == sensorUID, next.unlockCode == unlockCode else { return .stock }
-                let choice: Choice
-                do { choice = try choose(after: stockNumber, state: next, store: store, at: now) } catch { return .refused(.storage) }
-                switch choice {
-                case .stock: next.phoneNumber = stockNumber < .max ? stockNumber + 1 : stockNumber
-                case .number(let number): next.phoneNumber = number
-                case .refused: return choice
+                var number = Int(max(highest, stockNumber)) + 1
+                if let state, state.sensorUID == sensorUID, state.unlockCode == unlockCode {
+                    if let anchor = state.anchor {
+                        switch store.reserve(otherKnownNumber: max(highest, stockNumber), anchor: anchor, at: now, device: .phone) {
+                        case .success(let reservation): return .number(reservation.number)
+                        case .failure(let refusal): return .refused(refusal)
+                        }
+                    }
+                    // Only a frame tells the age of a new sensor. The Watch can know it already, from an earlier use of the mode.
+                    number += number % 2
+                } else if highest == 0 {
+                    return .stock
+                } else if stockNumber >= highest {
+                    // Remembered as well, because a new scan sets the stock number back to zero.
+                    if stockNumber < .max { try? store.raise(to: stockNumber + 1) }
+                    return .stock
                 }
-                do { try DirectWatchSettings.writeJSONAtomically(next, to: url) } catch {
-                    // Only the store protects a number against a second use. Without it, this file has to.
-                    if next.anchor == nil || next.stockFloor != nil { return .refused(.storage) }
-                }
-                state = next
-                return choice
-            }
-        }
-
-        private func choose(after stockNumber: UInt16, state: State, store: NumberStore, at now: Date) throws -> Choice {
-            if state.stockFloor != nil {
-                let floor = try highestNumber(state)
-                if stockNumber >= floor { return .stock }
-                return floor < .max - 1 ? .number(floor + 1) : .refused(.outOfRange)
-            }
-            guard let anchor = state.anchor else {
-                // Only a frame tells the age of a new sensor. The Watch can know it already, from an earlier use of the mode.
-                let known = try highestNumber(state)
-                // The Watch never used this sensor, and the stock number is the latest one.
-                if state.watchNumber == 0, try store.saved().last == nil, stockNumber >= known { return .stock }
-                let above = Int(max(known, stockNumber)) + 1
-                let even = above + above % 2
-                return even < Int(UInt16.max) ? .number(UInt16(even)) : .refused(.outOfRange)
-            }
-            let known = max(stockNumber, state.highestNumber)
-            switch store.reserve(otherKnownNumber: known, anchor: anchor, at: now, device: .phone) {
-            case .success(let reservation): return .number(reservation.number)
-            case .failure(let refusal): return .refused(refusal)
+                guard number < Int(UInt16.max) else { return .refused(.outOfRange) }
+                return (try? store.raise(to: UInt16(number))) != nil ? .number(UInt16(number)) : .refused(.storage)
             }
         }
 
@@ -425,7 +409,9 @@ enum DirectWatchAutoHandover {
                 var next = state
                 body(&next)
                 guard next != state else { return !loadFailed }
-                guard let next, (try? DirectWatchSettings.writeJSONAtomically(next, to: url)) != nil else { return false }
+                do {
+                    if let next { try DirectWatchSettings.writeJSONAtomically(next, to: url) } else { try FileManager.default.removeItem(at: url) }
+                } catch { return false }
                 state = next
                 loadFailed = false
                 return true
@@ -518,9 +504,10 @@ enum DirectWatchAutoHandover {
         case apply, ignore, forbid
         /// A general message says that uploads are off when there is no Dexcom setup. The automatic mode has its own upload
         /// settings, which stay, unless the user doesn't allow uploads at all.
-        init(isEnabled: Bool?, isAllowed: Bool?, revision: Double, automaticRevision: Double?) {
+        /// `isForReturnedGrant`: it has the settings to finish the uploads of a manual collection.
+        init(isEnabled: Bool?, isAllowed: Bool?, isForReturnedGrant: Bool = false, revision: Double, automaticRevision: Double?) {
             if isAllowed == false, revision >= automaticRevision ?? 0 { self = .forbid }
-            else { self = isEnabled != true && automaticRevision != nil ? .ignore : .apply }
+            else { self = isEnabled != true && !isForReturnedGrant && automaticRevision != nil ? .ignore : .apply }
         }
     }
 
@@ -530,19 +517,33 @@ enum DirectWatchAutoHandover {
         isUnlocked && modeSensorUID == sensorUID
     }
 
-    /// Where an upload service was before Watch readings were imported.
-    struct UploadPosition {
-        /// The normal upload continues after this reading.
-        let cursor: Date?
-        /// The newest reading that is on its way. The cursor moves there once that has succeeded.
-        let submitted: Date?
-        /// Counts the normal uploads.
-        let uploads: Int
+    /// Watch readings can arrive after an upload service has passed their time. Each service has a list of their dates, which is
+    /// saved before the readings. A date is removed when a normal upload that covered it succeeds, or when the reading is handed
+    /// to the service's own queue for older readings.
+    struct LateReadings {
+        static let nightscout = Self(key: "directWatchLateNightscoutReadings")
+        static let healthKit = Self(key: "directWatchLateHealthKitReadings")
 
-        /// Only readings before this date need the late upload. The normal one covers the others, and thins them in its own way.
-        func lateReadingsEnd(uploadsNow: Int) -> Date? {
-            uploadsNow != uploads ? cursor : [cursor, submitted].compactMap { $0 }.max()
+        let key: String
+
+        private(set) var dates: Set<Date> {
+            get { Set((UserDefaults.standard.array(forKey: key) as? [Double] ?? []).map(Date.init(timeIntervalSinceReferenceDate:))) }
+            nonmutating set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue.map(\.timeIntervalSinceReferenceDate), forKey: key) }
         }
+
+        func add(_ new: [Date], at now: Date = Date()) {
+            guard !new.isEmpty else { return }
+            dates = dates.union(new).filter { $0 > now.addingTimeInterval(-14 * 24 * 60 * 60) }
+        }
+
+        /// What a normal upload covers, also when it leaves out some readings to keep its usual interval. Ask when it starts:
+        /// a reading that arrives later is not part of it.
+        func covered(after start: Date, upTo end: Date?) -> Set<Date> { dates.filter { $0 > start && $0 <= end ?? start } }
+
+        /// The normal upload continues after `cursor` and would skip these. Without a cursor it takes everything.
+        func skipped(before cursor: Date?) -> Set<Date> { dates.filter { $0 < cursor ?? .distantPast } }
+
+        func remove(_ old: Set<Date>) { if !old.isEmpty { dates = dates.subtracting(old) } }
     }
 
     /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.

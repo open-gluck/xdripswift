@@ -302,6 +302,7 @@ enum TextsDirectWatch {
     static func autoHandoverOnPhone(_ status: DirectWatchAutoHandoverPhone.Status) -> String {
         switch status {
         case .manual: text("directWatchAutoPaused", "Paused until the iPhone has the sensor back from the manual switch.")
+        case .otherSetup: text("directWatchAutoOtherSetup", "The Watch is still connected to a Dexcom sensor. Remove that Watch connection below to use the automatic handover.")
         case .noSensor: text("directWatchAutoNoSensor", "Waiting for a usable Libre 2 sensor.")
         case .notStarted: text("directWatchAutoNotStarted", "Automatic handover could not start. Turn it off and on again.")
         case .noAnswer: text("directWatchAutoNoAnswer", "Waiting for the Watch. Open xDrip on it once.")

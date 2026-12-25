@@ -340,6 +340,20 @@ class BgReadingsAccessor: ObservableObject {
     func lastSnapshot(forSensor sensor: Sensor?, includingSuppressed: Bool = false) -> BgReadingSnapshot? {
         getLatestBgReadingSnapshots(limit: 1, fromDate: nil, forSensor: sensor, ignoreRawData: true, ignoreCalculatedValue: true, includingSuppressed: includingSuppressed).first
     }
+    /// The visible readings with these dates that a service has not stored yet, youngest first and at its usual interval.
+    func lateWatchReadings(_ dates: Set<Date>, minimumMinutes: Double, isEligible: (BgReading) -> Bool = { _ in true }) -> [BgReading] {
+        guard let first = dates.min(), let last = dates.max() else { return [] }
+        let readings = getBgReadings(from: first, to: last, on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true)
+        return Self.lateWatchReadings(in: readings, dates: dates, minimumMinutes: minimumMinutes, isEligible: isEligible)
+    }
+
+    static func lateWatchReadings(in readings: [BgReading], dates: Set<Date>, minimumMinutes: Double, isEligible: (BgReading) -> Bool) -> [BgReading] {
+        // First without those that are never sent, because one of them could take the place of its neighbour.
+        readings.filter { dates.contains($0.timeStamp) && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && isEligible($0) }
+            .sorted { $0.timeStamp > $1.timeStamp }
+            .filter(minimumTimeBetweenTwoReadingsInMinutes: minimumMinutes, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
+    }
+
 
     /// gets bgReadings, synchronously, in the managedObjectContext's thread
     /// - returns:

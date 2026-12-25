@@ -13,6 +13,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
     private var numbers: Auto.PhoneNumbers!
     private var sensor = DirectWatchAutoHandoverPhone.Sensor.unknown
     private var isManual = false
+    private var hasOtherSetup = false
     private var settings = Data([1])
     private var sent: [[String: Any]] = []
     private var stockNumber: UInt16 = 0
@@ -41,6 +42,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let phone = DirectWatchAutoHandoverPhone(directory: directory, numbers: numbers, now: { [unowned self] in self.now })
         phone.readSensor = { [unowned self] in self.sensor }
         phone.isManualHandoverActive = { [unowned self] in self.isManual }
+        phone.hasOtherSetup = { [unowned self] in self.hasOtherSetup }
         phone.isLinkEnabled = { true }
         phone.readSettings = { [unowned self] in self.settings }
         phone.send = { [unowned self] in
@@ -387,6 +389,31 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(text.contains("the iPhone has the sensor, sensor minute 5001"))
     }
 
+    func testADexcomSetupOnTheWatchKeepsTheModeOffAndIsShown() {
+        hasOtherSetup = true
+        let phone = phone()
+        phone.setOn(true)
+        XCTAssertEqual(phone.status, .otherSetup)
+        XCTAssertFalse(phone.isActive)
+        XCTAssertTrue(sent.isEmpty)
+        hasOtherSetup = false
+        phone.refresh()
+        XCTAssertTrue(phone.isActive)
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testImportedReadingsAreWrittenDownWithoutTheirValues() {
+        let phone = phone()
+        phone.readingsImported([])
+        phone.readingsImported((0..<3).map {
+            DirectWatchBgReading(id: "\($0)", physicalSensorSessionId: "session", timeStamp: at(Double($0)), mgDl: 123, overlapWindow: 30,
+                                 watchCollectedAt: at(3), isAutomatic: true)
+        })
+        let lines = String(decoding: phone.journal.appended(to: Data()), as: UTF8.self).split(separator: "\n").filter { $0.contains("readings of the Watch") }
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines.first?.contains("saved 3 readings of the Watch, measured \(at(0).ISO8601Format()) to \(at(2).ISO8601Format())") == true)
+    }
+
     func testAnotherWatchGetsItsOwnGeneration() throws {
         let phone = phone()
         phone.setOn(true)
@@ -396,7 +423,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertNotEqual(try message().mode.generation, first.generation)
         phone.receive(report(first, isEnabled: false, number: 12_345))
         XCTAssertNil(phone.watchReport)
-        XCTAssertEqual(numbers.current?.watchNumber, 12_345, "its number still counts")
+        XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 12_345, "its number still counts")
     }
 
     func testAMessageThatCouldNotBeSentIsSentLater() throws {
@@ -692,25 +719,64 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(date(reading(), fromWatch: false, live: false), at(1.1))
     }
 
+    private func lateList() -> Auto.LateReadings {
+        let list = Auto.LateReadings(key: UUID().uuidString)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: list.key) }
+        return list
+    }
+
+    func testALateReadingIsSentOnce() {
+        let list = lateList()
+        list.add([at(-30 * 24 * 60)], at: now)
+        XCTAssertTrue(list.dates.isEmpty, "too old")
+        list.add([at(-10), at(-5), at(5)], at: now)
+        XCTAssertEqual(Auto.LateReadings(key: list.key).dates, [at(-10), at(-5), at(5)], "after a restart")
+        XCTAssertTrue(list.skipped(before: nil).isEmpty, "the first upload takes everything")
+        // The normal upload stood at -7 and was sent up to 10. Then another reading arrives.
+        let covered = list.covered(after: at(-7), upTo: at(10))
+        XCTAssertEqual(covered, [at(-5), at(5)])
+        list.add([at(6)], at: now)
+        XCTAssertEqual(list.skipped(before: at(-7)), [at(-10)])
+        // It failed, so the next one covers all of them.
+        XCTAssertEqual(list.covered(after: at(-7), upTo: at(10)), [at(-5), at(5), at(6)])
+        // It worked after all.
+        list.remove(covered)
+        XCTAssertEqual(list.skipped(before: at(10)), [at(-10), at(6)])
+        list.remove([at(-10), at(6)])
+        XCTAssertNil(UserDefaults.standard.object(forKey: list.key))
+    }
+
     /// 40 minutes of readings: the normal upload and the late one together keep the usual spacing.
     func testNoReadingIsUploadedByBothPaths() throws {
         let context = try makeContext()
-        let rows = (0..<40).reversed().map {
+        let rows = (0..<40).map {
             BgReading(timeStamp: at(Double($0)), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
         }
-        for (cursor, submitted, isUploaded) in [(-3.0, nil, true), (-3, 17.5, true), (17.5, nil, true), (17.5, nil, false), (-3, 40.5, false)] as [(Double, Double?, Bool)] {
-            let position = Auto.UploadPosition(cursor: at(cursor), submitted: submitted.map(at), uploads: 1)
-            // The normal upload of the import, or a later one.
-            let normalStart = isUploaded ? at(cursor) : max(at(cursor), submitted.map(at) ?? at(cursor))
-            let normal = rows.filter { $0.timeStamp > normalStart }
-                .filter(minimumTimeBetweenTwoReadingsInMinutes: 4.75, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: normalStart)
-            let end = try XCTUnwrap(position.lateReadingsEnd(uploadsNow: isUploaded ? 2 : 1))
-            let late = rows.filter { $0.timeStamp < end }
-                .filter(minimumTimeBetweenTwoReadingsInMinutes: 4.75, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
+        rows.forEach { $0.calculatedValue = 100 }
+        for cursor in [-3, 17.5, 40.5] {
+            let list = lateList()
+            list.add(rows.map(\.timeStamp), at: now)
+            let normal = rows.reversed().filter { $0.timeStamp > at(cursor) }
+                .filter(minimumTimeBetweenTwoReadingsInMinutes: 4.75, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: at(cursor))
+            list.remove(list.covered(after: at(cursor), upTo: normal.first?.timeStamp))
+            let late = BgReadingsAccessor.lateWatchReadings(in: rows, dates: list.skipped(before: max(at(cursor), normal.first?.timeStamp ?? at(cursor))),
+                                                            minimumMinutes: 4.75) { _ in true }
             XCTAssertTrue(Set(normal.map(\.timeStamp)).isDisjoint(with: late.map(\.timeStamp)))
-            XCTAssertTrue((7...9).contains(normal.count + late.count), "\(cursor) \(String(describing: submitted)): \(normal.count) + \(late.count)")
+            XCTAssertTrue((7...9).contains(normal.count + late.count), "\(cursor): \(normal.count) + \(late.count)")
         }
-        XCTAssertNil(Auto.UploadPosition(cursor: nil, submitted: nil, uploads: 0).lateReadingsEnd(uploadsNow: 1), "the first upload takes everything")
+    }
+
+    func testAReadingThatIsNeverSentDoesNotTakeThePlaceOfItsNeighbour() throws {
+        let context = try makeContext()
+        let rows = (0..<4).map {
+            BgReading(timeStamp: at(Double($0)), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
+        }
+        rows.forEach { $0.calculatedValue = 100 }
+        rows[1].isSuppressedByFiveMinuteCadence = true
+        rows[2].calculatedValue = 0
+        rows[3].watchNightscoutOwned = true
+        let late = BgReadingsAccessor.lateWatchReadings(in: rows, dates: Set(rows.map(\.timeStamp)), minimumMinutes: 4.75) { !$0.watchNightscoutOwned }
+        XCTAssertEqual(late.map(\.timeStamp), [at(0)])
     }
 
     private func makeContext() throws -> NSManagedObjectContext {
@@ -749,17 +815,6 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         context.delete(old)
         try context.save()
         XCTAssertNil(try RootApplicationCoordinator.insertEarlierWatchReadings(readings, sensorID: "gone", deviceName: "device", receivedAt: now, context: context))
-    }
-
-    func testRowsThatWereNotHandedToTheUploadsAreRemembered() {
-        let key = "directWatchLateReadings"
-        let before = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(before, forKey: key) }
-        UserDefaults.standard.removeObject(forKey: key)
-        let date = Date(timeIntervalSinceReferenceDate: (Date().timeIntervalSinceReferenceDate * 1000).rounded() / 1000)
-        RootApplicationCoordinator.rememberLateWatchReadings([date, date.addingTimeInterval(-30 * 24 * 60 * 60)])
-        RootApplicationCoordinator.rememberLateWatchReadings([date])
-        XCTAssertEqual(RootApplicationCoordinator.unfinishedLateWatchReadings, [date])
     }
 
     func testAReplyThatStartsTheModeHasTheAlerts() throws {

@@ -378,8 +378,8 @@ extension DirectWatchAutoHandover {
         return (max(known, files.highest, estimate), true)
     }
 
-    /// The user doesn't allow uploads, whatever is still waiting.
-    func uploadsForbidden() {
+    /// The Watch has other upload settings now, or the user doesn't allow uploads.
+    func uploadSettingsReplaced() {
         guard var next = saved, next.uploadRevision != nil else { return }
         next.uploadRevision = nil
         keep(next)

@@ -99,6 +99,8 @@ struct DirectWatchSingleLinkSetupView: View {
         var isAvailable = false
         var isOn = false
         var status: String?
+        /// The Dexcom screen with its own button can be gone.
+        var canRemoveOtherSetup = false
         var couldNotSave = false
     }
 
@@ -202,6 +204,12 @@ struct DirectWatchSingleLinkSetupView: View {
                         refreshStatus()
                         autoHandover.couldNotSave = !saved
                     }))
+                    if autoHandover.canRemoveOtherSetup {
+                        Button(TextsDirectWatch.removeConnection, role: .destructive) {
+                            DirectWatchSettings.removeConnection()
+                            refreshStatus()
+                        }
+                    }
                 } footer: {
                     if autoHandover.couldNotSave { Text(TextsDirectWatch.autoHandoverNotSaved) }
                     else { Text(autoHandover.status ?? TextsDirectWatch.autoHandoverAdvice) }
@@ -262,7 +270,8 @@ struct DirectWatchSingleLinkSetupView: View {
         statusNow = .now
         if let phone = liveControls.autoHandover {
             autoHandover = .init(isAvailable: phone.isAvailable, isOn: phone.isOn,
-                                 status: phone.status.map(TextsDirectWatch.autoHandoverOnPhone))
+                                 status: phone.status.map(TextsDirectWatch.autoHandoverOnPhone),
+                                 canRemoveOtherSetup: phone.status == .otherSetup)
         }
     }
 

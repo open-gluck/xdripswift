@@ -912,7 +912,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(controller.saved?.uploadRevision, 7)
         XCTAssertNil(controller.report()?.needsSettings)
         XCTAssertFalse(controller.acceptsSettings(of: message(mode, measuredAt: at(8.5)), isComplete: false))
-        controller.uploadsForbidden()
+        controller.uploadSettingsReplaced()
         XCTAssertNil(controller.saved?.uploadRevision)
         XCTAssertEqual(controller.alerts, alerts(true))
     }

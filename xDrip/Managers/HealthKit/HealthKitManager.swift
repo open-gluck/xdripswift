@@ -135,7 +135,6 @@ public class HealthKitManager: NSObject {
         
         // bloodGlucoseType should not be nil
         guard let bloodGlucoseType = bloodGlucoseType else { return }
-        storageRuns += 1
         
         // snapshot of the latest saved timestamp (strict boundary) and in-flight timestamps (to avoid re-saving while previous saves are not completed)
         let strictLatestHealthKitStoredTimeStamp = UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? Date.distantPast
@@ -159,8 +158,11 @@ public class HealthKitManager: NSObject {
         let bloodGlucoseUnit = HKUnit(from: "mg/dL")
         
         if bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.count > 0 {
+            let lateReadings = DirectWatchAutoHandover.LateReadings.healthKit.covered(
+                after: strictLatestHealthKitStoredTimeStamp, upTo: bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.first?.timeStamp)
             for (_, bgReading) in bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.enumerated().reversed() { // reversed order because the first element is the youngest
-                saveBgReadingInHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: true)
+                saveBgReadingInHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: true,
+                                         lateReadings: lateReadings.filter { $0 <= bgReading.timeStamp })
             }
         }
 
@@ -227,23 +229,13 @@ public class HealthKitManager: NSObject {
         }
     }
 
-    /// Counts the normal storage runs.
-    private var storageRuns = 0
-    var uploadPosition: DirectWatchAutoHandover.UploadPosition {
-        .init(cursor: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading, submitted: timeStampsOfBgReadingsCurrentlyBeingSaved.max(),
-              uploads: storageRuns)
-    }
-
-    /// Readings the Watch collected before the newest stored one. The normal storage continues after that one and would skip them.
-    /// `position` is from before the import. Readings queued here while a newer one is being saved are stored once that has succeeded.
-    func storeLateWatchReadings(_ readings: [BgReading], position: DirectWatchAutoHandover.UploadPosition) {
-        guard let end = position.lateReadingsEnd(uploadsNow: storageRuns) else { return }
-        let late = readings.filter { $0.timeStamp < end && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
-            .sorted { $0.timeStamp > $1.timeStamp }
-        replaceBgReadingsInHealthKit(bgReadings: late.filter(
-            minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit
-                ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes,
-            lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil))
+    /// Queues the Watch readings that the normal storage has passed.
+    func storeLateWatchReadings() {
+        let dates = DirectWatchAutoHandover.LateReadings.healthKit.skipped(before: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading)
+        guard !dates.isEmpty else { return }
+        replaceBgReadingsInHealthKit(bgReadings: bgReadingsAccessor.lateWatchReadings(
+            dates, minimumMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes))
+        DirectWatchAutoHandover.LateReadings.healthKit.remove(dates)
     }
 
     /// Removes HealthKit samples for suppressed or user-deleted readings.
@@ -360,13 +352,15 @@ public class HealthKitManager: NSObject {
         healthStore.execute(sampleQuery)
     }
     
-    private func saveBgReadingInHealthKit(bgReading: BgReadingSnapshot, bloodGlucoseType: HKQuantityType, bloodGlucoseUnit: HKUnit, shouldUpdateLatestTimeStamp: Bool) {
+    private func saveBgReadingInHealthKit(bgReading: BgReadingSnapshot, bloodGlucoseType: HKQuantityType, bloodGlucoseUnit: HKUnit, shouldUpdateLatestTimeStamp: Bool,
+                                          lateReadings: Set<Date> = []) {
         // Replacement queries also call this from HealthKit's callback queue.
         // Keep bookkeeping on main. Synchronously waiting for a queue that writes
         // UserDefaults can deadlock against a main-queue defaults observer.
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
-                self?.saveBgReadingInHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: shouldUpdateLatestTimeStamp)
+                self?.saveBgReadingInHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: shouldUpdateLatestTimeStamp,
+                                               lateReadings: lateReadings)
             }
             return
         }
@@ -408,6 +402,8 @@ public class HealthKitManager: NSObject {
                             let newTimeStampLatestHealthKitStoreBgReading = max(existingTimeStampLatestHealthKitStoreBgReading, timeStampLastReadingToUpload)
                             UserDefaults.standard.timeStampLatestHealthKitStoreBgReading = newTimeStampLatestHealthKitStoreBgReading
                             self.retryPendingBgReplacements()
+                            DirectWatchAutoHandover.LateReadings.healthKit.remove(lateReadings)
+                            self.storeLateWatchReadings()
                         }
                         trace("stored reading in HealthKit", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .debug, troubleshooting: .detailed(.integration(name: .healthKit, activity: .succeeded(itemCount: 1))))
                     } else if let error = error {

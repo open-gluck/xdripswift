@@ -371,6 +371,8 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         record.numberRefused(.minuteAlreadyUsed, at: start.addingTimeInterval(10))
         XCTAssertEqual(record.nextRequest(at: start.addingTimeInterval(10)), .notBefore(at(0.5)), "watchOS is minutes late with a delay")
+        for _ in 0..<4 { XCTAssertEqual(record.connected(at: start.addingTimeInterval(12)), .expected, "the request had no delay") }
+        XCTAssertFalse(record.delayIsUnavailable(at: at(1)))
         record.numberRefused(.outOfRange, at: at(1))
         XCTAssertEqual(record.nextRequest(at: at(1)), .delayed(600))
     }
@@ -471,7 +473,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try withNumbers { directory, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
             // A new sensor's age is unknown until its first frame.
-            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(2))
             numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
             XCTAssertEqual(numbers.next(after: 1, sensorUID: uid, unlockCode: 42, at: at(1)), .number(10_002))
             XCTAssertEqual(numbers.next(after: 10_002, sensorUID: uid, unlockCode: 42, at: at(1)), .refused(.minuteAlreadyUsed))
@@ -492,27 +494,28 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             XCTAssertTrue(numbers.turnOff())
             let relaunched = Auto.PhoneNumbers(directory: directory)
             XCTAssertEqual(relaunched.next(after: 1, sensorUID: uid, unlockCode: 42, at: at(180)), .number(10_360))
-            relaunched.watchUsed(10_401, sensorUID: uid)
+            relaunched.watchUsed(10_401, sensorUID: uid, unlockCode: 42)
             XCTAssertNil(relaunched.watchIsOff(sensorUID: Data([9]), lastNumber: 1))
             XCTAssertEqual(relaunched.watchIsOff(sensorUID: uid, lastNumber: 10_399), 10_401)
             XCTAssertEqual(relaunched.next(after: 10_401, sensorUID: uid, unlockCode: 42, at: at(181)), .stock)
             // The app ended before the stock number was raised.
             let again = Auto.PhoneNumbers(directory: directory)
-            XCTAssertEqual(again.stockFloor?.number, 10_401)
+            XCTAssertEqual(again.highestNumber(sensorUID: uid, unlockCode: 42), 10_402, "the last stock number")
             XCTAssertNil(again.current)
             XCTAssertTrue(again.turnOff())
             XCTAssertNil(again.current, "still confirmed")
             XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 10_360, sensorUID: uid, unlockCode: 42, at: at(182)), .number(10_403))
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, at: at(183)), .number(10_404), "scanned again")
         }
     }
 
     func testTheIPhoneCountsOnWhenOnlyTheWatchKnowsTheSensorsAge() throws {
         try withNumbers { _, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 3))
-            XCTAssertEqual(numbers.current?.phoneNumber, 3)
-            numbers.watchUsed(10_001, sensorUID: uid)
+            XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 3)
+            numbers.watchUsed(10_001, sensorUID: uid, unlockCode: 42)
             XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_002))
-            XCTAssertEqual(numbers.current?.phoneNumber, 10_002)
+            XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 10_002)
         }
     }
 
@@ -563,7 +566,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try withNumbers { directory, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
             numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
-            numbers.watchUsed(10_401, sensorUID: uid)
+            numbers.watchUsed(10_401, sensorUID: uid, unlockCode: 42)
             let state = numbers.current
             let url = directory.appendingPathComponent("direct-watch-auto-phone-numbers.json")
             try setReadable(false, url)
@@ -581,7 +584,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
     func testANumberFromBeforeTheFirstFrameIsNeverUsedTwice() throws {
         try withNumbers { directory, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 3))
-            numbers.watchUsed(10_001, sensorUID: uid)
+            numbers.watchUsed(10_001, sensorUID: uid, unlockCode: 42)
             XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_002))
             // The app ends before its settings are written.
             let relaunched = Auto.PhoneNumbers(directory: directory)
@@ -596,9 +599,51 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
     func testAStockNumberThatWasLostIsNotRepeated() throws {
         try withNumbers { directory, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 20))
-            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .stock)
-            XCTAssertEqual(numbers.next(after: 21, sensorUID: uid, unlockCode: 42, at: start), .stock)
-            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(24))
+            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(22))
+            XCTAssertEqual(numbers.next(after: 22, sensorUID: uid, unlockCode: 42, at: start), .number(24))
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(26))
+        }
+    }
+
+    func testASensorThatIsUsedAgainStaysAboveTheWatchsNumber() throws {
+        for isOnAgain in [false, true] {
+            try withNumbers { directory, numbers in
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+                numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+                XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(10_000))
+                numbers.watchUsed(10_201, sensorUID: uid, unlockCode: 42)
+                XCTAssertTrue(numbers.turnOn(sensorUID: Data([9]), unlockCode: 42))
+                // The first sensor is scanned again, which sets the stock number back to 0.
+                let relaunched = Auto.PhoneNumbers(directory: directory)
+                if isOnAgain { XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42)) }
+                XCTAssertEqual(relaunched.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(1)), .number(10_202))
+                XCTAssertEqual(relaunched.next(after: 7, sensorUID: Data([8]), unlockCode: 42, at: at(1)), .stock, "never used the mode")
+            }
+        }
+    }
+
+    func testAWatchNumberCountsAlsoWhenItCouldNotBeSaved() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 1_000, sensorUID: uid, at: start)
+            try setWritable(false, directory)
+            numbers.watchUsed(2_401, sensorUID: uid, unlockCode: 42)
+            XCTAssertEqual(numbers.next(after: 2_000, sensorUID: uid, unlockCode: 42, at: at(5)), .refused(.storage))
+            XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 2_401, "for the Watch")
+            try setWritable(true, directory)
+            XCTAssertEqual(numbers.next(after: 2_000, sensorUID: uid, unlockCode: 42, at: at(5)), .number(2_402))
+        }
+    }
+
+    func testTheModeStartsWithTheLastReading() throws {
+        try withNumbers { _, numbers in
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            numbers.readingAccepted(sensorUID: uid, at: start)
+            numbers.frameReceived(sensorMinute: 5_001, sensorUID: uid, at: at(1))
+            XCTAssertTrue(numbers.turnOn(sensorUID: Data([9]), unlockCode: 42))
+            XCTAssertNil(numbers.current?.lastReadingAt, "another sensor")
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            XCTAssertEqual(numbers.current?.lastReadingAt, start, "the last frame had no usable value")
         }
     }
 
@@ -658,7 +703,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
                 XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: at(1)), .number(10_002))
                 try state.write(to: url)
                 let relaunched = Auto.PhoneNumbers(directory: directory)
-                XCTAssertEqual(relaunched.highestNumber(sensorUID: uid), 10_002, "for the Watch")
+                XCTAssertEqual(relaunched.highestNumber(sensorUID: uid, unlockCode: 42), 10_002, "for the Watch")
                 guard isOff else { return }
                 try setReadable(false, store.url)
                 XCTAssertNil(relaunched.watchIsOff(sensorUID: uid, lastNumber: 9_999), "it could be higher")
@@ -675,7 +720,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             try setWritable(false, directory)
             XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
             try setWritable(true, directory)
-            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(22))
         }
     }
 
@@ -728,8 +773,8 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try assertKeepsEveryField([anchor])
         try assertKeepsEveryField([Auto.Reservation(number: 3, minute: 4)])
         try assertKeepsEveryField([Auto.KnownSensor(uid: uid, peripheralID: UUID())])
-        try assertKeepsEveryField([Auto.PhoneNumbers.State(sensorUID: uid, unlockCode: 42, anchor: anchor, awaitsWatchOff: true, watchNumber: 5,
-                                                           phoneNumber: 6, lastReadingAt: at(2), stockFloor: 7)])
+        try assertKeepsEveryField([Auto.PhoneNumbers.State(sensorUID: uid, unlockCode: 42, anchor: anchor, awaitsWatchOff: true,
+                                                           lastReadingAt: at(2))])
 
         // No single moment uses every field of the Watch's record.
         var record = record()
@@ -772,14 +817,16 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
     }
 
     func testTheUsersChoiceAgainstUploadsWins() {
-        func settings(_ isEnabled: Bool?, _ isAllowed: Bool?, revision: Double = 5, automatic: Double? = 5) -> Auto.GeneralUploadSettings {
-            .init(isEnabled: isEnabled, isAllowed: isAllowed, revision: revision, automaticRevision: automatic)
+        func settings(_ isEnabled: Bool?, _ isAllowed: Bool?, returned: Bool = false, revision: Double = 5, automatic: Double? = 5) -> Auto.GeneralUploadSettings {
+            .init(isEnabled: isEnabled, isAllowed: isAllowed, isForReturnedGrant: returned, revision: revision, automaticRevision: automatic)
         }
         XCTAssertEqual(settings(false, false), .forbid)
         XCTAssertEqual(settings(false, false, revision: 4), .ignore, "older than the settings of the mode")
         XCTAssertEqual(settings(false, true), .ignore, "only the Dexcom setup is missing")
         XCTAssertEqual(settings(nil, nil), .ignore, "an older iPhone app")
         XCTAssertEqual(settings(true, true), .apply)
+        XCTAssertEqual(settings(false, true, returned: true), .apply, "a manual collection can finish its uploads")
+        XCTAssertEqual(settings(false, false, returned: true), .forbid)
         XCTAssertEqual(settings(false, true, automatic: nil), .apply)
     }
 
