@@ -226,6 +226,18 @@ public class HealthKitManager: NSObject {
         }
     }
 
+    /// Stores Watch readings that arrive after the normal storage has passed their time. The normal storage takes the others.
+    /// They also wait while the storage is off. Storing a reading again replaces it.
+    func takeOverWatchReadings(_ readings: [BgReading]) {
+        let stored = max(UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? .distantPast, timeStampsOfBgReadingsCurrentlyBeingSaved.max() ?? .distantPast)
+        let late = readings.filter { $0.timeStamp <= stored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
+            .sorted { $0.timeStamp > $1.timeStamp }
+            .filter(minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes,
+                    lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
+        guard !late.isEmpty else { return }
+        pendingHealthKitReplacements.merge(late.map { ($0.id, $0.historicalValue) }) { $1 }
+    }
+
     /// Removes HealthKit samples for suppressed or user-deleted readings.
     public func deleteBgReadingsFromHealthKit(bgReadingIDs: [String]) {
         if !Thread.isMainThread {
