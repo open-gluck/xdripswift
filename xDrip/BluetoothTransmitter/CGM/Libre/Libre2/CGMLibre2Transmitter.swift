@@ -455,13 +455,13 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         return super.matchesExpectedAdvertisement(peripheral, advertisementData: advertisementData, expectedName: expectedName)
     }
 
-    // A Core Bluetooth restoration can leave notifications enabled, but the
-    // decryption session belongs to the old process. Reconnect for a fresh challenge.
     #if os(iOS)
     /// Set while the iPhone lets go of the sensor for the Watch. Only used on the Bluetooth queue.
     private var letsGoUntil: Date?
     #endif
 
+    // A Core Bluetooth restoration can leave notifications enabled, but the
+    // decryption session belongs to the old process. Reconnect for a fresh challenge.
     override func shouldReconnectRestoredPeripheral() -> Bool { usesGen2 }
 
     override func connectionDisplayName(for peripheral: CBPeripheral) -> String? {
