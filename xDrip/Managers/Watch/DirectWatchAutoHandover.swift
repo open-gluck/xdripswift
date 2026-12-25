@@ -23,7 +23,8 @@ enum DirectWatchAutoHandover {
         static let evidenceIsRecentFor: TimeInterval = 15 * 60
         /// "The iPhone cannot collect" postpones tries for this long, in case the correction never arrives.
         static let refusalIsRecentFor: TimeInterval = 2 * 60 * 60
-        /// A try without news is costly when the Watch comes back this long after the delay ended.
+        /// A try without news is costly when the Watch comes back later than this after the delay ended, but too soon
+        /// to assume that the iPhone had the sensor.
         static let costlyReturnAfter: TimeInterval = 5 * 60
         static let maximumCostlyReturns = 2
         /// Without news, assume the iPhone had the sensor when the Watch was away for longer than this.
@@ -34,6 +35,8 @@ enum DirectWatchAutoHandover {
         static let pauseWithoutReading: TimeInterval = 10 * 60
         static let earlyConnectionTolerance: TimeInterval = 5
         static let maximumEarlyConnections = 3
+        /// How long the Watch does without delayed requests after they failed, before it tries them again.
+        static let delayRetryAfter: TimeInterval = 24 * 60 * 60
         static let clockTolerance: TimeInterval = 60
     }
 
@@ -175,6 +178,24 @@ enum DirectWatchAutoHandover {
         let releasedAt: Date
         let returnedAt: Date
         let failedTriesBefore: Int
+        let costlyReturnsBefore: Int
+        let isBlind: Bool
+        /// True when the Watch was away for so long that the iPhone probably had the sensor.
+        let assumesPhoneCollected: Bool
+    }
+
+    enum NextRequest: Equatable {
+        case now
+        /// Submit the request with this start delay, in whole seconds.
+        case delayed(Int)
+        /// Only while delayed requests don't work: submit nothing before this date, and check again on each wake.
+        case notBefore(Date)
+    }
+
+    enum ConnectionTiming: Equatable {
+        case expected, early
+        /// Too many early connections: the Watch stops using delays, and so stops giving the sensor back for a while.
+        case delayStoppedWorking
     }
 
     struct Decision: Equatable {
@@ -200,7 +221,7 @@ enum DirectWatchAutoHandover {
         private(set) var costlyReturns = 0
         private(set) var connectionsWithoutReading = 0
         private(set) var earlyConnections = 0
-        private(set) var delayIsUnavailable = false
+        private(set) var delayUnavailableUntil: Date?
         private(set) var notBefore: Date?
         private(set) var delayReason: DelayReason?
 
@@ -244,6 +265,7 @@ enum DirectWatchAutoHandover {
                   !Self.isInFuture(news.measuredAt, now),
                   evidence.map({ news.measuredAt > $0.measuredAt || Self.isInFuture($0.measuredAt, now) }) ?? true else { return false }
             evidence = news
+            // Before the correction, which can count the last return as costly after all.
             if news.canCollect, news.measuredAt > lastReturn?.returnedAt ?? .distantPast { costlyReturns = 0 }
             correctLastReturn()
             return true
@@ -274,10 +296,14 @@ enum DirectWatchAutoHandover {
             let previousReading = lastWatchReadingAt
             if let release = pendingRelease {
                 pendingRelease = nil
-                lastReturn = Return(releasedAt: release.releasedAt, returnedAt: now, failedTriesBefore: failedTries)
-                let isCostly = now.timeIntervalSince(release.endsAt) > Limits.costlyReturnAfter
-                costlyReturns = release.isBlind && isCostly ? costlyReturns + 1 : 0
-                failedTries = now.timeIntervalSince(release.endsAt) > Limits.assumePhoneCollectedAfter ? 0 : failedTries + 1
+                let late = now.timeIntervalSince(release.endsAt)
+                let last = Return(releasedAt: release.releasedAt, returnedAt: now, failedTriesBefore: failedTries,
+                                  costlyReturnsBefore: costlyReturns, isBlind: release.isBlind,
+                                  assumesPhoneCollected: late > Limits.assumePhoneCollectedAfter)
+                lastReturn = last
+                failedTries = last.assumesPhoneCollected ? 0 : failedTries + 1
+                let isCostly = release.isBlind && late > Limits.costlyReturnAfter && !last.assumesPhoneCollected
+                costlyReturns = isCostly ? costlyReturns + 1 : 0
                 correctLastReturn()
             } else if let previousReading, holdStartedAt != nil, !phoneCollected(after: previousReading, before: now),
                       now.timeIntervalSince(previousReading) <= Limits.assumePhoneCollectedAfter {
@@ -307,7 +333,10 @@ enum DirectWatchAutoHandover {
                 lastReturn = nil
             } else if evidence.measuredAt > last.returnedAt {
                 // A still later reading of the iPhone hides whether it also had one during the try.
-                if (evidence.lastOwnReadingAt ?? .distantPast) <= last.releasedAt { failedTries = last.failedTriesBefore + 1 }
+                if (evidence.lastOwnReadingAt ?? .distantPast) <= last.releasedAt {
+                    failedTries = last.failedTriesBefore + 1
+                    if last.assumesPhoneCollected, last.isBlind { costlyReturns = last.costlyReturnsBefore + 1 }
+                }
                 lastReturn = nil
             }
         }
@@ -324,7 +353,7 @@ enum DirectWatchAutoHandover {
                 .init(releases: releases, summary: "\(releases ? "release" : "keep"): \(reason); held \(Int(held)) s, "
                     + "\(news.rawValue)\(age), failed tries \(failedTries), costly returns \(costlyReturns)")
             }
-            guard !delayIsUnavailable else { return decision(false, "watchOS doesn't support the delayed request") }
+            guard !delayIsUnavailable(at: now) else { return decision(false, "delayed requests don't work") }
             let steps: [TimeInterval]
             switch news {
             case .unable: return decision(false, "postponed")
@@ -355,17 +384,17 @@ enum DirectWatchAutoHandover {
             if phase == .holding { phase = .waiting }
         }
 
-        /// Returns true when watchOS connected before the delay was over.
-        mutating func connected(at now: Date) -> Bool {
-            guard let notBefore else { return false }
+        mutating func connected(at now: Date) -> ConnectionTiming {
+            guard let notBefore else { return .expected }
             guard notBefore.timeIntervalSince(now) > Limits.earlyConnectionTolerance else {
                 earlyConnections = 0
-                return false
+                return .expected
             }
             earlyConnections += 1
             // Without a working delay, each release would take the sensor away from the iPhone again.
-            if earlyConnections >= Limits.maximumEarlyConnections { delayIsUnavailable = true }
-            return true
+            guard earlyConnections >= Limits.maximumEarlyConnections else { return .early }
+            stopUsingDelays(at: now)
+            return .delayStoppedWorking
         }
 
         /// Call when a connection ended after an unlock but before a reading. A refused number looks the same.
@@ -384,17 +413,37 @@ enum DirectWatchAutoHandover {
             }
         }
 
-        mutating func delayRefused() {
-            delayIsUnavailable = true
-            clearDelay()
+        /// Call when watchOS refuses a request because of its delay.
+        mutating func delayRefused(at now: Date) {
+            stopUsingDelays(at: now)
+            // Ask again at once: without a request, the sensor could be left alone if the iPhone is away.
+            if delayReason == .phoneFirst { clearDelay() }
         }
 
-        /// Whole seconds for every connect request, also after a relaunch. Nil means connect at once.
-        func startDelay(at now: Date) -> Int? {
-            guard !delayIsUnavailable, let notBefore else { return nil }
+        private mutating func stopUsingDelays(at now: Date) {
+            delayUnavailableUntil = now.addingTimeInterval(Limits.delayRetryAfter)
+            earlyConnections = 0
+        }
+
+        func delayIsUnavailable(at now: Date) -> Bool {
+            guard let remaining = delayUnavailableUntil?.timeIntervalSince(now) else { return false }
+            // More than the full period left means that the clock was set back.
+            return remaining > 0 && remaining <= Limits.delayRetryAfter + Limits.clockTolerance
+        }
+
+        /// Returns true once, when delays may be tried again, so that the change can be logged.
+        mutating func resumeDelaysIfDue(at now: Date) -> Bool {
+            guard delayUnavailableUntil != nil, !delayIsUnavailable(at: now) else { return false }
+            delayUnavailableUntil = nil
+            return true
+        }
+
+        /// Use for every connect request, also after a relaunch.
+        func nextRequest(at now: Date) -> NextRequest {
             // A clock that was set back must not keep the Watch away for longer than the longest delay.
-            let remaining = min(notBefore.timeIntervalSince(now), Limits.pauseWithoutReading)
-            return remaining > 0 ? Int(remaining.rounded(.up)) : nil
+            guard let notBefore, case let remaining = min(notBefore.timeIntervalSince(now), Limits.pauseWithoutReading),
+                  remaining > 0 else { return .now }
+            return delayIsUnavailable(at: now) ? .notBefore(now.addingTimeInterval(remaining)) : .delayed(Int(remaining.rounded(.up)))
         }
 
         private mutating func delay(until date: Date, _ reason: DelayReason) {

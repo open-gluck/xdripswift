@@ -158,12 +158,52 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         read(&record, 28)
         XCTAssertEqual(record.costlyReturns, 1)
         record.release(at: at(68))
-        read(&record, 90)
+        read(&record, 76)
         XCTAssertEqual(record.costlyReturns, 2)
         XCTAssertFalse(releases(record, 1_000))
         XCTAssertTrue(record.apply(news(at: 1_000), at: at(1_000)))
         XCTAssertEqual(record.costlyReturns, 0)
         XCTAssertTrue(releases(record, 1_000))
+    }
+
+    func testLongBlindAbsencesAreSuccessesAndAllowMoreTries() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 120)
+        XCTAssertTrue(releases(record, 140))
+        record.release(at: at(140))
+        read(&record, 300)
+        XCTAssertEqual(record.costlyReturns, 0)
+        XCTAssertEqual(record.failedTries, 0)
+        XCTAssertFalse(releases(record, 319))
+        XCTAssertTrue(releases(record, 320))
+    }
+
+    func testALongAbsenceEndsARowOfCostlyReturns() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 28)
+        XCTAssertEqual(record.costlyReturns, 1)
+        record.release(at: at(68))
+        read(&record, 200)
+        XCTAssertEqual(record.costlyReturns, 0)
+    }
+
+    func testLateNewsCorrectsBothCountsAfterALongAbsence() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 28)
+        record.release(at: at(68))
+        read(&record, 200)
+        XCTAssertTrue(record.apply(news(at: 201, bluetooth: false, reading: -5), at: at(201)))
+        XCTAssertEqual(record.failedTries, 2)
+        XCTAssertEqual(record.costlyReturns, 2)
+        // Later news that the iPhone is ready allows tries again.
+        XCTAssertTrue(record.apply(news(at: 210, reading: -5), at: at(210)))
+        XCTAssertEqual(record.costlyReturns, 0)
     }
 
     func testAPromptReturnBreaksTheRowOfCostlyOnes() {
@@ -253,7 +293,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         read(&record, 5)
         record.linkLost()
         XCTAssertEqual(record.phase, .waiting)
-        XCTAssertNil(record.startDelay(at: at(5)))
+        XCTAssertEqual(record.nextRequest(at: at(5)), .now)
         read(&record, 8)
         XCTAssertEqual(record.holdStartedAt, start)
         XCTAssertEqual(record.episode, episode)
@@ -278,60 +318,100 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
-        XCTAssertEqual(record.startDelay(at: at(20)), 135)
+        XCTAssertEqual(record.nextRequest(at: at(20)), .delayed(135))
         let restored = try JSONDecoder().decode(Auto.WatchRecord.self, from: JSONEncoder().encode(record))
         XCTAssertEqual(restored, record)
-        XCTAssertEqual(restored.startDelay(at: at(21)), 75)
-        XCTAssertNil(restored.startDelay(at: at(23)))
+        XCTAssertEqual(restored.nextRequest(at: at(21)), .delayed(75))
+        XCTAssertEqual(restored.nextRequest(at: at(23)), .now)
         // A clock that was set back.
-        XCTAssertEqual(restored.startDelay(at: at(-600)), 600)
+        XCTAssertEqual(restored.nextRequest(at: at(-600)), .delayed(600))
     }
 
     func testConnectionsWithoutAReadingLeadToAPause() {
         var record = record()
         record.connectionEndedWithoutReading(at: at(0))
         record.connectionEndedWithoutReading(at: at(1))
-        XCTAssertNil(record.startDelay(at: at(1)))
+        XCTAssertEqual(record.nextRequest(at: at(1)), .now)
         record.connectionEndedWithoutReading(at: at(2))
-        XCTAssertEqual(record.startDelay(at: at(2)), 600)
+        XCTAssertEqual(record.nextRequest(at: at(2)), .delayed(600))
         XCTAssertEqual(record.delayReason, .noReadings)
         // A refused number later must not shorten the pause.
         record.numberRefused(.minuteAlreadyUsed, at: at(3))
-        XCTAssertEqual(record.startDelay(at: at(3)), 540)
+        XCTAssertEqual(record.nextRequest(at: at(3)), .delayed(540))
         read(&record, 12)
-        XCTAssertNil(record.startDelay(at: at(12)))
+        XCTAssertEqual(record.nextRequest(at: at(12)), .now)
         XCTAssertEqual(record.connectionsWithoutReading, 0)
     }
 
     func testARefusedNumberWaitsForTheNextMinute() {
         var record = record()
         record.numberRefused(.minuteAlreadyUsed, at: start.addingTimeInterval(10))
-        XCTAssertEqual(record.startDelay(at: start.addingTimeInterval(10)), 20)
+        XCTAssertEqual(record.nextRequest(at: start.addingTimeInterval(10)), .delayed(20))
         record.numberRefused(.outOfRange, at: at(1))
-        XCTAssertEqual(record.startDelay(at: at(1)), 600)
+        XCTAssertEqual(record.nextRequest(at: at(1)), .delayed(600))
     }
 
-    func testRepeatedEarlyConnectionsStopReleases() {
-        var record = record()
+    /// Three connections half a minute after a release, while the delay is 135 seconds. Returns the last minute.
+    private func breakDelays(_ record: inout Auto.WatchRecord) -> Double {
         var minute = 0.0
         read(&record, minute)
-        for _ in 0..<3 {
+        for number in 1...3 {
             record.release(at: at(minute + 40))
-            XCTAssertTrue(record.connected(at: at(minute + 40.5)))
-            read(&record, minute + 40.5)
             minute += 40.5
+            XCTAssertEqual(record.connected(at: at(minute)), number == 3 ? .delayStoppedWorking : .early)
+            read(&record, minute)
         }
-        XCTAssertTrue(record.delayIsUnavailable)
-        XCTAssertFalse(releases(record, 10_000))
-        XCTAssertNil(record.startDelay(at: at(minute)))
+        return minute
+    }
+
+    func testRepeatedEarlyConnectionsStopReleasesForADay() {
+        var record = record()
+        let minute = breakDelays(&record)
+        XCTAssertTrue(record.delayIsUnavailable(at: at(minute)))
+        XCTAssertFalse(releases(record, minute + 1_439))
+        XCTAssertFalse(record.resumeDelaysIfDue(at: at(minute + 1_439)))
+        XCTAssertTrue(releases(record, minute + 1_440))
+        XCTAssertTrue(record.resumeDelaysIfDue(at: at(minute + 1_440)))
+        XCTAssertFalse(record.resumeDelaysIfDue(at: at(minute + 1_441)))
+        XCTAssertEqual(record.earlyConnections, 0)
+    }
+
+    func testPausesStillHoldWithoutDelayedRequests() {
+        var record = record()
+        let minute = breakDelays(&record)
+        XCTAssertEqual(record.nextRequest(at: at(minute)), .now)
+        for _ in 0..<3 { record.connectionEndedWithoutReading(at: at(minute)) }
+        XCTAssertEqual(record.nextRequest(at: at(minute)), .notBefore(at(minute + 10)))
+        XCTAssertEqual(record.nextRequest(at: at(minute + 10)), .now)
+        record.numberRefused(.outOfRange, at: at(minute + 20))
+        XCTAssertEqual(record.nextRequest(at: at(minute + 20)), .notBefore(at(minute + 30)))
+    }
+
+    func testARefusedDelayAsksAtOnceAfterAReleaseButKeepsAPause() {
+        var released = record()
+        read(&released, 0)
+        released.release(at: at(20))
+        released.delayRefused(at: at(20))
+        XCTAssertEqual(released.nextRequest(at: at(20)), .now)
+        var paused = record()
+        for _ in 0..<3 { paused.connectionEndedWithoutReading(at: start) }
+        paused.delayRefused(at: start)
+        XCTAssertEqual(paused.nextRequest(at: start), .notBefore(at(10)))
+    }
+
+    func testAClockSetBackDoesNotExtendTheTimeWithoutDelays() {
+        var record = record()
+        record.delayRefused(at: at(5_000))
+        XCTAssertTrue(record.delayIsUnavailable(at: at(5_001)))
+        XCTAssertFalse(record.delayIsUnavailable(at: start))
     }
 
     func testAConnectionOnTimeClearsTheEarlyOnes() {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
-        XCTAssertTrue(record.connected(at: at(20.5)))
-        XCTAssertFalse(record.connected(at: at(22.25)))
+        XCTAssertEqual(record.connected(at: at(20.5)), .early)
+        XCTAssertEqual(record.connected(at: at(22.25)), .expected)
         XCTAssertEqual(record.earlyConnections, 0)
     }
 
