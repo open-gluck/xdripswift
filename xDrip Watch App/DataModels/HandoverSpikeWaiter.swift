@@ -240,6 +240,11 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard central === self.central else { return }
+        // Some watches may refuse the delay. Retrying the same request at once would loop.
+        guard remainingDelay == 0 else {
+            HandoverSpike.log("DELAYED REQUEST FAILED\(HandoverSpike.describe(error))")
+            return disarm("Stopped, the delayed request failed")
+        }
         HandoverSpike.log("Connection failed\(HandoverSpike.describe(error)): \(ensureRequest())")
     }
 
