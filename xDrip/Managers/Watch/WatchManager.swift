@@ -631,6 +631,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 DirectWatchSettings.advanceRevision()
                 self?.sendDirectWatchConfiguration(refreshSingleLink: true)
             }
+        } else if Self.uploadSpacingKeys.contains(key) {
+            DispatchQueue.main.async { [weak self] in self?.autoHandover.refresh() }
         }
     }
 
