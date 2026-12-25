@@ -550,6 +550,47 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    /// The mode is off, the sensor is scanned again and the app is relaunched. One file of the numbers is damaged.
+    func testADamagedNumberFileNeverLeadsToALowerNumber() throws {
+        for (isReservation, knowsAge, startDate) in [(true, true, nil), (false, true, nil), (false, false, start), (true, false, start)] as [(Bool, Bool, Date?)] {
+            try withNumbers { directory, numbers in
+                let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+                numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: at(5_000))
+                XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(5_000)), .number(10_000))
+                XCTAssertTrue(numbers.turnOff())
+                XCTAssertEqual(numbers.watchIsOff(sensorUID: uid, lastNumber: 10_201), 10_201)
+                let highest = Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42)
+                try Data("broken".utf8).write(to: isReservation ? store.url : highest)
+                if !knowsAge {
+                    for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                    where file.lastPathComponent.hasPrefix("direct-watch-auto-age") { try FileManager.default.removeItem(at: file) }
+                }
+                var last: UInt16 = 10_201
+                for minute in [5_101, 5_101, 5_102, 5_150] {
+                    // Each time after a relaunch and another scan.
+                    let choice = Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, sensorStartDate: startDate,
+                                                                              at: at(Double(minute)))
+                    guard case .number(let number) = choice else { return XCTFail("\(choice)") }
+                    XCTAssertGreaterThan(number, last)
+                    last = number
+                }
+            }
+        }
+    }
+
+    func testADamagedNumberFileOnlyRefusesWhenNothingElseIsKnown() throws {
+        try withNumbers { directory, _ in
+            try Data("broken".utf8).write(to: Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))
+            let numbers = Auto.PhoneNumbers(directory: directory)
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(100)), .refused(.storage))
+            XCTAssertEqual(numbers.next(after: 7, sensorUID: Data([9]), unlockCode: 42, at: at(100)), .stock, "another sensor")
+            // The stock number was raised when the mode ended.
+            XCTAssertEqual(numbers.next(after: 10_201, sensorUID: uid, unlockCode: 42, at: at(100)), .stock)
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, at: at(100)), .number(10_203))
+        }
+    }
+
     func testTheIPhoneCountsOnWhenOnlyTheWatchKnowsTheSensorsAge() throws {
         try withNumbers { _, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 3))

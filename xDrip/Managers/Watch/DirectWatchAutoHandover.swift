@@ -12,7 +12,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 11
+    static let version = 12
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -308,8 +308,19 @@ enum DirectWatchAutoHandover {
             .init(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
         }
 
-        /// Throws while the files can't be read.
-        private func highestNumber(in store: NumberStore) throws -> UInt16 { max(try store.saved().highest, known[store.url] ?? 0) }
+        /// Throws while the files can't be read. A damaged one can have held a higher number. The numbers follow the sensor's age,
+        /// so that replaces it. Without the age, what else is known has to do, and `NumberRefusal.storage` means that nothing is.
+        private func highestNumber(in store: NumberStore, at now: Date = Date(), sensorStartDate: Date? = nil) throws -> UInt16 {
+            let saved = try store.saved()
+            let highest = max(saved.highest, known[store.url] ?? 0)
+            guard saved.isDamaged else { return highest }
+            let current = state.flatMap { self.store($0.sensorUID, $0.unlockCode).url == store.url ? $0.anchor : nil }
+            let anchor = try current ?? store.savedAge() ?? sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) }
+            // One less than this minute's number of the iPhone, which is then the next one.
+            if let minute = anchor?.minute(at: now), minute > 0 { return max(highest, minute * 2 - 1) }
+            guard highest > 0 else { throw NumberRefusal.storage }
+            return highest
+        }
 
         /// For a number from elsewhere. Returns false when it could not be saved.
         private func remember(_ number: UInt16, in store: NumberStore) -> Bool {
@@ -372,13 +383,18 @@ enum DirectWatchAutoHandover {
             _ = change { if $0?.sensorUID == sensorUID { $0?.lastReadingAt = date } }
         }
 
-        func next(after stockNumber: UInt16, sensorUID: Data, unlockCode: UInt32, at now: Date = Date()) -> Choice {
+        /// `sensorStartDate` only counts when a file is damaged.
+        func next(after stockNumber: UInt16, sensorUID: Data, unlockCode: UInt32, sensorStartDate: Date? = nil, at now: Date = Date()) -> Choice {
             lock.withLock {
                 reloadIfNeeded()
                 // Nothing is known until the files can be read. The transmitter tries again.
                 if loadFailed, !isDamaged { return .refused(.storage) }
                 let store = store(sensorUID, unlockCode)
-                guard let highest = try? highestNumber(in: store) else { return .refused(.storage) }
+                let highest: UInt16
+                do { highest = try highestNumber(in: store, at: now, sensorStartDate: sensorStartDate) }
+                // It was raised above every number before the mode ended, and only a new scan sets it back to zero.
+                catch NumberRefusal.storage where stockNumber > 0 { highest = stockNumber }
+                catch { return .refused(.storage) }
                 if state == nil, loadFailed, highest > 0 {
                     // This sensor used the mode, so the Watch may still compete.
                     let recovered = State(sensorUID: sensorUID, unlockCode: unlockCode, awaitsWatchOff: true)

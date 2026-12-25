@@ -434,7 +434,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? {
         #if os(iOS)
         switch DirectWatchAutoHandover.PhoneNumbers.shared.next(
-            after: current, sensorUID: sensorUID, unlockCode: UserDefaults.standard.libreActiveSensorUnlockCode
+            after: current, sensorUID: sensorUID, unlockCode: UserDefaults.standard.libreActiveSensorUnlockCode,
+            sensorStartDate: UserDefaults.standard.activeSensorStartDate
         ) {
         case .stock: break
         case .number(let number): return number

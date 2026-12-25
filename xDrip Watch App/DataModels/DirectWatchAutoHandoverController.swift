@@ -651,7 +651,8 @@ extension DirectWatchAutoHandover {
             connection?.lastFrameAt = now
             guard let frame else { return }
             self.frame = nil
-            decide(gap: frame.gap)
+            // This reading proves the link, so during a low the gap before it is no reason to give the sensor back.
+            decide(gap: isLow() ? 0 : frame.gap)
         }
     }
 

@@ -470,6 +470,20 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(stored.count, 3)
     }
 
+    /// The gap before a low reading is over. Only a link that stays silent is still closed.
+    func testALowAfterAGapKeepsTheSensor() throws {
+        let controller = try started()
+        controller.isLow = { [unowned self] in self.stored.count > 1 }
+        connect(0)
+        frame(0)
+        frame(6)
+        XCTAssertTrue(controller.isHolding)
+        XCTAssertEqual(radio.disconnects, 0)
+        now = at(13)
+        controller.check("test")
+        XCTAssertEqual(radio.disconnects, 1)
+    }
+
     func testAConnectionThatNeverGivesAReadingIsClosed() throws {
         let controller = try started()
         connect(0)
