@@ -727,3 +727,37 @@ enum DirectWatchReadingStatus: Equatable {
         }
     }
 }
+
+/// A file that is only written after it was read. Reading can fail for a moment, for example before the first unlock after a
+/// restart, and what is in it must not be replaced with an empty state.
+struct DirectWatchArchive<Contents: Codable> {
+    let url: URL
+    private(set) var isRead = false
+    /// The file was read but makes no sense. It never will, so it is set aside, and the state starts from nothing.
+    private(set) var wasDamaged = false
+    var damagedURL: URL { url.appendingPathExtension("damaged") }
+
+    enum Failure: Error { case notRead }
+
+    init(url: URL) { self.url = url }
+
+    /// Nil when nothing was saved. After an error it can be tried again.
+    mutating func read() throws -> Contents? {
+        let contents: Contents?
+        do { contents = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: url)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { contents = nil }
+        catch is DecodingError {
+            contents = nil
+            wasDamaged = true
+            try? FileManager.default.removeItem(at: damagedURL)
+            try? FileManager.default.copyItem(at: url, to: damagedURL)
+        }
+        isRead = true
+        return contents
+    }
+
+    func write(_ contents: @autoclosure () -> Contents) throws {
+        guard isRead else { throw Failure.notRead }
+        try DirectWatchSettings.writeJSONAtomically(contents(), to: url)
+    }
+}
