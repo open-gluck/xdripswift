@@ -907,15 +907,28 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
 
     @MainActor private func makeSingleLinkGrantSettings(for id: DirectWatchPolicyControls.Grant.ID,
                                                         watchCollectionAdjustment: WatchCollectionAdjustment? = nil) -> DirectWatchMessages.GrantRequest.Settings {
+        DirectWatchSettings.advanceRevision()
+        return makeSettings(phoneSyncDisabled: singleLinkSyncBlockedGrant == id, watchCollectionAdjustment: watchCollectionAdjustment)
+    }
+
+    /// The same settings for the automatic handover. The revision stays, so equal data means that nothing changed.
+    @MainActor func automaticHandoverSettings(for binding: DirectWatchPolicyControls.Binding) -> Data? {
+        if UserDefaults.standard.double(forKey: DirectWatchSettings.revisionKey) <= 0 { DirectWatchSettings.advanceRevision() }
+        let settings = makeSettings(phoneSyncDisabled: false, watchCollectionAdjustment: readWatchCollectionAdjustment?(binding))
+        guard settings.isValid else { return nil }
+        return try? DirectWatchConfigurationSender.encoder().encode(settings)
+    }
+
+    @MainActor private func makeSettings(phoneSyncDisabled: Bool,
+                                         watchCollectionAdjustment: WatchCollectionAdjustment?) -> DirectWatchMessages.GrantRequest.Settings {
         let defaults = UserDefaults.standard
-        DirectWatchSettings.advanceRevision(in: defaults)
         let cloudUploadEnabled = defaults.bool(forKey: DirectWatchUploadSettings.enabledKey)
         let (nightscout, credentials) = DirectWatchPhoneSettings.nightscoutConfiguration(defaults, cloudUploadEnabled: cloudUploadEnabled)
         let (share, shareCredentials) = DirectWatchPhoneSettings.dexcomShareConfiguration(defaults, cloudUploadEnabled: cloudUploadEnabled)
         return .init(
             alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
             nightscout: nightscout, credentials: nightscout.enabled ? credentials : nil,
-            phoneSyncDisabled: singleLinkSyncBlockedGrant == id,
+            phoneSyncDisabled: phoneSyncDisabled,
             dexcomShare: share, dexcomShareCredentials: shareCredentials,
             watchCollectionAdjustment: watchCollectionAdjustment
         )

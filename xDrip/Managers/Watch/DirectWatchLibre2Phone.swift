@@ -100,6 +100,25 @@ struct DirectWatchSingleLinkSelection {
         activePeripheral(manager: manager)?.objectID
     }
 
+    /// The sensor the automatic handover may use. The iPhone keeps its transmitter, so nothing is captured or stopped here.
+    static func automaticSensor(manager: BluetoothPeripheralManaging?, sensor: Sensor?, watchID: String?) -> DirectWatchAutoHandoverPhone.Sensor {
+        let defaults = UserDefaults.standard
+        guard defaults.isMaster, !defaults.suppressUnLockPayLoad, let sensor else { return .unavailable }
+        guard let manager, let watchID, let transmitter = manager.getCGMTransmitter() else { return .unknown }
+        guard let libre2 = transmitter as? CGMLibre2Transmitter, !libre2.usesGen2, libre2.isWebOOPEnabled() else { return .unavailable }
+        guard let binding = binding(for: manager.getBluetoothPeripheral(for: libre2) as? Libre2, sensor: sensor, watchID: watchID),
+              let name = libre2.deviceName, let uid = defaults.libreSensorUID, let patchInfo = defaults.librePatchInfo,
+              let parameters = defaults.libre1DerivedAlgorithmParameters else { return .unknown }
+        // The unlock number changes with every connection and travels separately.
+        let profile = DirectWatchLibre2Profile(
+            binding: binding, sensorStartDate: sensor.startDate, sensorUID: uid, patchInfo: patchInfo, advertisementName: name,
+            unlockCode: defaults.libreActiveSensorUnlockCode, unlockCounter: 0, nonFixedSlopeEnabled: libre2.isNonFixedSlopeEnabled(),
+            webOOPEnabled: true, parameters: parameters
+        )
+        // During a scan, parts of the old and the new sensor can be mixed.
+        return profile.matches(binding) ? .ready(profile) : .unknown
+    }
+
     static func canPrepare(for peripheralID: NSManagedObjectID, manager: BluetoothPeripheralManaging?) -> Bool {
         guard let manager, let associated = activePeripheral(manager: manager) else { return false }
         return associated.blePeripheral.shouldconnect && associated.objectID == peripheralID

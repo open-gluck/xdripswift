@@ -1128,6 +1128,7 @@ extension DirectWatchSingleLinkRadio {
             return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
         }
         autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
+        autoHandover.onStopped = { [weak self] in self?.sendAutoHandoverReport() }
         autoHandover.deliver = { [weak self] in self?.acceptAutoHandoverReading($0, episode: $1) ?? false }
         autoHandover.onEpisodeEnded = { [weak self] episode in
             guard let self else { return }
@@ -1168,7 +1169,7 @@ extension DirectWatchSingleLinkRadio {
                              isAllowed: canUseAutoHandover)
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }
-        sendAutoHandoverReport(queuedIfAway: isNewer)
+        if isNewer { sendAutoHandoverReport() }
     }
 
     private var autoHandoverReport: [String: Any] {
@@ -1176,12 +1177,12 @@ extension DirectWatchSingleLinkRadio {
     }
 
     /// The iPhone waits for the report that the mode is off. It must also arrive when the iPhone is away now.
-    private func sendAutoHandoverReport(queuedIfAway: Bool) {
+    private func sendAutoHandoverReport() {
         let session = WCSession.default
         let payload = autoHandoverReport
         guard !payload.isEmpty, session.activationState == .activated else { return }
         if session.isReachable { session.sendMessage(payload, replyHandler: nil, errorHandler: nil) }
-        else if queuedIfAway { session.transferUserInfo(payload) }
+        else { session.transferUserInfo(payload) }
     }
 
     #if DEBUG
@@ -1689,7 +1690,7 @@ extension DirectWatchSingleLinkRadio {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.recordLivePhoneContact()
-                DirectWatchMessages.processInboundPayload(response, receiveControl: self.receiveCollectionControl)
+                self.receiveAutoHandover(DirectWatchMessages.processInboundPayload(response, receiveControl: self.receiveCollectionControl))
             }
         }
         let session = WCSession.default
@@ -1720,6 +1721,7 @@ extension DirectWatchSingleLinkRadio {
                     let response = DirectWatchMessages.processInboundPayload(
                         response, receiveControl: self.receiveCollectionControl, acknowledgeReadings: self.acknowledgeReadings
                     )
+                    self.receiveAutoHandover(response)
                     // A late save acknowledgement is still valid. Rejections from an older
                     // attempt should not delay a batch that was sent after it timed out.
                     guard isCurrentBatch else { return }

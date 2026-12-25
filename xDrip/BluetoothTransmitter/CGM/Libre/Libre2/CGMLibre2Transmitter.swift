@@ -236,6 +236,9 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     #endif
     override func centralManagerDidUpdateState(_ central: CBCentralManager) {
         HandoverSpike.bluetoothChanged(isOn: central.state == .poweredOn)
+        #if os(iOS)
+        DirectWatchAutoHandover.PhoneEvent.post(.bluetooth(isOn: central.state == .poweredOn))
+        #endif
         super.centralManagerDidUpdateState(central)
     }
 
@@ -400,6 +403,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         HandoverSpike.unlockSent(next, previous: current, by: self)
 
         #if os(iOS)
+        DirectWatchAutoHandover.PhoneEvent.post(.unlock(next, previous: current))
         trace("sensorid as data =  %{public}@, patchinfo = %{public}@, unlockcode = %{public}@, unlockcount = %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, libreSensorUID.hexEncodedString(), librePatchInfo.hexEncodedString(), UserDefaults.standard.libreActiveSensorUnlockCode.description, UserDefaults.standard.libreActiveSensorUnlockCount.description)
         
         #endif
@@ -425,6 +429,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         case .number(let number): return number
         case .refused(let refusal):
             trace("automatic handover: no unlock, %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, refusal.rawValue)
+            DirectWatchAutoHandover.PhoneEvent.post(.refused(refusal))
             return nil
         }
         #endif
@@ -466,6 +471,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             resetGen2Connection()
         }
         HandoverSpike.disconnected(error: error)
+        DirectWatchAutoHandover.PhoneEvent.post(.disconnected(error.map { ": \(($0 as NSError).domain)/\(($0 as NSError).code)" } ?? ""))
         super.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
 
@@ -716,6 +722,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
                 #if os(iOS)
                 DirectWatchAutoHandover.PhoneNumbers.shared.frameReceived(
                     sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID, at: frameArrivalDate)
+                DirectWatchAutoHandover.PhoneEvent.post(.frame(sensorMinute: UInt16(decryptedFrame[40...41])))
                 #endif
             }
 

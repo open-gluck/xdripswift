@@ -484,6 +484,18 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     }
 
     /// Recovered sensor readings can arrive after the normal upload cursor has passed them.
+    /// Readings the Watch collected before the newest uploaded one. The normal upload continues after that one and would skip them.
+    func uploadLateWatchReadings(_ readings: [BgReading]) {
+        guard let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading else { return }
+        let late = readings.filter { $0.timeStamp < latestUploaded }.sorted { $0.timeStamp > $1.timeStamp }
+        guard let oldest = late.last else { return }
+        let minutes = UserDefaults.standard.storeFrequentReadingsInNightscout
+            ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes
+        uploadRecoveredDexcomReadings(late.filter(
+            minimumTimeBetweenTwoReadingsInMinutes: minutes, lastConnectionStatusChangeTimeStamp: nil,
+            timeStampLastProcessedBgReading: oldest.timeStamp.addingTimeInterval(-minutes * 60)))
+    }
+
     func uploadRecoveredDexcomReadings(_ readings: [BgReading]) {
         guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil,
               UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil,

@@ -80,6 +80,8 @@ extension DirectWatchAutoHandover {
     var deliver: (DirectWatchBgReading, UUID) -> Bool = { _, _ in true }
     var onChange: () -> Void = {}
     var onEpisodeEnded: (UUID) -> Void = { _ in }
+    /// The mode is off and its last request is cancelled, so the Watch can no longer take the sensor.
+    var onStopped: () -> Void = {}
     var battery: () -> String = { "" }
 
     private(set) var saved: Saved?
@@ -286,6 +288,7 @@ extension DirectWatchAutoHandover {
             next.mayHavePendingRequest = false
             _ = self.save(next)
             self.write("pending request cancelled")
+            self.onStopped()
         }
     }
 

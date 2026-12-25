@@ -23,6 +23,8 @@ struct DirectWatchImportBatch {
     /// Supplies the already-calibrated source when the phone transmitter is suspended.
     let source: Source?
     let historyOnly: Bool
+    /// Readings from before the last upload would otherwise stay behind the upload position of the cloud services.
+    var uploadsLateReadings = false
 }
 
 // WatchConnectivity delegate callbacks can trigger async AGP generation
@@ -43,6 +45,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
     @MainActor private var lastPublishedLibreStandbyGeneration: String?
     private var singleLinkSettingsRefreshPending = false
     let singleLink: DirectWatchSingleLinkPhoneCoordinator
+    let autoHandover: DirectWatchAutoHandoverPhone
+    private var autoHandoverTransfer: WCSessionUserInfoTransfer?
 
     // MARK: - private properties
 
@@ -134,8 +138,15 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         self.singleLink = DirectWatchSingleLinkPhoneCoordinator(
             session: session, coreDataManager: coreDataManager, sensorsAccessor: sensorsAccessor
         )
+        // Created on main, like the rest of this class.
+        self.autoHandover = MainActor.assumeIsolated {
+            DirectWatchAutoHandoverPhone(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
+                                         numbers: .shared)
+        }
 
         super.init()
+
+        MainActor.assumeIsolated { connectAutoHandover() }
 
         singleLink.requestConfigurationRefresh = { [weak self] in
             self?.sendDirectWatchConfiguration(refreshSingleLink: true)
@@ -161,6 +172,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             guard let self else { return }
             self.singleLink.fenceRecovery()
             Task { await self.retrySingleLinkRevocation() }
+            DispatchQueue.main.async { self.autoHandover.sensorWasScanned() }
         }
 
         careLinkStatusObserver = CareLinkAccountState.shared.$snapshot
@@ -204,6 +216,49 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         })
     }
 
+    @MainActor private func connectAutoHandover() {
+        autoHandover.readSensor = { [weak self] in
+            guard let self else { return .unknown }
+            return DirectWatchLibre2Phone.automaticSensor(
+                manager: self.bluetoothPeripheralManager, sensor: self.sensorsAccessor.fetchActiveSensor(),
+                watchID: DirectWatchSingleLinkPhoneCoordinator.selectedWatchID(for: self.session))
+        }
+        autoHandover.isManualHandoverActive = { DirectWatchSettings.requiresLibreReturnBeforePhoneConnection }
+        autoHandover.isLinkEnabled = { [weak self] in
+            guard let manager = self?.bluetoothPeripheralManager, let transmitter = manager.getCGMTransmitter() as? CGMLibre2Transmitter else { return false }
+            return manager.getBluetoothPeripheral(for: transmitter)?.blePeripheral.shouldconnect == true
+        }
+        autoHandover.readSettings = { [weak self] in
+            guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
+            return self.singleLink.automaticHandoverSettings(for: profile.binding)
+        }
+        autoHandover.raiseStockNumber = { number in
+            let defaults = UserDefaults.standard
+            defaults.libreActiveSensorUnlockCount = max(defaults.libreActiveSensorUnlockCount, number)
+        }
+        autoHandover.send = { [weak self] payload in
+            guard let self, self.session.activationState == .activated else { return }
+            // The queued copy survives a Watch that is away. Only the newest one matters.
+            self.autoHandoverTransfer?.cancel()
+            self.autoHandoverTransfer = nil
+            guard self.session.isReachable else {
+                self.autoHandoverTransfer = self.session.transferUserInfo(payload)
+                return
+            }
+            self.session.sendMessage(payload, replyHandler: nil, errorHandler: { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self, self.autoHandoverTransfer == nil else { return }
+                    self.autoHandoverTransfer = self.session.transferUserInfo(payload)
+                }
+            })
+        }
+        directWatchObservers.append(NotificationCenter.default.addObserver(
+            forName: DirectWatchAutoHandover.PhoneEvent.notification, object: nil, queue: .main) { [weak self] notification in
+            guard let event = notification.userInfo?["event"] as? DirectWatchAutoHandover.PhoneEvent else { return }
+            MainActor.assumeIsolated { self?.autoHandover.handle(event) }
+        })
+    }
+
     private func requestReportLog(requestID: String, deadline: TimeInterval, data: Data = Data(), totalBytes: Int? = nil) {
         guard ProcessInfo.processInfo.systemUptime < deadline else { return }
         let payload: [String: Any] = ["directWatchRequestLogs": true, DirectWatchLogReply.requestIDKey: requestID,
@@ -229,8 +284,13 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
     private func importDirectWatchLog(_ data: Data, requestID: String?) {
         do {
             guard !data.isEmpty, data.count <= DirectWatchLogReply.maximumBytes else { throw CocoaError(.fileReadCorruptFile) }
-            try data.write(to: DirectWatchSettings.receivedLogURL, options: .atomic)
-            DispatchQueue.main.async { DirectWatchSettings.recordLogsReceived(requestID: requestID, data: data) }
+            DispatchQueue.main.async {
+                let data = self.autoHandover.journal.appended(to: data)
+                do {
+                    try data.write(to: DirectWatchSettings.receivedLogURL, options: .atomic)
+                    DirectWatchSettings.recordLogsReceived(requestID: requestID, data: data)
+                } catch { DirectWatchSettings.recordLogRequest(queued: false, requestID: requestID) }
+            }
         } catch {
             DispatchQueue.main.async { DirectWatchSettings.recordLogRequest(queued: false, requestID: requestID) }
             trace("Direct to Watch log import failed: %{public}@", log: log, category: ConstantsLog.categoryWatchManager, type: .error, error.localizedDescription)
@@ -290,6 +350,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
 
     @MainActor private func publishDirectWatchConfiguration() {
         guard session.activationState == .activated else { return }
+        autoHandover.refresh()
         let activeSensor = sensorsAccessor.fetchActiveSensor()
         let libreStandbyGeneration = singleLink.confirmedStandbyGeneration(activeSensorID: activeSensor?.id)?.uuidString ?? ""
         if lastPublishedLibreStandbyGeneration != libreStandbyGeneration {
@@ -427,10 +488,12 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             if let services = payload[DirectWatchUploadSettings.statusKey] as? [String: [String: Any]] {
                 self.traceWatchUploadStatus(services)
             }
+            if let report = DirectWatchAutoHandover.WatchReport.decode(payload) { self.autoHandover.receive(report) }
             guard let data = payload["directWatchReadings"] as? Data, data.count <= 100_000,
                   let readings = try? JSONDecoder().decode([DirectWatchBgReading].self, from: data),
                   contextFence == nil ? readings.count <= ConstantsDirectWatch.maximumSyncBatchReadings : readings.count == 1 else {
-                reply?(DirectWatchCompatibility.outgoing(DirectWatchSettings.collectionControl?.payload ?? [:]))
+                reply?(DirectWatchCompatibility.outgoing(DirectWatchSettings.collectionControl?.payload ?? [:])
+                    .merging(self.autoHandover.replyPayload, uniquingKeysWith: { _, new in new }))
                 return
             }
             let singleLinkGrant = self.singleLink.verifiedCollectingSingleLinkGrant()
@@ -458,6 +521,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                           max(0, readings.count - blocked - acknowledged.count).description)
                 }
                 let response = DirectWatchCompatibility.outgoing(feedback.merging(DirectWatchSettings.collectionControl?.payload ?? [:], uniquingKeysWith: { _, new in new }))
+                    .merging(self.autoHandover.replyPayload, uniquingKeysWith: { _, new in new })
                 if let reply { reply(response) }
                 else if !acknowledged.isEmpty || wantsBatchFeedback { self.session.transferUserInfo(response) }
                 trace("Direct to Watch batch received: %{public}@ readings, %{public}@ acknowledged", log: self.log, category: ConstantsLog.categoryWatchManager, type: .info, readings.count.description, acknowledged.count.description)

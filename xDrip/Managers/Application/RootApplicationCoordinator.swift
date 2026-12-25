@@ -1137,7 +1137,7 @@ import AppIntents
             readings, calibrator: calibrator, configuration: DirectWatchSettings.configuration, activeSensor: sensor,
             peripheralManager: bluetoothPeripheralManager,
             sensorSessionIdentityData: UserDefaults.standard.dexcomSensorSessionIdentityData
-        ) ?? watchManager?.singleLink.importableSingleLinkReadings(
+        ) ?? automaticHandoverReadings(readings, sensor: sensor) ?? watchManager?.singleLink.importableSingleLinkReadings(
             readings, activeSensorID: sensor.id, sensorStartDate: sensor.startDate
         ) else {
             if !readings.isEmpty {
@@ -1151,6 +1151,12 @@ import AppIntents
                   log: log, category: ConstantsLog.categoryRootView, type: .info, (readings.count - batch.readings.count).description)
         }
         return persistWatchReadings(batch, sensor: sensor, coreDataManager: coreDataManager, bgReadingsAccessor: bgReadingsAccessor)
+    }
+
+    /// A manual handover that still collects checks its readings itself.
+    private func automaticHandoverReadings(_ readings: [DirectWatchBgReading], sensor: Sensor) -> DirectWatchImportBatch? {
+        guard let watchManager, watchManager.singleLink.verifiedCollectingSingleLinkGrant() == nil else { return nil }
+        return watchManager.autoHandover.importableReadings(readings, activeSensorID: sensor.id, sensorStartDate: sensor.startDate)
     }
 
     private struct WatchImportOverlap {
@@ -1206,6 +1212,11 @@ import AppIntents
             .map { $0.reading }
         if !confirmed.isEmpty {
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
+        }
+        if batch.uploadsLateReadings, !confirmed.isEmpty {
+            nightscoutSyncManager?.uploadLateWatchReadings(stored.filter { row in
+                row.valueIsFromWatch && prepared.contains { overlap.matches(row.timeStamp, for: $0.glucose) }
+            })
         }
         if batch.historyOnly { return confirmed.map(\.id) }
         // Trio checks source communication separately from glucose freshness. Watch imports
