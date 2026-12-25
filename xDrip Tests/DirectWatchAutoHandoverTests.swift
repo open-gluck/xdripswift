@@ -1,0 +1,405 @@
+import XCTest
+@testable import xdrip
+
+final class DirectWatchAutoHandoverTests: XCTestCase {
+    private typealias Auto = DirectWatchAutoHandover
+    private let start = Date(timeIntervalSince1970: 1_700_000_000)
+    private let uid = Data([1, 2, 3, 4, 5, 6, 7, 8])
+    private let generation = UUID()
+    private var anchor: Auto.Anchor { .init(sensorMinute: 5_000, receivedAt: start) }
+
+    private func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
+
+    private func mode(generation: UUID? = nil, revision: Double = 1, isEnabled: Bool = true, uid: Data? = nil) -> Auto.Mode {
+        .init(generation: generation ?? self.generation, revision: revision, isEnabled: isEnabled, sensorUID: uid ?? self.uid, profile: Data([9]))
+    }
+
+    private func record() -> Auto.WatchRecord { .init(mode: mode(), peripheralID: UUID(), anchor: anchor) }
+
+    private func news(at minutes: Double, bluetooth: Bool = true, link: Bool = true, reading: Double? = nil,
+                      generation: UUID? = nil, uid: Data? = nil) -> Auto.PhoneEvidence {
+        .init(generation: generation ?? self.generation, sensorUID: uid ?? self.uid, measuredAt: at(minutes),
+              isBluetoothOn: bluetooth, isLinkEnabled: link, lastOwnReadingAt: reading.map(at))
+    }
+
+    private func read(_ record: inout Auto.WatchRecord, _ minutes: Double) {
+        record.readingReceived(sensorMinute: UInt16(5_000 + Int(minutes)), at: at(minutes))
+    }
+
+    private func releases(_ record: Auto.WatchRecord, _ minutes: Double) -> Bool { record.releaseDecision(at: at(minutes)).releases }
+
+    // MARK: - Numbers
+
+    func testNumbersKeepTheirParityAndRiseAcrossDevices() throws {
+        let phone = try Auto.nextNumber(after: nil, anchor: anchor, at: start, device: .phone).get()
+        let watch = try Auto.nextNumber(after: nil, anchor: anchor, at: at(1), device: .watch).get()
+        let phoneAgain = try Auto.nextNumber(after: phone, anchor: anchor, at: at(2), device: .phone).get()
+        XCTAssertEqual([phone.number, watch.number, phoneAgain.number], [10_000, 10_003, 10_004])
+    }
+
+    func testMinuteIsStableAroundTheConnectionSecond() {
+        for seconds in [-20.0, -2, 0, 2, 20] {
+            XCTAssertEqual(anchor.minute(at: at(1).addingTimeInterval(seconds)), 5_001)
+        }
+        XCTAssertNil(anchor.minute(at: at(-6_000)))
+        XCTAssertNil(anchor.minute(at: at(70_000)))
+        XCTAssertEqual(anchor.nextMinuteStart(after: start), at(0.5))
+        XCTAssertEqual(anchor.nextMinuteStart(after: at(0.75)), at(1.5))
+    }
+
+    func testEachDeviceUsesOneNumberPerMinute() {
+        let last = Auto.Reservation(number: 10_000, minute: 5_000)
+        XCTAssertEqual(Auto.nextNumber(after: last, anchor: anchor, at: start.addingTimeInterval(20), device: .phone), .failure(.minuteAlreadyUsed))
+        // The iPhone knows that the Watch used this minute's odd number.
+        XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: 10_001, anchor: anchor, at: start, device: .phone), .failure(.minuteAlreadyUsed))
+        XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: 10_001, anchor: anchor, at: at(1), device: .phone),
+                       .success(.init(number: 10_002, minute: 5_001)))
+    }
+
+    func testNumbersStayAboveOlderOnesAheadOfTheSensorAge() {
+        let ahead = Auto.Reservation(number: 12_000, minute: 6_000)
+        XCTAssertEqual(Auto.nextNumber(after: ahead, anchor: anchor, at: start, device: .phone), .success(.init(number: 12_002, minute: 5_000)))
+        XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: 12_000, anchor: anchor, at: start, device: .watch),
+                       .success(.init(number: 12_001, minute: 5_000)))
+    }
+
+    func testUnknownAgeAndOverflowAreRefused() {
+        XCTAssertEqual(Auto.nextNumber(after: nil, anchor: nil, at: start, device: .watch), .failure(.ageUnknown))
+        XCTAssertEqual(Auto.nextNumber(after: nil, anchor: anchor, at: at(-6_000), device: .phone), .failure(.ageUnknown))
+        XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: .max, anchor: anchor, at: start, device: .phone), .failure(.outOfRange))
+        XCTAssertEqual(Auto.nextNumber(after: nil, otherKnownNumber: .max - 1, anchor: anchor, at: start, device: .watch), .failure(.outOfRange))
+        XCTAssertNotNil(try? Auto.nextNumber(after: nil, anchor: anchor, at: at(15 * 24 * 60), device: .watch).get())
+    }
+
+    func testReservationsSurviveARelaunchAndSeparateSensors() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+        XCTAssertEqual(store.reserve(anchor: anchor, at: start, device: .watch), .success(.init(number: 10_001, minute: 5_000)))
+        let relaunched = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+        XCTAssertEqual(relaunched.reserve(anchor: anchor, at: start, device: .watch), .failure(.minuteAlreadyUsed))
+        XCTAssertEqual(relaunched.reserve(anchor: anchor, at: at(1), device: .watch), .success(.init(number: 10_003, minute: 5_001)))
+        let other = Auto.NumberStore(directory: directory, sensorUID: Data([7]), unlockCode: 42)
+        XCTAssertEqual(other.reserve(anchor: anchor, at: start, device: .watch), .success(.init(number: 10_001, minute: 5_000)))
+    }
+
+    func testNoNumberIsGivenWhenItCannotBeSavedOrRead() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: store.url)
+        XCTAssertEqual(store.reserve(anchor: anchor, at: start, device: .watch), .failure(.storage))
+        // The parent is a file, so the folder cannot be created.
+        let blocked = Auto.NumberStore(directory: store.url, sensorUID: uid, unlockCode: 42)
+        XCTAssertEqual(blocked.reserve(anchor: anchor, at: start, device: .watch), .failure(.storage))
+    }
+
+    // MARK: - Holding and releasing
+
+    func testRecentNewsAllowsAReleaseAfterTenMinutes() {
+        var record = record()
+        read(&record, 0)
+        XCTAssertTrue(record.apply(news(at: 1), at: at(1)))
+        XCTAssertFalse(releases(record, 9.9))
+        XCTAssertTrue(releases(record, 10))
+    }
+
+    func testSilenceDoesNotBlockARelease() {
+        var record = record()
+        read(&record, 0)
+        XCTAssertFalse(releases(record, 19.9))
+        XCTAssertTrue(releases(record, 20))
+        // Old news counts as silence.
+        XCTAssertTrue(record.apply(news(at: 1), at: at(1)))
+        XCTAssertFalse(releases(record, 17))
+        XCTAssertTrue(releases(record, 20))
+    }
+
+    func testAPhoneThatCannotCollectPostponesTheRelease() {
+        for blocked in [news(at: 5, bluetooth: false), news(at: 5, link: false)] {
+            var record = record()
+            read(&record, 0)
+            XCTAssertTrue(record.apply(blocked, at: at(5)))
+            XCTAssertFalse(releases(record, 60))
+            // The correction may never arrive.
+            XCTAssertTrue(releases(record, 126))
+        }
+    }
+
+    func testFailedTriesWaitLonger() {
+        var record = record()
+        var minute = 0.0
+        read(&record, minute)
+        for hold in [10.0, 20, 40, 40] {
+            XCTAssertTrue(record.apply(news(at: minute + hold - 1), at: at(minute + hold - 1)))
+            XCTAssertFalse(releases(record, minute + hold - 0.1))
+            XCTAssertTrue(releases(record, minute + hold))
+            record.release(at: at(minute + hold))
+            minute += hold + 3
+            read(&record, minute)
+        }
+        XCTAssertEqual(record.failedTries, 4)
+    }
+
+    func testBlindTriesWaitTwentyThenFortyMinutes() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 23)
+        XCTAssertFalse(releases(record, 62))
+        XCTAssertTrue(releases(record, 63))
+    }
+
+    func testTwoCostlyBlindTriesStopUntilThereIsNews() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 28)
+        XCTAssertEqual(record.costlyReturns, 1)
+        record.release(at: at(68))
+        read(&record, 90)
+        XCTAssertEqual(record.costlyReturns, 2)
+        XCTAssertFalse(releases(record, 1_000))
+        XCTAssertTrue(record.apply(news(at: 1_000), at: at(1_000)))
+        XCTAssertEqual(record.costlyReturns, 0)
+        XCTAssertTrue(releases(record, 1_000))
+    }
+
+    func testAPromptReturnBreaksTheRowOfCostlyOnes() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 28)
+        record.release(at: at(68))
+        read(&record, 71)
+        XCTAssertEqual(record.costlyReturns, 0)
+    }
+
+    // MARK: - What happened after a release
+
+    func testALongAbsenceIsAssumedToBeThePhoneUntilNewsSaysOtherwise() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 23)
+        XCTAssertEqual(record.failedTries, 1)
+        record.release(at: at(63))
+        read(&record, 90)
+        XCTAssertEqual(record.failedTries, 0)
+        XCTAssertTrue(record.apply(news(at: 91, reading: -5), at: at(91)))
+        XCTAssertEqual(record.failedTries, 2)
+    }
+
+    func testLatePhoneReadingsCorrectAFailedTry() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(10))
+        read(&record, 17)
+        XCTAssertEqual(record.failedTries, 1)
+        XCTAssertTrue(record.apply(news(at: 18, reading: 14), at: at(18)))
+        XCTAssertEqual(record.failedTries, 0)
+    }
+
+    func testAShortPhoneCollectionKeepsEarlierFailures() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(10))
+        read(&record, 13)
+        record.release(at: at(33))
+        XCTAssertTrue(record.apply(news(at: 38, reading: 37), at: at(38)))
+        read(&record, 39)
+        XCTAssertEqual(record.failedTries, 1)
+        record.release(at: at(59))
+        XCTAssertTrue(record.apply(news(at: 80, reading: 79), at: at(80)))
+        read(&record, 81)
+        XCTAssertEqual(record.failedTries, 0)
+    }
+
+    func testNewsWrittenBeforeTheReturnDoesNotSettleIt() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 40)
+        XCTAssertTrue(record.apply(news(at: 21, reading: -5), at: at(41)))
+        XCTAssertEqual(record.failedTries, 0)
+        XCTAssertNotNil(record.lastReturn)
+    }
+
+    func testWatchReadingsAndHistoryAreNotPhoneEvidence() {
+        let own = at(1)
+        XCTAssertEqual(Auto.PhoneEvidence.lastOwnReading(in: [
+            (own, false, false), (at(3), true, false), (at(2), false, true)
+        ]), own)
+        XCTAssertNil(Auto.PhoneEvidence.lastOwnReading(in: [(at(3), true, false)]))
+    }
+
+    func testNewsIsCheckedAndOrderedByItsOwnTime() {
+        var record = record()
+        XCTAssertFalse(record.apply(news(at: 1, generation: UUID()), at: at(1)))
+        XCTAssertFalse(record.apply(news(at: 1, uid: Data([3])), at: at(1)))
+        XCTAssertFalse(record.apply(news(at: 10), at: at(1)))
+        XCTAssertTrue(record.apply(news(at: 5, bluetooth: false), at: at(6)))
+        XCTAssertFalse(record.apply(news(at: 4), at: at(7)))
+        XCTAssertEqual(record.phoneNews(at: at(7)), .unable)
+    }
+
+    // MARK: - Drops
+
+    func testAShortDropContinuesTheHoldAndALongOneStartsANewOne() {
+        var record = record()
+        read(&record, 0)
+        let episode = record.episode
+        read(&record, 5)
+        record.linkLost()
+        XCTAssertEqual(record.phase, .waiting)
+        XCTAssertNil(record.startDelay(at: at(5)))
+        read(&record, 8)
+        XCTAssertEqual(record.holdStartedAt, start)
+        XCTAssertEqual(record.episode, episode)
+        record.linkLost()
+        read(&record, 30)
+        XCTAssertEqual(record.holdStartedAt, at(30))
+        XCTAssertNotEqual(record.episode, episode)
+    }
+
+    func testAPhoneReadingDuringADropStartsANewHold() {
+        var record = record()
+        read(&record, 0)
+        record.linkLost()
+        XCTAssertTrue(record.apply(news(at: 3, reading: 2), at: at(3)))
+        read(&record, 4)
+        XCTAssertEqual(record.holdStartedAt, at(4))
+    }
+
+    // MARK: - Delays and failures
+
+    func testReleaseDelayIsRecomputedAfterARelaunch() throws {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        XCTAssertEqual(record.startDelay(at: at(20)), 135)
+        let restored = try JSONDecoder().decode(Auto.WatchRecord.self, from: JSONEncoder().encode(record))
+        XCTAssertEqual(restored, record)
+        XCTAssertEqual(restored.startDelay(at: at(21)), 75)
+        XCTAssertNil(restored.startDelay(at: at(23)))
+        // A clock that was set back.
+        XCTAssertEqual(restored.startDelay(at: at(-600)), 600)
+    }
+
+    func testConnectionsWithoutAReadingLeadToAPause() {
+        var record = record()
+        record.connectionEndedWithoutReading(at: at(0))
+        record.connectionEndedWithoutReading(at: at(1))
+        XCTAssertNil(record.startDelay(at: at(1)))
+        record.connectionEndedWithoutReading(at: at(2))
+        XCTAssertEqual(record.startDelay(at: at(2)), 600)
+        XCTAssertEqual(record.delayReason, .noReadings)
+        // A refused number later must not shorten the pause.
+        record.numberRefused(.minuteAlreadyUsed, at: at(3))
+        XCTAssertEqual(record.startDelay(at: at(3)), 540)
+        read(&record, 12)
+        XCTAssertNil(record.startDelay(at: at(12)))
+        XCTAssertEqual(record.connectionsWithoutReading, 0)
+    }
+
+    func testARefusedNumberWaitsForTheNextMinute() {
+        var record = record()
+        record.numberRefused(.minuteAlreadyUsed, at: start.addingTimeInterval(10))
+        XCTAssertEqual(record.startDelay(at: start.addingTimeInterval(10)), 20)
+        record.numberRefused(.outOfRange, at: at(1))
+        XCTAssertEqual(record.startDelay(at: at(1)), 600)
+    }
+
+    func testRepeatedEarlyConnectionsStopReleases() {
+        var record = record()
+        var minute = 0.0
+        read(&record, minute)
+        for _ in 0..<3 {
+            record.release(at: at(minute + 40))
+            XCTAssertTrue(record.connected(at: at(minute + 40.5)))
+            read(&record, minute + 40.5)
+            minute += 40.5
+        }
+        XCTAssertTrue(record.delayIsUnavailable)
+        XCTAssertFalse(releases(record, 10_000))
+        XCTAssertNil(record.startDelay(at: at(minute)))
+    }
+
+    func testAConnectionOnTimeClearsTheEarlyOnes() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        XCTAssertTrue(record.connected(at: at(20.5)))
+        XCTAssertFalse(record.connected(at: at(22.25)))
+        XCTAssertEqual(record.earlyConnections, 0)
+    }
+
+    func testAClockSetBackDoesNotKeepTheHoldOpen() {
+        var record = record()
+        read(&record, 1_000)
+        record.readingReceived(sensorMinute: 6_001, at: at(0))
+        XCTAssertEqual(record.holdStartedAt, at(0))
+        XCTAssertTrue(releases(record, 20))
+    }
+
+    // MARK: - Mode and storage
+
+    func testConnectingNeedsTheModeTheSensorAgeAndAKnownSensor() {
+        XCTAssertTrue(record().canConnect)
+        XCTAssertFalse(Auto.WatchRecord(mode: mode(), peripheralID: UUID()).canConnect)
+        XCTAssertFalse(Auto.WatchRecord(mode: mode(), anchor: anchor).canConnect)
+        XCTAssertFalse(Auto.WatchRecord(mode: mode(isEnabled: false), peripheralID: UUID(), anchor: anchor).canConnect)
+    }
+
+    func testModeChangesKeepOnlyWhatIsStillTrue() {
+        var record = record()
+        read(&record, 0)
+        XCTAssertFalse(record.apply(mode(revision: 1, isEnabled: false)))
+        XCTAssertTrue(record.apply(mode(revision: 2, isEnabled: false)))
+        XCTAssertEqual(record.phase, .holding)
+        // The same sensor after a new scan keeps its age and identifier.
+        XCTAssertTrue(record.apply(mode(generation: UUID(), revision: 3)))
+        XCTAssertEqual(record.phase, .waiting)
+        XCTAssertTrue(record.canConnect)
+        XCTAssertTrue(record.apply(mode(generation: UUID(), revision: 4, uid: Data([4]))))
+        XCTAssertNil(record.peripheralID)
+        XCTAssertNil(record.anchor)
+    }
+
+    func testOlderAnchorsAreIgnored() {
+        var record = record()
+        record.apply(.init(sensorMinute: 4_000, receivedAt: at(-10)), at: at(1))
+        XCTAssertEqual(record.anchor, anchor)
+        record.apply(.init(sensorMinute: 5_001, receivedAt: at(1)), at: at(1))
+        XCTAssertEqual(record.anchor?.sensorMinute, 5_001)
+    }
+
+    func testAnUnreadableRecordIsAnErrorAndAMissingOneIsNot() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertNil(try Auto.load(Auto.WatchRecord.self, from: url))
+        let saved = record()
+        try DirectWatchSettings.writeJSONAtomically(saved, to: url)
+        XCTAssertEqual(try Auto.load(Auto.WatchRecord.self, from: url), saved)
+        try Data("broken".utf8).write(to: url)
+        XCTAssertThrowsError(try Auto.load(Auto.WatchRecord.self, from: url))
+    }
+
+    // MARK: - Readings
+
+    func testReadingsAreMatchedBySensorMinute() {
+        XCTAssertEqual(Auto.sensorMinute(ofReadingID: "libre2:ab:5001", prefix: "libre2:ab:"), 5_001)
+        XCTAssertNil(Auto.sensorMinute(ofReadingID: "libre2:cd:5001", prefix: "libre2:ab:"))
+        XCTAssertNil(Auto.sensorMinute(ofReadingID: "libre2:ab:x", prefix: "libre2:ab:"))
+        XCTAssertTrue(Auto.isSameReading(watchMinute: 5_001, phoneReadingAt: at(1).addingTimeInterval(-25), phoneAnchor: anchor))
+        XCTAssertFalse(Auto.isSameReading(watchMinute: 5_001, phoneReadingAt: at(2).addingTimeInterval(-25), phoneAnchor: anchor))
+    }
+
+    func testBackfillStartsAtTheLastPhoneReading() {
+        XCTAssertTrue(Auto.permitsBackfill(measuredAt: at(5), takenOverAt: at(10), lastPhoneReadingAt: at(4)))
+        XCTAssertFalse(Auto.permitsBackfill(measuredAt: at(4), takenOverAt: at(10), lastPhoneReadingAt: at(4)))
+        XCTAssertFalse(Auto.permitsBackfill(measuredAt: at(5), takenOverAt: at(10), lastPhoneReadingAt: nil))
+        XCTAssertTrue(Auto.permitsBackfill(measuredAt: at(11), takenOverAt: at(10), lastPhoneReadingAt: at(12)))
+    }
+}
