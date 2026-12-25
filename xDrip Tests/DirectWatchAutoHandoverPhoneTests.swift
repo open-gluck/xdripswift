@@ -299,6 +299,30 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(pauses, [90, 90])
     }
 
+    func testTheSettingsForTheWatchContainTheCloudServices() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(3.0, forKey: DirectWatchSettings.revisionKey)
+        defaults.nightscoutEnabled = true
+        defaults.nightscoutUrl = "https://nightscout.invalid"
+        defaults.nightscoutToken = "secret"
+        func received() throws -> DirectWatchMessages.GrantRequest.Settings {
+            let sent = DirectWatchSingleLinkPhoneCoordinator.makeSettings(
+                alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), defaults: defaults,
+                phoneSyncDisabled: false, watchCollectionAdjustment: nil)
+            return try JSONDecoder().decode(DirectWatchMessages.GrantRequest.Settings.self,
+                                            from: DirectWatchConfigurationSender.encoder().encode(sent))
+        }
+        XCTAssertFalse(try received().nightscout.enabled)
+        XCTAssertNil(try received().credentials)
+        defaults.set(true, forKey: DirectWatchUploadSettings.enabledKey)
+        XCTAssertTrue(try received().isValid)
+        XCTAssertTrue(try received().nightscout.enabled)
+        XCTAssertEqual(try received().credentials?.token, "secret")
+        XCTAssertNotNil(try received().dexcomShare)
+    }
+
     func testTheStatusSaysWhoHasTheSensorAndWhatIsWrong() throws {
         let phone = phone()
         XCTAssertTrue(phone.isAvailable)
