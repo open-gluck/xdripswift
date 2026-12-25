@@ -85,15 +85,20 @@ extension DirectWatchAutoHandover {
     var isLinkEnabled: () -> Bool = { false }
     var readSettings: () -> Data? = { nil }
     /// Sends now when the Watch is reachable, and otherwise replaces the message that is still waiting for it.
-    var send: ([String: Any]) -> Void = { _ in }
-    /// The latest glucose value in mg/dL, with its date.
+    /// Returns false when nothing can be sent yet.
+    var send: ([String: Any]) -> Bool = { _ in false }
+    /// Only for a Watch that is open now.
+    var sendLive: ([String: Any]) -> Void = { _ in }
+    /// The latest glucose value of the active sensor as the user sees it, in mg/dL, with its date.
     var latestReading: () -> (mgDl: Double, date: Date)? = { nil }
     var lowLimit: () -> Double = { .infinity }
-    /// Disconnects, and asks for the sensor again after this time at the latest.
-    var letGo: (TimeInterval) -> Void = { _ in }
+    /// Disconnects, and asks for the sensor again after this time at the latest. Returns false when it isn't connected.
+    var letGo: (TimeInterval) -> Bool = { _ in false }
     var takeBack: () -> Void = {}
-    /// The stock number must continue above this one.
-    var raiseStockNumber: (UInt16) -> Void = { _ in }
+    /// The last number used for this sensor and unlock code, or zero.
+    var readStockNumber: (Data, UInt32) -> UInt16 = { _, _ in 0 }
+    /// The stock number of this sensor must continue above this one.
+    var raiseStockNumber: (UInt16, Data) -> Void = { _, _ in }
 
     let journal: Auto.PhoneJournal
     private let numbers: Auto.PhoneNumbers
@@ -105,6 +110,8 @@ extension DirectWatchAutoHandover {
     private var lastNewsAt: Date?
     private var lastMeetingAt: Date?
     private var lastSettings: Data?
+    /// Refusals repeat until the next sensor minute, and are written down once.
+    private var isRefused = false
 
     init(directory: URL, numbers: Auto.PhoneNumbers, now: @escaping () -> Date = { Date() }) {
         url = directory.appendingPathComponent("direct-watch-auto-phone.json")
@@ -113,6 +120,16 @@ extension DirectWatchAutoHandover {
         journal = Auto.PhoneJournal(directory: directory)
         do { saved = try Auto.load(Saved.self, from: url) ?? Saved() }
         catch { write("OFF, the saved state could not be read") }
+        // Before the transmitter asks for a number. The mode still knows which sensor it was.
+        if numbers.isUnreadable, let mode = saved.mode, let profile = Self.profile(of: mode) {
+            write("the unlock numbers could not be read, continuing with the sensor's age")
+            _ = numbers.turnOn(sensorUID: mode.sensorUID, unlockCode: profile.unlockCode, sensorStartDate: profile.sensorStartDate)
+            if !mode.isEnabled { _ = numbers.turnOff() }
+        }
+    }
+
+    private static func profile(of mode: Auto.Mode?) -> DirectWatchLibre2Profile? {
+        mode.flatMap { try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: $0.profile) }
     }
 
     var isOn: Bool { saved.isOn }
@@ -148,8 +165,12 @@ extension DirectWatchAutoHandover {
         guard isOn != saved.isOn else { return true }
         var next = saved
         next.isOn = isOn
+        // Saved in one step, so that "off" is never only half done.
+        let turnsOff = !isOn && isActive
+        if turnsOff { next.mode = disabledMode }
         guard save(next) else { return false }
         write(isOn ? "turned on by the user, \(Auto.build)" : "turned off by the user")
+        if turnsOff { finishDisabling("the user turned it off") }
         refresh()
         return true
     }
@@ -163,9 +184,17 @@ extension DirectWatchAutoHandover {
         case .unknown: break
         case .ready(let profile): enable(profile)
         }
-        guard isActive else { return }
+        guard isActive else { return repeatOff() }
         // Settings contain credentials, so they are only compared here and never saved.
         if let settings = readSettings(), settings != lastSettings { sendMessage() }
+    }
+
+    /// The Watch must hear that the mode is off, whatever message was lost. Its confirmation ends this.
+    private func repeatOff() {
+        if let floor = numbers.stockFloor { raiseStockNumber(floor.number, floor.sensorUID) }
+        guard let state = numbers.current else { return }
+        if !state.awaitsWatchOff { _ = numbers.turnOff() }
+        if isDue(after: Self.newsInterval) { sendMessage() }
     }
 
     /// After a new NFC scan the Watch starts again with the sensor's data of that scan.
@@ -179,12 +208,17 @@ extension DirectWatchAutoHandover {
         encoder.outputFormatting = .sortedKeys
         guard let data = try? encoder.encode(profile) else { return }
         let old = saved.mode
+        // Another Watch gets its own generation, so that reports of the earlier one can't be mistaken for its own.
         let isSameCollection = old?.isEnabled == true && old?.sensorUID == profile.sensorUID && !startsAgain
-        guard !isSameCollection || old?.profile != data else { return }
+            && Self.profile(of: old)?.binding.watchID == profile.binding.watchID
+        guard !isSameCollection || old?.profile != data || numbers.current?.sensorUID != profile.sensorUID else { return }
         // First the numbers: the Watch must not start while the iPhone still counts in the stock way.
-        guard numbers.turnOn(sensorUID: profile.sensorUID, unlockCode: profile.unlockCode) else {
+        guard numbers.turnOn(sensorUID: profile.sensorUID, unlockCode: profile.unlockCode,
+                             stockNumber: readStockNumber(profile.sensorUID, profile.unlockCode),
+                             sensorStartDate: profile.sensorStartDate) else {
             return write("NOT ON: the unlock numbers could not be saved")
         }
+        guard !isSameCollection || old?.profile != data else { return }
         let mode = Auto.Mode(generation: isSameCollection ? old?.generation ?? UUID() : UUID(), revision: nextRevision, isEnabled: true,
                              sensorUID: profile.sensorUID, profile: data)
         var next = saved
@@ -195,10 +229,19 @@ extension DirectWatchAutoHandover {
     }
 
     private func disable(_ reason: String) {
-        guard let old = saved.mode, old.isEnabled else { return }
+        guard isActive else { return }
         var next = saved
-        next.mode = Auto.Mode(generation: old.generation, revision: nextRevision, isEnabled: false, sensorUID: old.sensorUID, profile: old.profile)
+        next.mode = disabledMode
         guard save(next) else { return }
+        finishDisabling(reason)
+    }
+
+    private var disabledMode: Auto.Mode? {
+        saved.mode.map { .init(generation: $0.generation, revision: nextRevision, isEnabled: false, sensorUID: $0.sensorUID, profile: $0.profile) }
+    }
+
+    private func finishDisabling(_ reason: String) {
+        // Tried again by `repeatOff` when this fails or the app ends here.
         if !numbers.turnOff() { write("the unlock numbers could not be saved") }
         write("OFF: \(reason)")
         sendMessage()
@@ -210,26 +253,30 @@ extension DirectWatchAutoHandover {
 
     /// Goes with every answer to the Watch, so without the settings.
     var replyPayload: [String: Any] {
-        guard isActive || watchReport?.isEnabled == true else { return [:] }
+        guard isActive || numbers.current?.awaitsWatchOff == true || watchReport?.isEnabled == true else { return [:] }
         return message?.payload ?? [:]
     }
 
     private var message: Auto.PhoneMessage? {
         guard let mode = saved.mode else { return nil }
         let state = numbers.current.flatMap { $0.sensorUID == mode.sensorUID ? $0 : nil }
-        // The anchor comes from the iPhone's own frames only, so its time is also that of the last own reading.
         let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: isBluetoothOn,
-                                          isLinkEnabled: isLinkEnabled(), lastOwnReadingAt: state?.anchor?.receivedAt)
-        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence)
+                                          isLinkEnabled: isLinkEnabled(), lastOwnReadingAt: state?.lastReadingAt)
+        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: state?.phoneNumber)
     }
 
     private func sendMessage() {
         guard let message else { return }
         var payload = message.payload
-        lastSettings = readSettings()
-        if message.mode.isEnabled, let lastSettings { payload[Auto.PhoneMessage.settingsKey] = lastSettings }
+        let settings = readSettings()
+        if message.mode.isEnabled, let settings { payload[Auto.PhoneMessage.settingsKey] = settings }
+        guard send(payload) else { return }
+        lastSettings = settings
         lastNewsAt = now()
-        send(payload)
+    }
+
+    private func isDue(after interval: TimeInterval) -> Bool {
+        lastNewsAt.map { now().timeIntervalSince($0) >= interval || $0 > now() } ?? true
     }
 
     func handle(_ event: Auto.PhoneEvent) {
@@ -241,32 +288,35 @@ extension DirectWatchAutoHandover {
             isConnected = false
             write("Bluetooth \(isOn ? "on" : "off or unavailable")")
         case .unlock(let number, let previous):
+            isRefused = false
             return write("connected, sending unlock number \(number) (previous \(previous))")
         case .refused(let refusal):
-            return write("NO UNLOCK: \(refusal.rawValue)")
+            if !isRefused { write("NO UNLOCK: \(refusal.rawValue), trying again until it works") }
+            isRefused = true
+            return
         case .frame(let minute):
             let isFirst = !isConnected
             isConnected = true
             if isFirst { write("the iPhone has the sensor, sensor minute \(minute)") }
-            guard isFirst || lastNewsAt.map({ now().timeIntervalSince($0) >= Self.newsInterval || $0 > now() }) ?? true else { return }
+            guard isFirst || isDue(after: Self.newsInterval) else { return }
         case .disconnected(let error):
             isConnected = false
+            // The end of a refused connection is not news.
+            if isRefused { return }
             write("disconnected\(error)")
         }
         if isActive { sendMessage() }
     }
 
     func receive(_ report: Auto.WatchReport) {
-        guard let mode = saved.mode, report.generation == mode.generation, report.sensorUID == mode.sensorUID else {
-            // The Watch missed a change, for example because its app was installed again.
-            if isActive { repeatMessage() }
-            return
-        }
+        // The number counts for the sensor, also when the Watch still follows an older mode.
         numbers.watchUsed(report.lastNumber, sensorUID: report.sensorUID)
+        guard let mode = saved.mode, report.generation == mode.generation, report.sensorUID == mode.sensorUID,
+              report.revision <= mode.revision else { return correct(report) }
         // During a manual handover the number is part of what both devices agreed on. A later report confirms it again.
         if report.revision == mode.revision, !report.isEnabled, !mode.isEnabled, !isManualHandoverActive(),
            let floor = numbers.watchIsOff(sensorUID: report.sensorUID, lastNumber: report.lastNumber) {
-            raiseStockNumber(floor)
+            raiseStockNumber(floor, report.sensorUID)
             write("the Watch confirmed that it stopped, stock unlock numbers continue above \(floor)")
         }
         if report.state != saved.watchReport?.state || report.version != saved.watchReport?.version {
@@ -275,12 +325,26 @@ extension DirectWatchAutoHandover {
         var next = saved
         next.watchReport = report
         if next != saved { _ = save(next) }
-        if report.revision < mode.revision { repeatMessage() }
+        if report.revision < mode.revision || (isActive && report.needsSettings == true && lastSettings != nil) { repeatMessage() }
+    }
+
+    /// The Watch follows another mode: it missed a change, or this iPhone lost its own, for example with a new installation.
+    private func correct(_ report: Auto.WatchReport) {
+        if !isActive, !isManualHandoverActive() { raiseStockNumber(report.lastNumber, report.sensorUID) }
+        guard isActive || report.isEnabled else { return }
+        var next = saved
+        let mode = saved.mode ?? .init(generation: report.generation, revision: 0, isEnabled: false, sensorUID: report.sensorUID, profile: Data())
+        if mode.revision <= report.revision {
+            // The Watch ignores a message that isn't newer than what it follows.
+            next.mode = .init(generation: mode.generation, revision: max(nextRevision, report.revision + 1), isEnabled: mode.isEnabled,
+                              sensorUID: mode.sensorUID, profile: mode.profile)
+            guard save(next) else { return }
+        }
+        repeatMessage()
     }
 
     private func repeatMessage() {
-        guard lastNewsAt.map({ now().timeIntervalSince($0) >= Self.repeatInterval || $0 > now() }) ?? true else { return }
-        sendMessage()
+        if isDue(after: Self.repeatInterval) { sendMessage() }
     }
 
     // MARK: - First meeting
@@ -294,24 +358,27 @@ extension DirectWatchAutoHandover {
         }
         let now = now()
         let isTooSoon = lastMeetingAt.map { abs(now.timeIntervalSince($0)) < Auto.Limits.meetingInterval } ?? false
-        let refusal: String?
-        if !isConnected { refusal = "the iPhone isn't connected to it" }
-        else if isTooSoon { refusal = "it was asked a short time ago" }
+        var refusal: Auto.MeetingRefusal?
+        if isTooSoon { refusal = .tooSoon }
         else if let reading = latestReading(), abs(now.timeIntervalSince(reading.date)) <= Auto.Limits.meetingReadingAge {
-            refusal = reading.mgDl > lowLimit() ? nil : "glucose is low"
-        } else { refusal = "there is no recent reading" }
-        if let refusal { return write("the Watch wants to meet the sensor, NOT letting go: \(refusal)") }
+            if reading.mgDl <= lowLimit() { refusal = .glucoseIsLow }
+        } else { refusal = .noRecentReading }
+        if refusal == nil, !letGo(Auto.Limits.meetingPause) { refusal = .notConnected }
+        if let refusal {
+            write("the Watch wants to meet the sensor, NOT letting go: \(refusal.rawValue)")
+            return sendLive(Auto.MeetingAnswer(generation: request.generation, refusal: refusal).payload)
+        }
         lastMeetingAt = now
         write("letting go of the sensor for at most \(Int(Auto.Limits.meetingPause)) s, so that the Watch can meet it")
-        letGo(Auto.Limits.meetingPause)
     }
 
     // MARK: - Readings from the Watch
 
-    /// Nil when this mode was never used for the active sensor. Also accepts readings from before the mode was turned off.
+    /// Nil without readings of this mode for the active sensor. A manual handover checks its own readings.
+    /// Also accepts readings from before the mode was turned off.
     func importableReadings(_ readings: [DirectWatchBgReading], activeSensorID: String, sensorStartDate: Date) -> DirectWatchImportBatch? {
-        guard let data = saved.mode?.profile, let profile = try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: data),
-              profile.binding.sensorSessionID == activeSensorID else { return nil }
+        let readings = readings.filter { $0.isAutomatic == true }
+        guard !readings.isEmpty, let profile = Self.profile(of: saved.mode), profile.binding.sensorSessionID == activeSensorID else { return nil }
         let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
         let accepted = readings.filter {
             $0.matchesImportSession(profile.physicalSensorSessionId, latestAllowedMeasurement: latest, earliestAllowedMeasurement: sensorStartDate)
@@ -319,6 +386,7 @@ extension DirectWatchAutoHandover {
                 && $0.mgDl > 0 && $0.mgDl <= ConstantsCalibrationAlgorithms.maximumBgReadingCalculatedValueLimit
                 && $0.watchAdjustment?.isValid != false
         }
+        guard !accepted.isEmpty else { return nil }
         return DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
                                       historyOnly: false, uploadsLateReadings: true)
     }

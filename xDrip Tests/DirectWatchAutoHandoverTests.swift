@@ -131,7 +131,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         var minute = 0.0
         read(&record, minute)
-        for hold in [10.0, 20, 40, 40] {
+        for hold in [10.0, 20, 40, 60, 60] {
             XCTAssertTrue(record.apply(news(at: minute + hold - 1), at: at(minute + hold - 1)))
             XCTAssertFalse(releases(record, minute + hold - 0.1))
             XCTAssertTrue(releases(record, minute + hold))
@@ -139,7 +139,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             minute += hold + 3
             read(&record, minute)
         }
-        XCTAssertEqual(record.failedTries, 4)
+        XCTAssertEqual(record.failedTries, 5)
     }
 
     func testBlindTriesWaitTwentyThenFortyMinutes() {
@@ -151,7 +151,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertTrue(releases(record, 63))
     }
 
-    func testTwoCostlyBlindTriesStopUntilThereIsNews() {
+    func testAfterTwoCostlyBlindTriesTheNextOnesAreTwoHoursApart() {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
@@ -160,18 +160,26 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         record.release(at: at(68))
         read(&record, 80)
         XCTAssertEqual(record.costlyReturns, 2)
-        XCTAssertFalse(releases(record, 1_000))
-        XCTAssertTrue(record.apply(news(at: 1_000), at: at(1_000)))
-        XCTAssertEqual(record.costlyReturns, 0)
-        XCTAssertTrue(releases(record, 1_000))
+        XCTAssertFalse(releases(record, 199))
+        XCTAssertTrue(releases(record, 200))
+        var informed = record
+        XCTAssertTrue(informed.apply(news(at: 150), at: at(150)))
+        XCTAssertEqual(informed.costlyReturns, 0)
+        XCTAssertTrue(releases(informed, 150))
+        // The iPhone gets the sensor back in the end, also without any news.
+        record.release(at: at(200))
+        read(&record, 208)
+        XCTAssertEqual(record.costlyReturns, 3)
+        XCTAssertFalse(releases(record, 327))
+        XCTAssertTrue(releases(record, 328))
     }
 
-    func testAReturnFiveMinutesAfterTheDelayIsNormalAndNotCostly() {
+    func testAReturnFiveMinutesAfterTheDelayIsCostly() {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
         read(&record, 28)
-        XCTAssertEqual(record.costlyReturns, 0)
+        XCTAssertEqual(record.costlyReturns, 1)
         XCTAssertEqual(record.failedTries, 1)
     }
 
@@ -288,14 +296,6 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertTrue(record.apply(news(at: 21, reading: -5), at: at(41)))
         XCTAssertEqual(record.failedTries, 0)
         XCTAssertNotNil(record.lastReturn)
-    }
-
-    func testWatchReadingsAndHistoryAreNotPhoneEvidence() {
-        let own = at(1)
-        XCTAssertEqual(Auto.PhoneEvidence.lastOwnReading(in: [
-            (own, false, false), (at(3), true, false), (at(2), false, true)
-        ]), own)
-        XCTAssertNil(Auto.PhoneEvidence.lastOwnReading(in: [(at(3), true, false)]))
     }
 
     func testNewsIsCheckedAndOrderedByItsOwnTime() {
@@ -415,17 +415,20 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var released = record()
         read(&released, 0)
         released.release(at: at(20))
-        released.delayRefused(at: at(20))
+        XCTAssertFalse(released.delayedRequestFailed(at: at(20)))
+        XCTAssertFalse(released.delayedRequestFailed(at: at(20)))
+        XCTAssertEqual(released.nextRequest(at: at(20)), .delayed(135))
+        XCTAssertTrue(released.delayedRequestFailed(at: at(20)))
         XCTAssertEqual(released.nextRequest(at: at(20)), .now)
         var paused = record()
         for _ in 0..<3 { paused.connectionEndedWithoutReading(at: start) }
-        paused.delayRefused(at: start)
+        for _ in 0..<3 { _ = paused.delayedRequestFailed(at: start) }
         XCTAssertEqual(paused.nextRequest(at: start), .notBefore(at(10)))
     }
 
     func testAClockSetBackDoesNotExtendTheTimeWithoutDelays() {
         var record = record()
-        record.delayRefused(at: at(5_000))
+        for _ in 0..<3 { _ = record.delayedRequestFailed(at: at(5_000)) }
         XCTAssertTrue(record.delayIsUnavailable(at: at(5_001)))
         XCTAssertFalse(record.delayIsUnavailable(at: start))
     }
@@ -493,6 +496,33 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             XCTAssertNil(relaunched.watchIsOff(sensorUID: Data([9]), lastNumber: 1))
             XCTAssertEqual(relaunched.watchIsOff(sensorUID: uid, lastNumber: 10_399), 10_401)
             XCTAssertEqual(relaunched.next(after: 10_401, sensorUID: uid, unlockCode: 42, at: at(181)), .stock)
+            // The app ended before the stock number was raised.
+            let again = Auto.PhoneNumbers(directory: directory)
+            XCTAssertEqual(again.stockFloor?.number, 10_401)
+            XCTAssertNil(again.current)
+            XCTAssertTrue(again.turnOff())
+            XCTAssertNil(again.current, "still confirmed")
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 10_360, sensorUID: uid, unlockCode: 42, at: at(182)), .number(10_403))
+        }
+    }
+
+    func testTheIPhoneCountsOnWhenOnlyTheWatchKnowsTheSensorsAge() throws {
+        try withNumbers { _, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 3))
+            XCTAssertEqual(numbers.current?.phoneNumber, 3)
+            numbers.watchUsed(10_001, sensorUID: uid)
+            XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_002))
+            XCTAssertEqual(numbers.current?.phoneNumber, 10_002)
+        }
+    }
+
+    func testOnlyAnAcceptedReadingCountsAsTheIPhonesOwn() throws {
+        try withNumbers { _, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            XCTAssertNil(numbers.current?.lastReadingAt)
+            numbers.readingAccepted(sensorUID: uid, at: start)
+            XCTAssertEqual(numbers.current?.lastReadingAt, start)
         }
     }
 
@@ -505,6 +535,38 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42))
             XCTAssertNotNil(Auto.PhoneNumbers(directory: directory).current)
         }
+    }
+
+    func testAfterAnUnreadableStateTheNumbersOfTheModeGoOn() throws {
+        for breaksNumberFile in [false, true] {
+            try withNumbers { directory, numbers in
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+                numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+                XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(10_000))
+                try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone-numbers.json"))
+                if breaksNumberFile {
+                    try Data("broken".utf8).write(to: Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42).url)
+                }
+                let relaunched = Auto.PhoneNumbers(directory: directory)
+                XCTAssertTrue(relaunched.isUnreadable)
+                // The saved mode still knows when the sensor started.
+                if breaksNumberFile {
+                    XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 10_000, sensorStartDate: at(-5_000)))
+                }
+                XCTAssertEqual(relaunched.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: at(5)), .number(breaksNumberFile ? 10_010 : 10_002))
+            }
+        }
+    }
+
+    func testHistoryFromBeforeTheTakeoverIsLeftToTheIPhoneToUpload() {
+        var record = record()
+        _ = record.connected(at: at(10))
+        read(&record, 10)
+        XCTAssertEqual(record.uploadsSince, at(10))
+        record.linkLost()
+        XCTAssertEqual(record.connected(at: at(14)), .expected)
+        read(&record, 14)
+        XCTAssertEqual(record.uploadsSince, at(14), "the iPhone may have collected during the drop")
     }
 
     func testMessagesSurviveTheTrip() throws {
@@ -579,8 +641,6 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(Auto.sensorMinute(ofReadingID: "libre2:ab:5001", prefix: "libre2:ab:"), 5_001)
         XCTAssertNil(Auto.sensorMinute(ofReadingID: "libre2:cd:5001", prefix: "libre2:ab:"))
         XCTAssertNil(Auto.sensorMinute(ofReadingID: "libre2:ab:x", prefix: "libre2:ab:"))
-        XCTAssertTrue(Auto.isSameReading(watchMinute: 5_001, phoneReadingAt: at(1).addingTimeInterval(-25), phoneAnchor: anchor))
-        XCTAssertFalse(Auto.isSameReading(watchMinute: 5_001, phoneReadingAt: at(2).addingTimeInterval(-25), phoneAnchor: anchor))
     }
 
     func testBackfillStartsAtTheLastPhoneReading() {

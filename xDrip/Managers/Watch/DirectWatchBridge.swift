@@ -179,6 +179,8 @@ struct DirectWatchCollectionSession: Codable, Equatable, Identifiable {
     ) -> [DirectWatchBgReading] {
         let starts = Dictionary(sessions.map { ($0.id, $0.startedAt) }, uniquingKeysWith: { first, _ in first })
         return readings.filter { reading in
+            // The automatic handover already accepted this history, from after the iPhone's last reading.
+            if reading.isAutomatic == true { return true }
             guard let id = reading.collectionSessionId, let start = starts[id] else { return true }
             return permitsBackfill(reading, startedAt: start)
         }

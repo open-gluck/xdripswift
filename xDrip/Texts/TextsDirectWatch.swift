@@ -274,7 +274,7 @@ enum TextsDirectWatch {
     static var noRecentReading: String { String(format: text("directWatchNoRecentReading", "%@: no recent reading"), title) }
     static var checkConnection: String { String(format: text("directWatchCheckConnection", "Open %@ on your Watch to check the connection."), title) }
     static var autoHandover: String { text("directWatchAutoHandover", "Automatic Handover") }
-    static var autoHandoverAdvice: String { text("directWatchAutoHandoverAdvice", "The iPhone collects the readings. If it loses the sensor, the Watch takes over within minutes, and gives the sensor back when the iPhone can collect again.") }
+    static var autoHandoverAdvice: String { text("directWatchAutoHandoverAdvice", "The iPhone collects the readings. If it loses the sensor, the Watch takes over within minutes, and gives the sensor back when the iPhone can collect again. Before you change to another Watch, turn this off and open xDrip on the old one.") }
     static var autoHandoverNotSaved: String { text("directWatchAutoHandoverNotSaved", "The change could not be saved. Please try again.") }
 
     static func autoHandoverOnWatch(_ state: DirectWatchAutoHandover.WatchState) -> String {
@@ -285,6 +285,15 @@ enum TextsDirectWatch {
         case .waiting: text("directWatchAutoWaiting", "Automatic handover: ready to take over from the iPhone.")
         case .holding: text("directWatchAutoHolding", "Automatic handover: the Watch is collecting.")
         case .released: text("directWatchAutoReleased", "Automatic handover: waiting for the iPhone to take the sensor back.")
+        }
+    }
+
+    static func autoHandoverRefusal(_ refusal: DirectWatchAutoHandover.MeetingRefusal) -> String {
+        switch refusal {
+        case .notConnected: text("directWatchAutoRefusedNotConnected", "The iPhone isn't connected to the sensor. The Watch tries again in a minute.")
+        case .tooSoon: text("directWatchAutoRefusedTooSoon", "The iPhone let go of the sensor a few minutes ago. The Watch tries again later.")
+        case .glucoseIsLow: text("directWatchAutoRefusedLow", "The iPhone keeps the sensor while glucose is low. The Watch tries again later.")
+        case .noRecentReading: text("directWatchAutoRefusedNoReading", "The iPhone has no recent reading. The Watch tries again in a minute.")
         }
     }
 

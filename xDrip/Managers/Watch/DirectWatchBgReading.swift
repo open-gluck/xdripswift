@@ -66,6 +66,8 @@ struct DirectWatchBgReading: Codable, Equatable, Identifiable {
     var watchDexcomShareOwned: Bool? = nil
     var dexcom: DirectWatchReading? = nil
     var watchAdjustment: WatchReadingAdjustment? = nil
+    /// Collected by the automatic handover, which has other rules than a manual one.
+    var isAutomatic: Bool? = nil
 
     var effectiveGlucoseInMgDl: Double { watchAdjustment?.adjustedValue ?? mgDl }
 

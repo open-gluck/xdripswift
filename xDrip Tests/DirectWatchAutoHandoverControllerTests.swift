@@ -14,8 +14,14 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         var ends = 0
         var anchor: Auto.Anchor?
         var onDisconnect: () -> Void = {}
-        func begin(anchor: Auto.Anchor, mayUnlock: Bool) { began.append(mayUnlock) }
-        func updateAnchor(_ anchor: Auto.Anchor) { self.anchor = anchor }
+        var phoneNumber: UInt16 = 0
+        var mayUnlock = false
+        func begin(anchor: Auto.Anchor, phoneNumber: UInt16, mayUnlock: Bool) {
+            began.append(mayUnlock)
+            (self.phoneNumber, self.mayUnlock) = (phoneNumber, mayUnlock)
+        }
+        func update(anchor: Auto.Anchor, phoneNumber: UInt16) { (self.anchor, self.phoneNumber) = (anchor, phoneNumber) }
+        func stopUnlocking() { mayUnlock = false }
         func checkConnection() { checks += 1 }
         func requestConnection(startDelay: Int) { requests.append(startDelay) }
         func disconnect() { disconnects += 1; onDisconnect() }
@@ -130,12 +136,13 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     // MARK: Messages from the iPhone
 
     private func message(_ mode: Auto.Mode, revision: Double? = nil, isEnabled: Bool = true, generation: UUID? = nil, uid: Data? = nil,
-                         measuredAt: Date? = nil, readingAt: Date? = nil) -> Auto.PhoneMessage {
+                         measuredAt: Date? = nil, readingAt: Date? = nil,
+                         phoneNumber: UInt16? = nil) -> Auto.PhoneMessage {
         let mode = Auto.Mode(generation: generation ?? mode.generation, revision: revision ?? mode.revision, isEnabled: isEnabled,
                              sensorUID: uid ?? mode.sensorUID, profile: mode.profile)
         return .init(mode: mode, anchor: .init(sensorMinute: 5_000, receivedAt: start),
                      evidence: .init(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: measuredAt ?? now,
-                                     isBluetoothOn: true, isLinkEnabled: true, lastOwnReadingAt: readingAt))
+                                     isBluetoothOn: true, isLinkEnabled: true, lastOwnReadingAt: readingAt), phoneNumber: phoneNumber)
     }
 
     private func receive(_ message: Auto.PhoneMessage, by controller: DirectWatchAutoHandoverController,
@@ -178,10 +185,10 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         receive(message(mode, revision: 2, isEnabled: false), by: controller)
         XCTAssertFalse(controller.isEnabled)
         XCTAssertEqual(ended.count, 1)
-        XCTAssertEqual(controller.report(lastNumber: 10_003)?.isEnabled, true)
+        XCTAssertEqual(controller.report()?.isEnabled, true)
         for _ in 0..<100 where controller.saved?.mayHavePendingRequest == true { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(radio.ends, 1)
-        let report = try XCTUnwrap(controller.report(lastNumber: 10_003))
+        let report = try XCTUnwrap(controller.report())
         XCTAssertFalse(report.isEnabled)
         XCTAssertEqual(report.revision, 2)
         // A delayed older message must not start it again, also after a relaunch.
@@ -251,7 +258,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(logged("connected, 420 s after the release, delay 135 s, 285 s after its end"))
         frame(27)
         XCTAssertEqual(try savedRecord().failedTries, 1)
-        XCTAssertEqual(try savedRecord().costlyReturns, 0)
+        XCTAssertEqual(try savedRecord().costlyReturns, 1)
     }
 
     func testARelaunchDuringADelayKeepsTheRestOfIt() throws {
@@ -359,14 +366,29 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(logged("NO UNLOCK"))
     }
 
-    func testARefusedDelayStopsReleasesInsteadOfLooping() throws {
-        let controller = try started()
+    /// Three delayed requests that fail at once.
+    private func breakDelays(_ minute: Double) {
+        for _ in 0..<3 { send(.failed(", error"), minute); send(.requestNeeded(.disconnected), minute) }
+    }
+
+    func testOneFailedDelayedRequestKeepsTheDelay() throws {
+        _ = try started()
         connect(0)
         for minute in stride(from: 0.0, through: 20, by: 4) { frame(minute) }
         drop(20)
         send(.failed(", error"), 20)
         send(.requestNeeded(.disconnected), 20)
-        XCTAssertEqual(radio.requests, [0, 135, 0])
+        XCTAssertEqual(radio.requests, [0, 135, 135])
+        XCTAssertNil(try savedRecord().delayUnavailableUntil)
+    }
+
+    func testRefusedDelaysStopReleasesInsteadOfLooping() throws {
+        let controller = try started()
+        connect(0)
+        for minute in stride(from: 0.0, through: 20, by: 4) { frame(minute) }
+        drop(20)
+        breakDelays(20)
+        XCTAssertEqual(radio.requests, [0, 135, 135, 135, 0])
         connect(21)
         for minute in stride(from: 21.0, through: 81, by: 4) { frame(minute) }
         XCTAssertEqual(radio.disconnects, 1)
@@ -381,17 +403,26 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testWithoutDelaysAPauseSubmitsNothing() throws {
         let controller = try started()
+        controller.foreground()
         connect(0)
         for minute in stride(from: 0.0, through: 20, by: 4) { frame(minute) }
         drop(20)
-        send(.failed(""), 20)
-        send(.requestNeeded(.disconnected), 20)
+        breakDelays(20)
         let count = radio.requests.count
         for minute in 21...23 { connect(Double(minute)); drop(Double(minute)) }
         XCTAssertEqual(radio.requests.count, count + 2)
         XCTAssertTrue(logged("NO REQUEST"))
         send(.requestNeeded(.disconnected), 34)
         XCTAssertEqual(radio.requests.count, count + 3)
+        // Before the app is suspended there is always a request, also when it can't have a delay.
+        for minute in 35...37 { connect(Double(minute)); drop(Double(minute)) }
+        let paused = radio.requests
+        controller.background()
+        XCTAssertEqual(radio.requests, paused + [0])
+        XCTAssertEqual(try savedRecord().earlyConnections, 0)
+        connect(38)
+        drop(38)
+        XCTAssertEqual(radio.requests, paused + [0, 0], "suspended app")
         controller.turnOff("test ended")
     }
 
@@ -409,6 +440,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testAnUnhealthyHoldIsReleasedOnAFrameAndOnAWake() throws {
         for onFrame in [true, false] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let controller = try started()
             connect(0)
             frame(0)
@@ -571,5 +603,282 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(radios.isEmpty)
         XCTAssertEqual(controller.state, .unreadable)
         XCTAssertTrue(logged("could not be read"))
+        // An old message may be from before the mode was turned off.
+        let mode = try record().mode
+        now = at(10)
+        receive(message(mode, measuredAt: at(5)), by: controller, knownPeripheralID: UUID())
+        XCTAssertFalse(controller.isEnabled)
+        XCTAssertEqual(controller.state, .unreadable)
+        receive(message(mode, measuredAt: at(9.5)), by: controller, knownPeripheralID: UUID())
+        XCTAssertTrue(controller.isEnabled)
+    }
+
+    func testAStateThatIsReadableAgainContinues() throws {
+        _ = try started()
+        let data = try Data(contentsOf: stateURL)
+        try Data("broken".utf8).write(to: stateURL)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        XCTAssertEqual(relaunched.state, .unreadable)
+        try data.write(to: stateURL)
+        relaunched.check("test")
+        XCTAssertTrue(relaunched.isEnabled)
+        XCTAssertEqual(radios.count, 2)
+    }
+
+    private func defaults() throws -> UserDefaults {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    func testTheReportOnlyHasTheNumberOfItsOwnSensor() throws {
+        let controller = try started()
+        let defaults = try defaults()
+        defaults.libreActiveSensorUnlockCount = 40_321
+        defaults.libreSensorUID = Data(repeating: 9, count: 8)
+        XCTAssertEqual(controller.report(from: defaults)?.lastNumber, 0)
+        defaults.libreSensorUID = uid
+        XCTAssertEqual(controller.report(from: defaults)?.lastNumber, 40_321)
+    }
+
+    func testTheWatchLearnsTheIPhonesNumberAndKeepsIt() throws {
+        let controller = try started()
+        let mode = try savedRecord().mode
+        receive(message(mode, phoneNumber: 402), by: controller)
+        XCTAssertEqual(radio.phoneNumber, 402)
+        receive(message(mode, phoneNumber: 400), by: controller)
+        self.controller().launch(isAllowed: true)
+        XCTAssertEqual(radio.phoneNumber, 402)
+        XCTAssertNotNil(controller.saved)
+    }
+
+    func testAnEndedRadioNeverBlocksTheConfirmation() async throws {
+        // Off after a change to a sensor that the Watch has not met.
+        let controller = try started()
+        var stops = 0
+        controller.onStopped = { stops += 1 }
+        receive(message(try savedRecord().mode, revision: 5, generation: UUID(), uid: Data(repeating: 9, count: 8)), by: controller)
+        for _ in 0..<100 where controller.saved?.mayHavePendingRequest == true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(controller.saved?.mayHavePendingRequest, false)
+        XCTAssertEqual(stops, 0)
+        controller.turnOff("test")
+        XCTAssertEqual(controller.report()?.isEnabled, false)
+
+        // Off while watchOS doesn't know the sensor, so no further event comes.
+        let second = self.controller()
+        XCTAssertTrue(second.turnOn(try record()))
+        send(.bluetooth(isOn: true), 0)
+        send(.sensorUnknown, 0)
+        second.turnOff("test")
+        for _ in 0..<100 where second.report()?.isEnabled == true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(second.report()?.isEnabled, false)
+    }
+
+    func testANewGenerationReplacesARadioThatOnlyWaitsToCancel() async throws {
+        let controller = controller()
+        XCTAssertTrue(controller.turnOn(try record()))
+        XCTAssertTrue(controller.turnOn(try record()))
+        for _ in 0..<100 where radios.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(radios.map(\.ends), [1, 0])
+        XCTAssertTrue(radio.mayUnlock)
+    }
+
+    func testARadioCannotUnlockAfterTheModeIsOff() throws {
+        let controller = controller()
+        XCTAssertTrue(controller.turnOn(try record()))
+        XCTAssertTrue(radio.mayUnlock)
+        controller.turnOff("test")
+        XCTAssertFalse(radio.mayUnlock)
+        XCTAssertTrue(controller.isStopping)
+    }
+
+    func testAHoldWithoutALinkIsNotKept() throws {
+        for state in [Auto.LinkState.disconnected, .connecting] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            _ = try started()
+            connect(1)
+            frame(1)
+            let relaunched = controller()
+            now = at(60)
+            relaunched.launch(isAllowed: true)
+            send(.requestNeeded(state), 60)
+            XCTAssertEqual(relaunched.state, .waiting)
+            connect(90)
+            frame(90)
+            XCTAssertEqual(radio.disconnects, 0, "a new hold, not one of 89 minutes")
+        }
+    }
+
+    func testASilentLinkIsClosedAlsoWhenTheIPhoneCannotCollect() throws {
+        let controller = try started()
+        connect(0)
+        frame(0)
+        let mode = try savedRecord().mode
+        now = at(5)
+        controller.receive(.init(mode: mode, anchor: nil, evidence: .init(generation: mode.generation, sensorUID: uid, measuredAt: now,
+            isBluetoothOn: false, isLinkEnabled: true, lastOwnReadingAt: nil)), settings: nil, knownPeripheralID: nil, isAllowed: true)
+        now = at(6)
+        controller.check("message")
+        XCTAssertEqual(radio.disconnects, 1)
+        drop(6)
+        XCTAssertEqual(radio.requests, [0, 0], "the Watch asks again at once")
+    }
+
+    func testOlderSettingsAndAnotherSensorsAdjustmentAreNotUsed() throws {
+        let controller = controller()
+        let mode = try record().mode
+        let adjustment = WatchCollectionAdjustment(adjustments: [])
+        now = at(10)
+        receive(message(mode, measuredAt: at(10)), by: controller, settings: .init(adjustment: adjustment, uploadRevision: 7), knownPeripheralID: UUID())
+        XCTAssertFalse(controller.acceptsSettings(of: message(mode, measuredAt: at(9))))
+        XCTAssertTrue(controller.acceptsSettings(of: message(mode, measuredAt: at(10))))
+        receive(message(mode, measuredAt: at(9)), by: controller, settings: .init(uploadRevision: 6))
+        XCTAssertEqual(controller.saved?.uploadRevision, 7)
+        XCTAssertNil(controller.report()?.needsSettings)
+        // A reply without settings brings the next sensor.
+        receive(message(mode, revision: 2, generation: UUID(), uid: Data(repeating: 9, count: 8)), by: controller)
+        XCTAssertNil(controller.saved?.adjustment)
+        XCTAssertEqual(controller.report()?.needsSettings, true)
+        XCTAssertFalse(controller.acceptsSettings(of: message(mode, measuredAt: at(11))), "the previous sensor")
+    }
+
+    func testTheMissedReadingAlertCountsFromTheLastWatchReadingUntilTheIPhoneHasANewerOne() throws {
+        let controller = try started()
+        XCTAssertNil(controller.missedReadingReference)
+        connect(0)
+        for minute in stride(from: 0.0, through: 20, by: 4) { frame(minute) }
+        drop(20)
+        XCTAssertFalse(controller.isHolding)
+        XCTAssertEqual(controller.missedReadingReference, at(20))
+        let mode = try savedRecord().mode
+        now = at(22)
+        receive(message(mode, readingAt: at(-3)), by: controller)
+        XCTAssertEqual(controller.missedReadingReference, at(20))
+        now = at(23)
+        receive(message(mode, readingAt: at(22.5)), by: controller)
+        XCTAssertNil(controller.missedReadingReference)
+        connect(30)
+        frame(30)
+        drop(31)
+        XCTAssertEqual(controller.missedReadingReference, at(30))
+        controller.turnOff("test")
+        XCTAssertNil(controller.missedReadingReference)
+    }
+
+    // MARK: Suspension
+
+    /// A Watch that is suspended after each wake. It only gets events from a request or a link that really exists.
+    @MainActor private final class SuspendedRadio: DirectWatchAutoHandoverRadio {
+        enum Fault: CaseIterable { case none, silent, dropped, refused, failed }
+        var onEvent: ((Auto.RadioEvent) -> Void)?
+        var state = Auto.LinkState.disconnected
+        var requestDue: Date?
+        var isSending = false
+        var nextFault: () -> Fault = { .none }
+        var lateness: TimeInterval = 0
+        var refusesDelays = false
+        let clock: () -> Date
+        let makeReading: () -> DirectWatchBgReading
+        private var queue: [(at: Date, action: () -> Void)] = []
+
+        init(clock: @escaping () -> Date, makeReading: @escaping () -> DirectWatchBgReading) { (self.clock, self.makeReading) = (clock, makeReading) }
+
+        private func later(_ seconds: TimeInterval, _ action: @escaping () -> Void) { queue.append((clock().addingTimeInterval(seconds), action)) }
+        /// A callback of the system also wakes the app.
+        var nextCallback: Date? { queue.map(\.at).min() }
+        func run() {
+            while let index = queue.indices.filter({ queue[$0].at <= clock() }).min(by: { queue[$0].at < queue[$1].at }) { queue.remove(at: index).action() }
+        }
+        private func ask() { onEvent?(.requestNeeded(state)) }
+        func begin(anchor: Auto.Anchor, phoneNumber: UInt16, mayUnlock: Bool) {
+            later(0) { [self] in onEvent?(.bluetooth(isOn: true)); ask() }
+        }
+        func update(anchor: Auto.Anchor, phoneNumber: UInt16) {}
+        func stopUnlocking() {}
+        func end() async {}
+        func checkConnection() { later(0) { [self] in ask() } }
+        func requestConnection(startDelay: Int) {
+            guard state == .disconnected else { return }
+            state = .connecting
+            guard !(refusesDelays && startDelay > 0) else { return later(0.1) { [self] in fail() } }
+            requestDue = clock().addingTimeInterval(Double(startDelay) + (startDelay > 0 ? lateness : 5))
+        }
+        func disconnect() {
+            guard state == .connected else { return }
+            state = .disconnecting
+            later(0.2) { [self] in drop() }
+        }
+        private func fail() { state = .disconnected; requestDue = nil; onEvent?(.failed("")); ask() }
+        private func drop() { state = .disconnected; isSending = false; onEvent?(.disconnected("")); ask() }
+        func sendFrame() { onEvent?(.sample(makeReading())); onEvent?(.frameFinished) }
+        /// The system carries out the pending request.
+        func connect() {
+            requestDue = nil
+            let fault = nextFault()
+            if fault == .failed { return fail() }
+            state = .connected
+            onEvent?(.connected)
+            if fault == .refused {
+                onEvent?(.numberRefused(.minuteAlreadyUsed, previous: 1))
+                return disconnect()
+            }
+            onEvent?(.numberReserved(1, previous: 0))
+            switch fault {
+            case .dropped: later(1) { [self] in if state == .connected { drop() } }
+            case .silent: break
+            default: later(1) { [self] in if state == .connected { isSending = true; sendFrame() } }
+            }
+        }
+    }
+
+    func testASuspendedWatchAlwaysHasARequestOrALinkThatSends() async throws {
+        for seed in 1...6 as ClosedRange<UInt64> {
+            for refusesDelays in [false, true] {
+                directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                (now, stored) = (start, [])
+                var random = Random(state: seed)
+                let radio = SuspendedRadio(clock: { [unowned self] in self.now }, makeReading: { [unowned self] in
+                    self.reading((self.now.timeIntervalSince(self.start) / 60).rounded())
+                })
+                radio.lateness = seed % 2 == 0 ? 300 : 0
+                radio.refusesDelays = refusesDelays
+                var hasFaults = true
+                radio.nextFault = { hasFaults && Int.random(in: 0..<3, using: &random) == 0 ? .allCases.randomElement(using: &random)! : .none }
+                let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { _, _, _ in radio }
+                controllers.append(controller)
+                controller.deliver = { [unowned self] in self.stored.append(($0, $1)); return true }
+                controller.sleep = { [unowned self] in
+                    self.now += $0
+                    radio.run()
+                }
+                XCTAssertTrue(controller.turnOn(try record()))
+                await controller.handleWake()
+                var nextFrame = now
+                var longestGap: TimeInterval = 0
+                while now < at(3 * 24 * 60) {
+                    if now > at(2 * 24 * 60) { hasFaults = false }
+                    if let callback = radio.nextCallback {
+                        now = max(now, callback)
+                        radio.run()
+                    } else if radio.isSending {
+                        nextFrame = max(nextFrame + 60, now)
+                        now = nextFrame
+                        if hasFaults, Int.random(in: 0..<40, using: &random) == 0 { radio.isSending = false; radio.disconnect() } else { radio.sendFrame() }
+                    } else if let due = radio.requestDue {
+                        now = max(now, due)
+                        radio.connect()
+                        nextFrame = now
+                    } else {
+                        return XCTFail("seed \(seed): nothing wakes the Watch, link \(radio.state)")
+                    }
+                    await controller.handleWake()
+                    if now > at(2 * 24 * 60 + 60), let last = stored.last { longestGap = max(longestGap, now.timeIntervalSince(last.reading.timeStamp)) }
+                }
+                XCTAssertGreaterThan(stored.count, 1_000)
+                XCTAssertLessThan(longestGap, 9 * 60, "seed \(seed), refuses delays \(refusesDelays)")
+            }
+        }
     }
 }

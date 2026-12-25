@@ -15,6 +15,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
     private var settings = Data([1])
     private var sent: [[String: Any]] = []
     private var stockNumber: UInt16 = 0
+    private var canSend = true
 
     override func setUp() async throws {
         now = start
@@ -27,8 +28,8 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
 
     private func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
 
-    private func profile(uid: Data? = nil, session: String = "session") -> DirectWatchLibre2Profile {
-        .init(binding: .init(watchID: "watch", deviceID: "TESTSERIAL", sensorSessionID: session), sensorStartDate: at(-5_000),
+    private func profile(uid: Data? = nil, session: String = "session", watch: String = "watch") -> DirectWatchLibre2Profile {
+        .init(binding: .init(watchID: watch, deviceID: "TESTSERIAL", sensorSessionID: session), sensorStartDate: at(-5_000),
               sensorUID: uid ?? self.uid, patchInfo: Data(repeating: 1, count: 6), advertisementName: "ABBOTTTESTSERIAL", unlockCode: 42,
               unlockCounter: 0, nonFixedSlopeEnabled: false, webOOPEnabled: true,
               parameters: Libre1DerivedAlgorithmParameters(slope_slope: 0, slope_offset: 0, offset_slope: 0, offset_offset: 0,
@@ -41,8 +42,15 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.isManualHandoverActive = { [unowned self] in self.isManual }
         phone.isLinkEnabled = { true }
         phone.readSettings = { [unowned self] in self.settings }
-        phone.send = { [unowned self] in self.sent.append($0) }
-        phone.raiseStockNumber = { [unowned self] in self.stockNumber = max(self.stockNumber, $0) }
+        phone.send = { [unowned self] in
+            if self.canSend { self.sent.append($0) }
+            return self.canSend
+        }
+        phone.raiseStockNumber = { [unowned self] number, uid in
+            if case .ready(let profile) = self.sensor, profile.sensorUID != uid { return }
+            self.stockNumber = max(self.stockNumber, number)
+        }
+        phone.readStockNumber = { [unowned self] _, _ in self.stockNumber }
         return phone
     }
 
@@ -93,6 +101,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         for minute in 0...31 {
             now = at(Double(minute))
             numbers.frameReceived(sensorMinute: UInt16(5_000 + minute), sensorUID: uid, at: now)
+            numbers.readingAccepted(sensorUID: uid, at: now)
             phone.handle(.frame(sensorMinute: UInt16(5_000 + minute)))
         }
         XCTAssertEqual(sent.count, 3)
@@ -193,8 +202,11 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let profile = profile()
         func reading(_ id: String, session: String? = nil, minutes: Double = 5, mgDl: Double = 100) -> DirectWatchBgReading {
             .init(id: id, physicalSensorSessionId: session ?? profile.physicalSensorSessionId, timeStamp: at(minutes), mgDl: mgDl,
-                  overlapWindow: 30, watchCollectedAt: at(minutes))
+                  overlapWindow: 30, watchCollectedAt: at(minutes), isAutomatic: true)
         }
+        var manual = reading(profile.readingIDPrefix + "5006", minutes: 6)
+        manual.isAutomatic = nil
+        XCTAssertNil(phone.importableReadings([manual], activeSensorID: "session", sensorStartDate: at(-5_000)))
         let good = reading(profile.readingIDPrefix + "5005")
         let batch = phone.importableReadings(
             [good, reading("other:5005"), reading(profile.readingIDPrefix + "5005", session: "other"),
@@ -261,7 +273,10 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         var pauses: [TimeInterval] = []
         var takenBack = 0
         var glucose: (mgDl: Double, date: Date)? = (120, start)
-        phone.letGo = { pauses.append($0) }
+        var isConnected = false
+        var answers: [Auto.MeetingRefusal] = []
+        phone.letGo = { if isConnected { pauses.append($0) }; return isConnected }
+        phone.sendLive = { answers += Auto.MeetingAnswer.decode($0).map { [$0.refusal] } ?? [] }
         phone.takeBack = { takenBack += 1 }
         phone.latestReading = { glucose }
         phone.lowLimit = { 70 }
@@ -272,7 +287,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
 
         phone.receive(ask)
         XCTAssertEqual(pauses, [], "not connected")
-        phone.handle(.frame(sensorMinute: 5_000))
+        isConnected = true
         phone.receive(.init(generation: UUID(), isFinished: false))
         XCTAssertEqual(pauses, [], "another sensor")
         glucose = (70, start)
@@ -286,6 +301,8 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.receive(ask)
         phone.receive(ask)
         XCTAssertEqual(pauses, [90])
+        // The Watch hears each reason. A try without a connection doesn't count.
+        XCTAssertEqual(answers, [.notConnected, .glucoseIsLow, .noRecentReading, .noRecentReading, .tooSoon])
         phone.receive(.init(generation: generation, isFinished: true))
         XCTAssertEqual(takenBack, 1)
         now = at(11)
@@ -367,5 +384,241 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(text.hasPrefix("watch\n--- iPhone side of the automatic handover, handover version \(Auto.version), app "))
         XCTAssertTrue(text.contains("sending unlock number 10002 (previous 10000)"))
         XCTAssertTrue(text.contains("the iPhone has the sensor, sensor minute 5001"))
+    }
+
+    func testAnotherWatchGetsItsOwnGeneration() throws {
+        let phone = phone()
+        phone.setOn(true)
+        let first = try message().mode
+        sensor = .ready(profile(watch: "other"))
+        phone.refresh()
+        XCTAssertNotEqual(try message().mode.generation, first.generation)
+        phone.receive(report(first, isEnabled: false, number: 12_345))
+        XCTAssertNil(phone.watchReport)
+        XCTAssertEqual(numbers.current?.watchNumber, 12_345, "its number still counts")
+    }
+
+    func testAMessageThatCouldNotBeSentIsSentLater() throws {
+        canSend = false
+        let phone = phone()
+        phone.setOn(true)
+        XCTAssertTrue(sent.isEmpty)
+        canSend = true
+        phone.refresh()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertNotNil(sent[0][Auto.PhoneMessage.settingsKey])
+    }
+
+    func testOffIsRepeatedUntilTheWatchConfirmsAlsoAfterARelaunch() throws {
+        phone().setOn(true)
+        let on = try message().mode
+        canSend = false
+        phone().setOn(false)
+        canSend = true
+        sent = []
+        let relaunched = phone()
+        relaunched.refresh()
+        let off = try message().mode
+        XCTAssertFalse(off.isEnabled)
+        relaunched.refresh()
+        XCTAssertEqual(sent.count, 1)
+        now = at(16)
+        relaunched.refresh()
+        XCTAssertEqual(sent.count, 2)
+        relaunched.receive(report(off, isEnabled: false))
+        now = at(40)
+        relaunched.refresh()
+        XCTAssertEqual(sent.count, 2)
+        // A Watch that still follows an older generation is told, too.
+        let old = Auto.Mode(generation: UUID(), revision: on.revision, isEnabled: true, sensorUID: uid, profile: Data())
+        relaunched.receive(report(old, isEnabled: true, number: 10_777))
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertFalse(try message().mode.isEnabled)
+        XCTAssertEqual(stockNumber, 10_777)
+    }
+
+    func testOffIsNotClaimedWhenItCannotBeSaved() throws {
+        let phone = phone()
+        phone.setOn(true)
+        let url = directory.appendingPathComponent("direct-watch-auto-phone.json")
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url.appendingPathComponent("x"), withIntermediateDirectories: true)
+        XCTAssertFalse(phone.setOn(false))
+        XCTAssertTrue(phone.isOn && phone.isActive)
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testAnIPhoneThatLostItsStateTurnsTheWatchOff() throws {
+        let phone = phone()
+        let unknown = Auto.Mode(generation: UUID(), revision: at(100).timeIntervalSince1970, isEnabled: true, sensorUID: uid, profile: Data())
+        phone.receive(report(unknown, isEnabled: true, number: 10_401))
+        let off = try message().mode
+        XCTAssertFalse(off.isEnabled)
+        XCTAssertEqual(off.generation, unknown.generation)
+        XCTAssertGreaterThan(off.revision, unknown.revision)
+        XCTAssertEqual(stockNumber, 10_401)
+    }
+
+    func testRefusalsAreLoggedOnceAndAreNotNews() throws {
+        let phone = phone()
+        phone.setOn(true)
+        sent = []
+        for _ in 0..<5 { phone.handle(.refused(.minuteAlreadyUsed)); phone.handle(.disconnected("")) }
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(log().components(separatedBy: "NO UNLOCK").count, 2)
+        phone.handle(.unlock(10_002, previous: 10_000))
+        phone.handle(.disconnected(""))
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testAnUnreadableNumberFileContinuesWithTheSavedMode() throws {
+        phone().setOn(true)
+        try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone-numbers.json"))
+        numbers = Auto.PhoneNumbers(directory: directory)
+        XCTAssertTrue(numbers.isUnreadable)
+        _ = phone()
+        XCTAssertFalse(numbers.isUnreadable)
+        XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: at(5)), .number(10_010))
+    }
+
+    // MARK: - Both devices
+
+    @MainActor private final class SimulatedRadio: DirectWatchAutoHandoverRadio {
+        var onEvent: ((Auto.RadioEvent) -> Void)?
+        var mayUnlock = false
+        var anchor = Auto.Anchor(sensorMinute: 0, receivedAt: .distantPast)
+        var phoneNumber: UInt16 = 0
+        func begin(anchor: Auto.Anchor, phoneNumber: UInt16, mayUnlock: Bool) { (self.anchor, self.phoneNumber, self.mayUnlock) = (anchor, phoneNumber, mayUnlock) }
+        func update(anchor: Auto.Anchor, phoneNumber: UInt16) { (self.anchor, self.phoneNumber) = (anchor, phoneNumber) }
+        func stopUnlocking() { mayUnlock = false }
+        func checkConnection() {}
+        func requestConnection(startDelay: Int) {}
+        func disconnect() {}
+        func end() async {}
+    }
+
+    /// The sensor only accepts rising numbers. Messages get lost or arrive late, the sensor and the switch change, and
+    /// either app can end at any time, also between saving a number and using it.
+    func testNumbersAlwaysRiseWithLostMessagesNewSensorsAndRestarts() async throws {
+        for seed in 1...30 as ClosedRange<UInt64> {
+            var random = Random(state: seed)
+            func chance(_ percent: Int) -> Bool { Int.random(in: 0..<100, using: &random) < percent }
+            now = start
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let watchDirectory = directory.appendingPathComponent("watch")
+            numbers = Auto.PhoneNumbers(directory: directory)
+            (sent, stockNumber, isManual) = ([], 0, false)
+            let name = UUID().uuidString
+            let watchDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { watchDefaults.removePersistentDomain(forName: name) }
+            var currentUID = uid
+            var sensorStart = at(-600)
+            // Many reconnects before the mode was on: ahead of the sensor's age for hours.
+            stockNumber = 2_000
+            var highest = stockNumber
+            var highestMinute = -1
+            var known = (phone: UInt16(0), watch: UInt16(0))
+            var unlocks = (phone: 0, watch: 0)
+            sensor = .ready(profile(uid: currentUID))
+            var radio: SimulatedRadio?
+            func makeWatch() -> DirectWatchAutoHandoverController {
+                radio = nil
+                let watch = DirectWatchAutoHandoverController(directory: watchDirectory, now: { [unowned self] in self.now }) { _, _, _ in
+                    let new = SimulatedRadio()
+                    radio = new
+                    return new
+                }
+                watch.launch(isAllowed: true)
+                return watch
+            }
+            var phone = phone()
+            var watch = makeWatch()
+            func minute() -> Int { Int((now.timeIntervalSince(sensorStart) / 60).rounded()) }
+            func use(_ number: UInt16, by device: Auto.Device) {
+                // Without a message in between, two devices in the same minute can't know of each other. The sensor refuses that one.
+                if number <= highest, minute() == highestMinute { return }
+                // Ahead of the sensor's age, only a message can tell a device about the other one's last number.
+                if number <= highest, Int(highest) >= minute() * 2 + 1, highest > (device == .phone ? known.phone : known.watch) { return }
+                XCTAssertGreaterThan(number, highest, "seed \(seed), \(device), minute \(minute())")
+                (highest, highestMinute) = (number, minute())
+                if device == .phone { unlocks.phone += 1 } else { unlocks.watch += 1 }
+            }
+            phone.setOn(true)
+            for _ in 0..<600 {
+                now += Double.random(in: 20...400, using: &random)
+                switch Int.random(in: 0..<10, using: &random) {
+                case 0...2:
+                    let choice = numbers.next(after: stockNumber, sensorUID: currentUID, unlockCode: 42, at: now)
+                    guard choice != .refused(.minuteAlreadyUsed) else { break }
+                    let number: UInt16
+                    switch choice {
+                    case .stock: number = stockNumber + 1
+                    case .number(let next): number = next
+                    case .refused(let refusal): return XCTFail("seed \(seed): \(refusal)")
+                    }
+                    // Ended after the number was saved in the mode, before the transmitter saved it.
+                    if choice != .stock, chance(10) { break }
+                    stockNumber = number
+                    if chance(10) { break }
+                    use(number, by: .phone)
+                    guard chance(80) else { break }
+                    // Sensors send close to the second on which their minute starts.
+                    numbers.frameReceived(sensorMinute: UInt16(minute()), sensorUID: currentUID, at: sensorStart.addingTimeInterval(Double(minute()) * 60))
+                    phone.handle(.frame(sensorMinute: UInt16(minute())))
+                    phone.handle(.disconnected(""))
+                case 3...5:
+                    guard let radio, radio.mayUnlock, watch.isEnabled, let mode = watch.saved?.record.mode else { break }
+                    let current = watchDefaults.libreSensorUID == mode.sensorUID ? watchDefaults.libreActiveSensorUnlockCount : 0
+                    let store = Auto.NumberStore(directory: watchDirectory, sensorUID: mode.sensorUID, unlockCode: 42)
+                    guard case .success(let next) = store.reserve(otherKnownNumber: max(current, radio.phoneNumber), anchor: radio.anchor, at: now, device: .watch),
+                          !chance(10) else { break }
+                    watchDefaults.libreSensorUID = mode.sensorUID
+                    watchDefaults.libreActiveSensorUnlockCount = next.number
+                    if mode.sensorUID == currentUID { use(next.number, by: .watch) }
+                case 6...7:
+                    // Any message, so also an old one that arrives late.
+                    guard let payload = chance(70) ? sent.last : sent.randomElement(using: &random), let message = Auto.PhoneMessage.decode(payload) else { break }
+                    watch.receive(message, settings: nil, knownPeripheralID: UUID(), isAllowed: true)
+                    if message.mode.generation == watch.saved?.record.mode.generation { known.watch = max(known.watch, message.phoneNumber ?? 0) }
+                    for _ in 0..<5 { await Task.yield() }
+                case 8:
+                    if let report = watch.report(from: watchDefaults) {
+                        phone.receive(report)
+                        if report.sensorUID == currentUID { known.phone = max(known.phone, report.lastNumber) }
+                    }
+                    if let reply = Auto.PhoneMessage.decode(phone.replyPayload), chance(70) { watch.receive(reply, settings: nil, knownPeripheralID: UUID(), isAllowed: true) }
+                    for _ in 0..<5 { await Task.yield() }
+                default:
+                    if chance(10) {
+                        // A new sensor. The scan resets the stock number.
+                        currentUID = Data((0..<8).map { _ in UInt8.random(in: 0...255, using: &random) })
+                        sensorStart = now
+                        (highest, highestMinute, stockNumber, known) = (0, -1, 0, (0, 0))
+                        sensor = .ready(profile(uid: currentUID, session: UUID().uuidString))
+                        phone.sensorWasScanned()
+                    } else if chance(30) {
+                        phone.setOn(!phone.isOn)
+                    } else {
+                        phone.refresh()
+                    }
+                }
+                if chance(30) {
+                    numbers = Auto.PhoneNumbers(directory: directory)
+                    phone = self.phone()
+                }
+                if chance(30) { watch = makeWatch() }
+            }
+            XCTAssertGreaterThan(unlocks.phone, 50)
+            XCTAssertGreaterThan(unlocks.watch, 5)
+        }
+    }
+}
+
+/// The same numbers in each run, so that a failure can be repeated.
+struct Random: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return (state ^ (state >> 29)) &* 0xBF58_476D_1CE4_E5B9
     }
 }

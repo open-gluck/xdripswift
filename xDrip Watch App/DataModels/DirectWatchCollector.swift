@@ -159,6 +159,9 @@ extension DirectWatchSingleLinkRadio {
     private var sensorFinder: DirectWatchSensorFinder?
     /// The sensor this opening of the app already looked for.
     private var searchedGeneration: UUID?
+    private var meetingRetry: Task<Void, Never>?
+    /// Why the iPhone didn't let go of the sensor.
+    @Published private(set) var meetingRefusal: DirectWatchAutoHandover.MeetingRefusal?
     private var hasAskedPhoneToLetGo = false
     private var lastPhoneContactAt = UserDefaults.standard.object(forKey: ConstantsDirectWatch.lastPhoneContactKey) as? Date
     private var lastPublishedControlID: String?
@@ -804,7 +807,7 @@ extension DirectWatchSingleLinkRadio {
                         self.liveSingleLinkGrant = LiveSingleLinkGrant(restart: restart, radio: radio, collectionStartedAt: startedAt)
                     }, start: {
                         self.autoHandover.turnOff("manual collection started")
-                        radio.start()
+                        self.startAfterAutoHandover(radio, for: id)
                         self.publishCollectionFeedback(symbol: ConstantsDirectWatch.watchSymbol,
                                                        accessibilityLabel: TextsDirectWatch.watchOwnsCollection, haptic: .start, drawsOuterRing: true)
                     })
@@ -1114,6 +1117,16 @@ extension DirectWatchSingleLinkRadio {
 
     // MARK: - Automatic handover
 
+    /// Two radios of this Watch must not use the same sensor at once.
+    private func startAfterAutoHandover(_ radio: any DirectWatchSingleLinkRadio, for id: DirectWatchPolicyControls.Grant.ID) {
+        guard autoHandover.isStopping else { return radio.start() }
+        Task { [weak self] in
+            await self?.autoHandover.waitUntilStopped()
+            guard let self, !self.retiringSingleLinkGrant, let grant = self.activeSingleLink, grant.id == id, grant.radio === radio else { return }
+            radio.start()
+        }
+    }
+
     private var canUseAutoHandover: Bool {
         !storageFailed && liveSingleLinkGrant == nil && !isConfigured && configuration == nil
             && DirectWatchSingleLinkPolicy.collectingGrantID(onWatch: watchGrant) == nil
@@ -1144,8 +1157,12 @@ extension DirectWatchSingleLinkRadio {
         guard canUseAutoHandover else { return false }
         guard storedReading(withID: incoming.id) == nil else { return true }
         var reading = incoming
+        reading.isAutomatic = true
         reading.watchAdjustment = autoHandover.saved?.adjustment?.result(for: reading)
-        return storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false) { [self] in
+        // The iPhone can have this history as well. It uploads what it receives from the Watch.
+        let isFromBefore = reading.isWatchBackfill && autoHandover.saved?.record.uploadsSince.map { reading.timeStamp < $0 } != false
+        return storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false,
+                               services: isFromBefore ? [] : nil) { [self] in
             DirectWatchCollectionSession.updateSingleLink(&collectionSessions, grantGeneration: episode, collecting: true, now: .now)
             trimCollectionSessions()
         }
@@ -1153,10 +1170,20 @@ extension DirectWatchSingleLinkRadio {
 
     /// Handles the automatic part of any message from the iPhone.
     func receiveAutoHandover(_ payload: [String: Any]) {
-        guard let message = DirectWatchAutoHandover.PhoneMessage.decode(payload) else { return }
+        if let answer = DirectWatchAutoHandover.MeetingAnswer.decode(payload) { receive(answer) }
+        guard let message = DirectWatchAutoHandover.PhoneMessage.decode(payload) else {
+            // Any message wakes the app, so it can also find a silent link.
+            if autoHandover.isEnabled { autoHandover.check("message") }
+            return
+        }
+        let missedReadingReference = autoHandover.missedReadingReference
+        defer {
+            // An unchanged one keeps its notification, which may already have been shown.
+            if autoHandover.missedReadingReference != missedReadingReference { updateMissedReadingNotification() }
+        }
         let isNewer = message.mode.revision > autoHandover.saved?.record.mode.revision ?? 0
         var received: DirectWatchAutoHandoverController.Settings?
-        if canUseAutoHandover, message.mode.isEnabled,
+        if canUseAutoHandover, autoHandover.acceptsSettings(of: message),
            let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
            let settings = try? JSONDecoder().decode(GrantSettings.self, from: data), settings.isValid,
            settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0 {
@@ -1166,6 +1193,7 @@ extension DirectWatchSingleLinkRadio {
         let sensor = DirectWatchAutoHandover.KnownSensor.load()
         autoHandover.receive(message, settings: received, knownPeripheralID: sensor?.uid == message.mode.sensorUID ? sensor?.peripheralID : nil,
                              isAllowed: canUseAutoHandover)
+        if autoHandover.isEnabled { autoHandover.check("message") }
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }
         if isNewer { sendAutoHandoverReport() }
@@ -1175,25 +1203,48 @@ extension DirectWatchSingleLinkRadio {
     /// Once per opening, because the iPhone has no readings while the Watch looks for the sensor.
     func meetSensorIfNeeded() {
         // Just after opening, the iPhone is often not reachable yet.
-        if sensorFinder != nil { return askPhoneToLetGo() }
-        guard isInForeground, canUseAutoHandover, sensorFinder == nil, let sensor = autoHandover.sensorToMeet,
+        if let sensorFinder { return sensorFinder.isSearching ? askPhoneToLetGo() : () }
+        guard isInForeground, canUseAutoHandover, meetingRetry == nil, let sensor = autoHandover.sensorToMeet,
               sensor.generation != searchedGeneration, let uid = autoHandover.profile?.sensorUID else { return }
         searchedGeneration = sensor.generation
         hasAskedPhoneToLetGo = false
         log("Auto handover: looking for the sensor")
-        sensorFinder = DirectWatchSensorFinder(name: sensor.name, duration: DirectWatchAutoHandover.Limits.meetingSearch) { [weak self] id in
+        sensorFinder = DirectWatchSensorFinder(name: sensor.name, duration: DirectWatchAutoHandover.Limits.meetingSearch, onStart: { [weak self] in
+            self?.askPhoneToLetGo()
+        }) { [weak self] id in
             guard let self else { return }
             self.sensorFinder = nil
             if let id {
+                self.meetingRefusal = nil
                 DirectWatchAutoHandover.KnownSensor(uid: uid, peripheralID: id).save()
                 self.autoHandover.sensorMet(id, generation: sensor.generation)
             } else {
                 self.log("Auto handover: the sensor was not found")
             }
             if self.hasAskedPhoneToLetGo { _ = self.sendMeetingRequest(isFinished: true) }
+            else if id == nil { self.retryMeeting() }
             if id != nil { self.sendAutoHandoverReport() }
         }
-        askPhoneToLetGo()
+    }
+
+    /// The iPhone kept the sensor, so this search can't succeed and doesn't count.
+    private func receive(_ answer: DirectWatchAutoHandover.MeetingAnswer) {
+        guard sensorFinder != nil, answer.generation == searchedGeneration else { return }
+        log("Auto handover: the iPhone keeps the sensor, \(answer.refusal.rawValue)")
+        meetingRefusal = answer.refusal
+        hasAskedPhoneToLetGo = false
+        sensorFinder?.stop()
+    }
+
+    private func retryMeeting() {
+        searchedGeneration = nil
+        meetingRetry?.cancel()
+        guard isInForeground else { return meetingRetry = nil }
+        meetingRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(DirectWatchAutoHandover.Limits.meetingRetryAfter)) } catch { return }
+            self?.meetingRetry = nil
+            self?.meetSensorIfNeeded()
+        }
     }
 
     private func askPhoneToLetGo() {
@@ -1211,7 +1262,7 @@ extension DirectWatchSingleLinkRadio {
     }
 
     private var autoHandoverReport: [String: Any] {
-        autoHandover.report(lastNumber: UserDefaults.standard.libreActiveSensorUnlockCount)?.payload ?? [:]
+        autoHandover.report()?.payload ?? [:]
     }
 
     /// The iPhone waits for the report that the mode is off. It must also arrive when the iPhone is away now.
@@ -1219,8 +1270,12 @@ extension DirectWatchSingleLinkRadio {
         let session = WCSession.default
         let payload = autoHandoverReport
         guard !payload.isEmpty, session.activationState == .activated else { return }
-        if session.isReachable { session.sendMessage(payload, replyHandler: nil, errorHandler: nil) }
-        else { session.transferUserInfo(payload) }
+        if session.isReachable {
+            session.sendMessage(payload, replyHandler: nil, errorHandler: { [weak self] _ in
+                // With the state of that moment, which can be newer.
+                DispatchQueue.main.async { if let payload = self?.autoHandoverReport { session.transferUserInfo(payload) } }
+            })
+        } else { session.transferUserInfo(payload) }
     }
 
     // MARK: - App lifecycle
@@ -1242,8 +1297,8 @@ extension DirectWatchSingleLinkRadio {
         configuredRadio.foreground()
         log("App active, status=\(status)")
         scheduleStalledReconnectCheck(trigger: "foreground")
-        autoHandover.check("app opened")
-        if !isInForeground { searchedGeneration = nil }
+        autoHandover.foreground()
+        if !isInForeground { (searchedGeneration, meetingRefusal) = (nil, nil) }
         isInForeground = true
         meetSensorIfNeeded()
         if collectionIsEnabled { start() }
@@ -1254,7 +1309,10 @@ extension DirectWatchSingleLinkRadio {
         configuredRadio.background()
         log("App entered background, status=\(status)")
         isInForeground = false
+        meetingRetry?.cancel()
+        meetingRetry = nil
         sensorFinder?.stop()
+        autoHandover.background()
         flushJournal()
     }
 
@@ -1468,8 +1526,11 @@ extension DirectWatchSingleLinkRadio {
         let reference: Date
         if let activeSingleLink, activeSingleLink.alerts != nil {
             reference = max(activeSingleLink.activatedAt, collectedAt ?? .distantPast)
-        } else if let holdStartedAt = autoHandover.holdStartedAt, autoHandover.alerts != nil {
-            reference = max(holdStartedAt, collectedAt ?? .distantPast)
+        } else if autoHandover.isEnabled {
+            guard autoHandover.alerts != nil, let last = autoHandover.missedReadingReference,
+                  // It was shown then. Without this, each start of the app would show it again.
+                  DirectWatchAlertPolicy.missedReadingDeadline(collectedAt: last, lastPhoneContact: lastPhoneContactAt) > .now else { return }
+            reference = last
         } else {
             guard collectionIsEnabled, configuration != nil,
                   let configuredReference = [collectedAt, collectionResumedAt, collectionSessions.last?.startedAt]
@@ -1588,12 +1649,13 @@ extension DirectWatchSingleLinkRadio {
 
     @discardableResult private func storeAndDeliver(_ incoming: DirectWatchBgReading, collectionSessionId: UUID?,
                                                     alerts: GrantSettings.Alerts?, phoneSyncDisabled: Bool,
+                                                    services: Set<DirectWatchUploadService>? = nil,
                                                     updateSession: () -> Void) -> Bool {
         var reading = incoming
         reading.collectionSessionId = collectionSessionId
         let phoneReachable = WCSession.default.activationState == .activated && WCSession.default.isReachable
         let ownership = uploadCoordinator.stageReading(reading, alongside: readings,
-            phoneReachable: phoneReachable, phoneSyncDisabled: phoneSyncDisabled, services: stagingUploadServices)
+            phoneReachable: phoneReachable, phoneSyncDisabled: phoneSyncDisabled, services: services ?? stagingUploadServices)
         reading.watchNightscoutOwned = ownership.nightscout
         reading.watchDexcomShareOwned = ownership.dexcomShare
         guard commit(reading, updateSession: updateSession) else {
@@ -1821,7 +1883,18 @@ extension DirectWatchSingleLinkRadio {
 
     /// An unanswered or rejected row stays pending. Give other readings a turn before retrying it.
     func deferUnacknowledgedReadings(_ ids: [String]) {
-        let pending = pendingIDs.intersection(ids)
+        var pending = pendingIDs.intersection(ids)
+        // The iPhone never accepts the automatic readings of an earlier sensor. They stay in the Watch's own history.
+        let oldest = Date.now.addingTimeInterval(-ConstantsDirectWatch.localReadingRetention)
+        let hopeless = readings.filter {
+            pending.contains($0.id) && $0.isAutomatic == true && $0.timeStamp < oldest && $0.physicalSensorSessionId != activePhysicalSensorSessionId
+        }.map(\.id)
+        if !hopeless.isEmpty {
+            log("\(hopeless.count) readings of an earlier sensor are not sent any more")
+            pendingIDs.subtract(hopeless)
+            pending.subtract(hopeless)
+            save()
+        }
         guard !pending.isEmpty else { return }
         let retryAt = Date.now.addingTimeInterval(60)
         for id in pending { deferredSyncReadingIDs[id] = retryAt }

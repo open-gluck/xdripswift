@@ -207,14 +207,14 @@ struct DirectWatchSingleLinkSetupView: View {
                     else { Text(autoHandover.status ?? TextsDirectWatch.autoHandoverAdvice) }
                 }
             }
-            if status.isPrepared {
+            if status.isPrepared || autoHandover.isOn {
                 DirectWatchUploadReadingsSection(
                     enabled: Binding(get: { cloudUploadEnabled }, set: { DirectWatchUploadReadingsSection.setEnabled($0) }),
                     rows: {
                         WatchManager.directWatchUploadRows(
                             for: liveControls.uploadServices,
-                            isPaused: status.phase == .standby || status.phase == .suspended || status.phase == .returned || status.phase == .returnConfirmationPending,
-                            isAvailable: liveControls.syncOverride() != nil
+                            isPaused: !autoHandover.isOn && (status.phase == .standby || status.phase == .suspended || status.phase == .returned || status.phase == .returnConfirmationPending),
+                            isAvailable: autoHandover.isOn || liveControls.syncOverride() != nil
                         )
                     }
                 )

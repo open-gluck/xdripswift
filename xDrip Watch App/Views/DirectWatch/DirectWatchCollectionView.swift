@@ -165,6 +165,9 @@ struct DirectWatchCollectionView: View {
                     }
                     if let state = collector.autoHandover.state, state != .off {
                         Text(TextsDirectWatch.autoHandoverOnWatch(state)).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                        if state == .notMet, let refusal = collector.meetingRefusal {
+                            Text(TextsDirectWatch.autoHandoverRefusal(refusal)).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                        }
                     }
                     Divider().padding(.vertical, 9)
                     Button(action: onAlerts) {

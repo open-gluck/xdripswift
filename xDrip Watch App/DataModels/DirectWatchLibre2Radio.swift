@@ -55,6 +55,8 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     /// Only set for the automatic handover, where a controller decides on every connect request.
     private var automaticAnchor: DirectWatchAutoHandover.Anchor?
     private var automaticPeripheralID: UUID?
+    private var automaticPhoneNumber: UInt16 = 0
+    private var automaticMayUnlock = false
     var onEvent: ((DirectWatchAutoHandover.RadioEvent) -> Void)?
 
     private init(
@@ -144,7 +146,8 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     private func startTransmitter(peripheralID: UUID?) {
         hasLoggedDecodedCallback = false
         if let automaticAnchor {
-            transmitter = DirectWatchAutoHandoverTransmitter(peripheralID: peripheralID, profile: profile, anchor: automaticAnchor, radio: self, log: log)
+            transmitter = DirectWatchAutoHandoverTransmitter(peripheralID: peripheralID, profile: profile, anchor: automaticAnchor,
+                                                             phoneNumber: automaticPhoneNumber, mayUnlock: automaticMayUnlock, radio: self, log: log)
             return
         }
         transmitter = DirectWatchLibre2DiagnosticTransmitter(peripheralID: peripheralID, profile: profile, radio: self, log: log)
@@ -561,9 +564,9 @@ extension DirectWatchLibre2Radio: DirectWatchAutoHandoverRadio {
         return radio
     }
 
-    func begin(anchor: DirectWatchAutoHandover.Anchor, mayUnlock: Bool) {
+    func begin(anchor: DirectWatchAutoHandover.Anchor, phoneNumber: UInt16, mayUnlock: Bool) {
         guard transmitter == nil, retiringTransmitter == nil else { return }
-        automaticAnchor = anchor
+        (automaticAnchor, automaticPhoneNumber, automaticMayUnlock) = (anchor, phoneNumber, mayUnlock)
         restoresKnownPeripheral = true
         if mayUnlock { provision() }
         startTransmitter(peripheralID: automaticPeripheralID)
@@ -582,7 +585,8 @@ extension DirectWatchLibre2Radio: DirectWatchAutoHandoverRadio {
 
     private var automaticTransmitter: DirectWatchAutoHandoverTransmitter? { transmitter as? DirectWatchAutoHandoverTransmitter }
 
-    func updateAnchor(_ anchor: DirectWatchAutoHandover.Anchor) { automaticTransmitter?.updateAnchor(anchor) }
+    func update(anchor: DirectWatchAutoHandover.Anchor, phoneNumber: UInt16) { automaticTransmitter?.update(anchor: anchor, phoneNumber: phoneNumber) }
+    func stopUnlocking() { automaticTransmitter?.stopUnlocking() }
     func checkConnection() { automaticTransmitter?.checkConnection() }
     func requestConnection(startDelay: Int) { automaticTransmitter?.submitRequest(startDelay: startDelay) }
     func disconnect() { transmitter?.disconnect() }
@@ -600,13 +604,18 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
     private let report: @Sendable (DirectWatchAutoHandover.RadioEvent) -> Void
     // Only used on the Bluetooth queue.
     private var anchor: DirectWatchAutoHandover.Anchor
+    private var phoneNumber: UInt16
+    /// False when it may only cancel a request. It never becomes true again.
+    private var mayUnlock: Bool
     private var target: CBPeripheral?
     private var hasConnectedSinceLaunch = false
     private var hasFoundCharacteristics = false
 
-    init(peripheralID: UUID?, profile: DirectWatchLibre2Profile, anchor: DirectWatchAutoHandover.Anchor,
+    init(peripheralID: UUID?, profile: DirectWatchLibre2Profile, anchor: DirectWatchAutoHandover.Anchor, phoneNumber: UInt16, mayUnlock: Bool,
          radio: DirectWatchLibre2Radio, log: @escaping @MainActor @Sendable (String) -> Void) {
         self.anchor = anchor
+        self.phoneNumber = phoneNumber
+        self.mayUnlock = mayUnlock
         numbers = .init(directory: DirectWatchLibre2Radio.counterURL(for: profile).deletingLastPathComponent(),
                         sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
         report = { [weak radio] event in DispatchQueue.main.async { radio?.onEvent?(event) } }
@@ -614,8 +623,15 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
         super.init(peripheralID: peripheralID, profile: profile, radio: radio, restorationIdentifier: "xdrip.watch.auto-handover", log: log)
     }
 
-    func updateAnchor(_ anchor: DirectWatchAutoHandover.Anchor) {
-        runOnCentralQueue { [weak self] in self?.anchor = anchor }
+    func update(anchor: DirectWatchAutoHandover.Anchor, phoneNumber: UInt16) {
+        runOnCentralQueue { [weak self] in
+            self?.anchor = anchor
+            self?.phoneNumber = phoneNumber
+        }
+    }
+
+    func stopUnlocking() {
+        runOnCentralQueue { [weak self] in self?.mayUnlock = false }
     }
 
     func checkConnection() {
@@ -628,7 +644,7 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
     func submitRequest(startDelay: Int) {
         runOnCentralQueue { [weak self] in
             // A pending request must not be submitted twice.
-            guard let self, let target = self.target, target.state == .disconnected,
+            guard let self, self.mayUnlock, let target = self.target, target.state == .disconnected,
                   let central = self.discoveryManager, central.state == .poweredOn else { return }
             self.submitConnection(to: target, using: central, startDelay: startDelay)
         }
@@ -637,7 +653,7 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
     override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
         target = peripheral
         // A connection kept by watchOS during a relaunch has no connect callback.
-        if peripheral.state == .connected, !hasFoundCharacteristics {
+        if mayUnlock, peripheral.state == .connected, !hasFoundCharacteristics {
             peripheral.discoverServices([CBUUID(string: getCBUUID_Service())])
         }
         report(.requestNeeded(.init(peripheral.state)))
@@ -663,6 +679,7 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
         hasConnectedSinceLaunch = true
         hasFoundCharacteristics = false
         report(.connected)
+        guard mayUnlock else { return central.cancelPeripheralConnection(peripheral) }
         super.centralManager(central, didConnect: peripheral)
     }
 
@@ -680,7 +697,7 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
 
     override func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         // Services can be discovered twice after a relaunch. A second unlock would use up another number.
-        guard !hasFoundCharacteristics else { return }
+        guard mayUnlock, !hasFoundCharacteristics else { return }
         let receive = service.characteristics?.first { $0.uuid == CBUUID(string: getCBUUID_Receive()) }
         hasFoundCharacteristics = receive != nil
         // The sensor is still sending after a relaunch, and its frames can be read without a new unlock.
@@ -689,7 +706,8 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
     }
 
     override func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? {
-        switch numbers.reserve(otherKnownNumber: current, anchor: anchor, at: Date(), device: .watch) {
+        guard mayUnlock else { return nil }
+        switch numbers.reserve(otherKnownNumber: max(current, phoneNumber), anchor: anchor, at: Date(), device: .watch) {
         case .success(let reservation):
             report(.numberReserved(reservation.number, previous: current))
             return reservation.number

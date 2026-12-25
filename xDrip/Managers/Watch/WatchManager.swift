@@ -48,6 +48,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
     let singleLink: DirectWatchSingleLinkPhoneCoordinator
     let autoHandover: DirectWatchAutoHandoverPhone
     private var autoHandoverTransfer: WCSessionUserInfoTransfer?
+    private var autoHandoverMessages = 0
 
     // MARK: - private properties
 
@@ -234,14 +235,23 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             return self.singleLink.automaticHandoverSettings(for: profile.binding)
         }
         autoHandover.latestReading = { [weak self] in
-            self?.bgReadingsAccessor.last(forSensor: nil, includingSuppressed: true).map { ($0.calculatedValue, $0.timeStamp) }
+            guard let self, let sensor = self.sensorsAccessor.fetchActiveSensor() else { return nil }
+            return self.bgReadingsAccessor.last(forSensor: sensor, includingSuppressed: true).map { ($0.finalValue, $0.timeStamp) }
         }
-        autoHandover.lowLimit = {
+        autoHandover.lowLimit = { [weak self] in
             // Zero until the user changes it.
-            let limit = UserDefaults.standard.lowMarkValue
-            return limit > 0 ? limit : ConstantsBGGraphBuilder.defaultLowMarkInMgdl
+            let mark = UserDefaults.standard.lowMarkValue
+            let limit = mark > 0 ? mark : ConstantsBGGraphBuilder.defaultLowMarkInMgdl
+            guard let self else { return limit }
+            let alerts = DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: self.coreDataManager)
+            return max(limit, DirectWatchAlertEntry.current(in: alerts.lowSchedule, at: Date())?.threshold ?? 0)
         }
-        autoHandover.letGo = { [weak self] in (self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter)?.letGo(for: $0) }
+        autoHandover.letGo = { [weak self] duration in
+            guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter,
+                  transmitter.getConnectionStatus() == .connected else { return false }
+            transmitter.letGo(for: duration)
+            return true
+        }
         autoHandover.takeBack = { [weak self] in
             guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter else { return }
             // Replacing the request takes a few seconds, and the app must not be suspended before it is done.
@@ -252,25 +262,38 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 UIApplication.shared.endBackgroundTask(task)
             }
         }
-        autoHandover.raiseStockNumber = { number in
+        autoHandover.readStockNumber = { sensorUID, unlockCode in
             let defaults = UserDefaults.standard
+            return defaults.libreSensorUID == sensorUID && defaults.libreActiveSensorUnlockCode == unlockCode ? defaults.libreActiveSensorUnlockCount : 0
+        }
+        autoHandover.raiseStockNumber = { number, sensorUID in
+            let defaults = UserDefaults.standard
+            guard defaults.libreSensorUID == sensorUID else { return }
             defaults.libreActiveSensorUnlockCount = max(defaults.libreActiveSensorUnlockCount, number)
         }
         autoHandover.send = { [weak self] payload in
-            guard let self, self.session.activationState == .activated else { return }
+            guard let self, self.session.activationState == .activated else { return false }
+            self.autoHandoverMessages += 1
+            let message = self.autoHandoverMessages
             // The queued copy survives a Watch that is away. Only the newest one matters.
             self.autoHandoverTransfer?.cancel()
             self.autoHandoverTransfer = nil
             guard self.session.isReachable else {
                 self.autoHandoverTransfer = self.session.transferUserInfo(payload)
-                return
+                return true
             }
             self.session.sendMessage(payload, replyHandler: nil, errorHandler: { [weak self] _ in
                 DispatchQueue.main.async {
-                    guard let self, self.autoHandoverTransfer == nil else { return }
+                    // A newer message replaces this one.
+                    guard let self, self.autoHandoverMessages == message else { return }
                     self.autoHandoverTransfer = self.session.transferUserInfo(payload)
                 }
             })
+            return true
+        }
+        autoHandover.sendLive = { [weak self] payload in
+            guard let self, self.session.activationState == .activated, self.session.isReachable else { return }
+            self.session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
         }
         directWatchObservers.append(NotificationCenter.default.addObserver(
             forName: DirectWatchAutoHandover.PhoneEvent.notification, object: nil, queue: .main) { [weak self] notification in

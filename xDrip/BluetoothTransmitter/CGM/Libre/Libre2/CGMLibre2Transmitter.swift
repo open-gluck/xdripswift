@@ -4,6 +4,7 @@ import os
 
 #if canImport(CoreNFC)
 import CoreNFC
+import UIKit
 #endif
 
 @objcMembers
@@ -428,6 +429,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         case .refused(let refusal):
             trace("automatic handover: no unlock, %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, refusal.rawValue)
             DirectWatchAutoHandover.PhoneEvent.post(.refused(refusal))
+            waitsBeforeReconnect = true
             return nil
         }
         #endif
@@ -458,6 +460,9 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     #if os(iOS)
     /// Set while the iPhone lets go of the sensor for the Watch. Only used on the Bluetooth queue.
     private var letsGoUntil: Date?
+    /// Set when no unlock number was available. Without a pause, the next connections would fail within the same minute.
+    private var waitsBeforeReconnect = false
+    private static let refusedReconnectDelay: TimeInterval = 10
     #endif
 
     // A Core Bluetooth restoration can leave notifications enabled, but the
@@ -512,7 +517,23 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     }
     #endif
 
+    /// The pause runs in the app and not as a start delay, because the system can carry out a delayed request minutes late.
+    private func reconnectAfterRefusal(_ central: CBCentralManager) {
+        DispatchQueue.main.async { [weak self] in
+            let task = UIApplication.shared.beginBackgroundTask(withName: "Libre 2 reconnect")
+            self?.runOnCentralQueue(after: Self.refusedReconnectDelay) { [weak self, weak central] in
+                if let self, let central, !self.isReleased, self.getConnectionStatus() == .disconnected { self.reconnectAfterDisconnect(central) }
+                // The request has to reach the system before the app is suspended.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { UIApplication.shared.endBackgroundTask(task) }
+            }
+        }
+    }
+
     override func reconnectAfterDisconnect(_ central: CBCentralManager) {
+        if waitsBeforeReconnect {
+            waitsBeforeReconnect = false
+            return reconnectAfterRefusal(central)
+        }
         guard gen2WaitingForCredentials else {
             super.reconnectAfterDisconnect(central)
             return
@@ -762,7 +783,6 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
                 #else
                 DirectWatchAutoHandover.PhoneNumbers.shared.frameReceived(
                     sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID, at: frameArrivalDate)
-                DirectWatchAutoHandover.PhoneEvent.post(.frame(sensorMinute: UInt16(decryptedFrame[40...41])))
                 #endif
             }
 
@@ -774,6 +794,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
                 self.processFrameOnMain(
                     decryptedFrame,
+                    sensorUID: sensorUID,
                     frameArrivalDate: frameArrivalDate,
                     assemblyDuration: assemblyDuration
                 )
@@ -787,6 +808,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     private func processFrameOnMain(
         _ decryptedFrame: Data,
+        sensorUID: Data,
         frameArrivalDate: Date,
         assemblyDuration: TimeInterval
     ) {
@@ -827,6 +849,13 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         var copy = parsedBLEData.bleGlucose
         cgmTransmitterDelegate?.cgmTransmitterInfoReceived(glucoseData: &copy, transmitterBatteryInfo: nil, sensorAge: TimeInterval(minutes: Double(parsedBLEData.sensorTimeInMinutes)))
         cGMLibre2TransmitterDelegate?.received(sensorTimeInMinutes: Int(parsedBLEData.sensorTimeInMinutes), from: self)
+        #if os(iOS)
+        // A frame without a usable value doesn't show that the iPhone can collect.
+        if let newest = parsedBLEData.bleGlucose.first, newest.glucoseLevelRaw > 0 {
+            DirectWatchAutoHandover.PhoneNumbers.shared.readingAccepted(sensorUID: sensorUID, at: frameArrivalDate)
+        }
+        DirectWatchAutoHandover.PhoneEvent.post(.frame(sensorMinute: parsedBLEData.sensorTimeInMinutes))
+        #endif
     }
 
     private func formatted(_ value: TimeInterval?) -> String {
