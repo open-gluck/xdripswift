@@ -228,11 +228,9 @@ private struct WatchAGPProfilePoint {
         var slopeOrdinal = phoneReadings.slopeOrdinal
         var deltaValueInUserUnit = phoneReadings.deltaValueInUserUnit
         let unitsDiffer = isMgDl != phoneReadings.isMgDl
-        if merged.count > 1, (hasWatchSession && unitsDiffer) || merged.contains(where: { $0.fromWatch }) {
-            let minutes = merged[0].date.timeIntervalSince(merged[1].date) / 60
-            let slope = minutes > 0 ? (merged[0].value - merged[1].value) / minutes : 0
-            slopeOrdinal = DirectWatchGlucoseTrend.classify(slopeMgDlPerMinute: slope).ordinal
-            deltaValueInUserUnit = (merged[0].value - merged[1].value) / (isMgDl ? 1 : 18)
+        if let change = DirectWatchGlucoseTrend.newestChange(in: merged, ignoresPhoneTrend: hasWatchSession && unitsDiffer) {
+            slopeOrdinal = DirectWatchGlucoseTrend.classify(slopeMgDlPerMinute: change.perMinute).ordinal
+            deltaValueInUserUnit = change.delta / (isMgDl ? 1 : 18)
         } else if unitsDiffer {
             deltaValueInUserUnit = isMgDl ? deltaValueInUserUnit.mmolToMgdl() : deltaValueInUserUnit.mgDlToMmol()
         }

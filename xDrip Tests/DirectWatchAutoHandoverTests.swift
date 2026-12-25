@@ -689,6 +689,21 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try assertKeepsEveryField(records)
     }
 
+    func testTheTrendOfTheIPhoneStaysForItsOwnNewestPoints() throws {
+        func change(_ fromWatch: [Bool], ignoresPhoneTrend: Bool = false) -> (delta: Double, perMinute: Double)? {
+            DirectWatchGlucoseTrend.newestChange(in: fromWatch.enumerated().map { (at(-5 * Double($0.offset)), 100 - 10 * Double($0.offset), $0.element) },
+                                                 ignoresPhoneTrend: ignoresPhoneTrend)
+        }
+        XCTAssertNil(change([false, false, true]))
+        XCTAssertNil(change([true]))
+        for points in [[true, false], [false, true]] {
+            let result = try XCTUnwrap(change(points))
+            XCTAssertEqual(result.delta, 10)
+            XCTAssertEqual(result.perMinute, 2)
+        }
+        XCTAssertNotNil(change([false, false], ignoresPhoneTrend: true))
+    }
+
     func testEveryFieldOfAReadingSurvivesEncoding() throws {
         let dexcom = DirectWatchReading(transmitterID: "DXCM1234", sensorStartCounter: 1, sensorStartDate: start,
                                         transmitterSeconds: 1800, measuredAt: at(30), mgDl: 105, state: 6, family: .g7)

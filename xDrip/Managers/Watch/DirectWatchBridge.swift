@@ -673,6 +673,14 @@ enum DirectWatchGlucoseTrend {
         default: return (1, "DoubleUp")
         }
     }
+
+    /// The change between the two newest points in mg/dL. Nil when both come from the iPhone, which sent its own trend for them.
+    static func newestChange(in points: [(date: Date, value: Double, fromWatch: Bool)], ignoresPhoneTrend: Bool) -> (delta: Double, perMinute: Double)? {
+        guard points.count > 1, ignoresPhoneTrend || points[0].fromWatch || points[1].fromWatch else { return nil }
+        let minutes = points[0].date.timeIntervalSince(points[1].date) / 60
+        let delta = points[0].value - points[1].value
+        return (delta, minutes > 0 ? delta / minutes : 0)
+    }
 }
 
 /// Reading freshness is shared by both status banners. Communication alone cannot reset it.
