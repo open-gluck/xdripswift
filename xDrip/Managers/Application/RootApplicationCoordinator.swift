@@ -227,6 +227,21 @@ import AppIntents
 
     private var hasStarted = false
     
+    override init() { super.init() }
+
+    /// Only what an import of Watch readings needs, without starting the application services.
+    init(importingWith coreDataManager: CoreDataManager, activeSensor: Sensor, nightscout: NightscoutSyncManager,
+         dexcomShare: DexcomShareUploadManager?, postProcessing: BgPostProcessingManager) {
+        super.init()
+        self.coreDataManager = coreDataManager
+        self.activeSensor = activeSensor
+        bgReadingsAccessor = BgReadingsAccessor(coreDataManager: coreDataManager)
+        calibrationsAccessor = CalibrationsAccessor(coreDataManager: coreDataManager)
+        nightscoutSyncManager = nightscout
+        dexcomShareUploadManager = dexcomShare
+        bgPostProcessingManager = postProcessing
+    }
+
     // MARK: - SwiftUI Lifecycle
 
     /// Runs the refresh work previously triggered by RootViewController's viewWillAppear and viewDidAppear.
@@ -1279,8 +1294,9 @@ import AppIntents
         }
     }
 
-    private func persistWatchReadings(_ batch: DirectWatchImportBatch, sensor: Sensor,
-                                      coreDataManager: CoreDataManager, bgReadingsAccessor: BgReadingsAccessor) -> [String] {
+    /// Returns the readings that are saved.
+    func persistWatchReadings(_ batch: DirectWatchImportBatch, sensor: Sensor,
+                              coreDataManager: CoreDataManager, bgReadingsAccessor: BgReadingsAccessor) -> [String] {
         // Phone receipt time explains provenance. Watch acquisition time alone determines
         // backfill, so an hour of offline delivery does not label normal samples as backfill.
         let receivedAt = Date()
@@ -1571,7 +1587,7 @@ import AppIntents
                         from: first.addingTimeInterval(-5 * 60), to: last.addingTimeInterval(5 * 60), on: coreDataManager.mainManagedObjectContext))
                 }
                 let shouldProcessDownstream = bgPostProcessingManager?.processLatestReadings(
-                    previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp
+                    previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp, neverUploaded: Set(automaticReadings)
                 ).shouldProcessDownstream ?? BgReadingDownstreamPolicy.shouldProcess(
                     previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp,
                     currentVisibleReadingTimeStamp: latestVisibleReadingTimeStamp()

@@ -108,12 +108,14 @@ class BgPostProcessingManager {
     /// active, the recent visible downstream history is rewritten straight away
     /// using the bounded automatic processing window. The result indicates whether
     /// the visible reading advanced and whether recent downstream history was rewritten.
+    /// `neverUploaded` are new readings that arrive late. There is nothing to replace yet, and their first upload follows.
     @discardableResult
-    func processLatestReadings(previousVisibleReadingTimeStamp: Date?) -> BgPostProcessingResult {
+    func processLatestReadings(previousVisibleReadingTimeStamp: Date?, neverUploaded: Set<BgReading> = []) -> BgPostProcessingResult {
         return processBgReadings(
             processingStartDateOverride: nil,
             allowHistoricalDownstreamRewrite: true,
-            downstreamGate: .newerVisibleReading(previousTimeStamp: previousVisibleReadingTimeStamp)
+            downstreamGate: .newerVisibleReading(previousTimeStamp: previousVisibleReadingTimeStamp),
+            neverUploaded: neverUploaded
         )
     }
 
@@ -153,7 +155,7 @@ class BgPostProcessingManager {
     /// when post processing is active. Manual historical apply explicitly opts
     /// into a full selected-window rewrite.
     @discardableResult
-    func processBgReadings(processingStartDateOverride: Date?, fiveMinuteReadingsStartTimeStampOverride: Date? = nil, forceFullDownstreamRewrite: Bool = false, allowHistoricalDownstreamRewrite: Bool = false, downstreamGate: BgPostProcessingDownstreamGate = .unrestricted, replaceWatchAdjustmentsFrom: Date? = nil) -> BgPostProcessingResult {
+    func processBgReadings(processingStartDateOverride: Date?, fiveMinuteReadingsStartTimeStampOverride: Date? = nil, forceFullDownstreamRewrite: Bool = false, allowHistoricalDownstreamRewrite: Bool = false, downstreamGate: BgPostProcessingDownstreamGate = .unrestricted, replaceWatchAdjustmentsFrom: Date? = nil, neverUploaded: Set<BgReading> = []) -> BgPostProcessingResult {
         refreshSourceContext()
 
         let hasActivePostProcessing = hasActiveDownstreamPostProcessing()
@@ -304,7 +306,7 @@ class BgPostProcessingManager {
         } else {
             bgReadingsToReplaceDownstream = []
         }
-        let downstreamReadingsToReplace = bgReadingsToReplaceDownstream
+        let downstreamReadingsToReplace = bgReadingsToReplaceDownstream.filter { !neverUploaded.contains($0) }
         // Direct value replacement cannot remove a reading that the five-minute cadence now hides.
         // Delete only those exact suppressed readings during an explicit cadence rebuild. Automatic
         // processing receives new readings before downstream upload, so it must not issue deletes.
