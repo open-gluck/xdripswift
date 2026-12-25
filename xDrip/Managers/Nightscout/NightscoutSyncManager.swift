@@ -185,6 +185,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// a sync may have started, and while running, the user may have created a new treatment. In that case, a sync will not be restarted, but wait till the previous is finished. This variable is used to verify if a new sync is required after having finished one
     ///
     /// Must be read/written in main thread !!
+    /// A normal upload of readings is running. Another one that was asked for meanwhile starts after it.
+    private var isUploadingBgReadings = false
+    private var nextBgReadingsUpload: (() -> Void)?
+
     private var nightscoutSyncRequired = false
     
     /// dateFormatter to correctly decode the received timestamps into UTC
@@ -1642,6 +1646,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // master Nightscout BG upload switch immediately stops all BG writes.
         guard shouldAllowNightscoutBgWrites() else { return }
 
+        // One request at a time. A second one would send the same readings again, because the first has not moved the timestamp yet.
+        guard !isUploadingBgReadings else {
+            nextBgReadingsUpload = { [weak self] in self?.uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp) }
+            return
+        }
+
         // Retry corrections even when there are no new readings left to upload.
         let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
         if bgReadingsReplacementTask == nil,
@@ -1711,7 +1721,19 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             
             let lateReadings = DirectWatchAutoHandover.LateReadings.nightscout.covered(after: timeStamp, upTo: timeStampLastReadingToUpload)
             let destination = bgUploadDestination
-            uploadData(dataToUpload: bgReadingsDictionaryRepresentation, httpMethod: nil, path: nightscoutEntriesPath, completionHandler: {
+            isUploadingBgReadings = true
+            uploadDataAndGetResponse(dataToUpload: bgReadingsDictionaryRepresentation, httpMethod: nil, path: nightscoutEntriesPath, completionHandler: { _, nightscoutResult in
+                // After the changes below, which are queued before this.
+                defer {
+                    DispatchQueue.main.async {
+                        self.isUploadingBgReadings = false
+                        let next = self.nextBgReadingsUpload
+                        self.nextBgReadingsUpload = nil
+                        next?()
+                    }
+                }
+                guard nightscoutResult.successFull() else { return }
+
                 // change timeStampLatestNightscoutUploadedBgReading
                 if let timeStampLastReadingToUpload = timeStampLastReadingToUpload {
                     trace("iPhone Nightscout upload accepted: readings=%{public}@, newest=%{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, troubleshooting: .detailed(.integration(name: .nightscout, activity: .succeeded(itemCount: bgReadingsToUpload.count))), bgReadingsToUpload.count.description, timeStampLastReadingToUpload.ISO8601Format())
@@ -1726,6 +1748,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         DirectWatchAutoHandover.LateReadings.nightscout.remove(lateReadings)
                         self.uploadLateWatchReadings()
                         if callAgainNeeded {
+                            // Starts when this one has ended.
                             self.uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp)
                         }
                     }
