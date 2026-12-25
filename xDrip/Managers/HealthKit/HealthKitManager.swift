@@ -135,6 +135,7 @@ public class HealthKitManager: NSObject {
         
         // bloodGlucoseType should not be nil
         guard let bloodGlucoseType = bloodGlucoseType else { return }
+        storageRuns += 1
         
         // snapshot of the latest saved timestamp (strict boundary) and in-flight timestamps (to avoid re-saving while previous saves are not completed)
         let strictLatestHealthKitStoredTimeStamp = UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? Date.distantPast
@@ -226,12 +227,18 @@ public class HealthKitManager: NSObject {
         }
     }
 
+    /// Counts the normal storage runs.
+    private var storageRuns = 0
+    var uploadPosition: DirectWatchAutoHandover.UploadPosition {
+        .init(cursor: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading, submitted: timeStampsOfBgReadingsCurrentlyBeingSaved.max(),
+              uploads: storageRuns)
+    }
+
     /// Readings the Watch collected before the newest stored one. The normal storage continues after that one and would skip them.
-    func storeLateWatchReadings(_ readings: [BgReading]) {
-        // Readings queued here while a newer one is still being saved are stored once that has succeeded.
-        let dates = [UserDefaults.standard.timeStampLatestHealthKitStoreBgReading, timeStampsOfBgReadingsCurrentlyBeingSaved.max()]
-        guard let latestStored = dates.compactMap({ $0 }).max() else { return }
-        let late = readings.filter { $0.timeStamp < latestStored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
+    /// `position` is from before the import. Readings queued here while a newer one is being saved are stored once that has succeeded.
+    func storeLateWatchReadings(_ readings: [BgReading], position: DirectWatchAutoHandover.UploadPosition) {
+        guard let end = position.lateReadingsEnd(uploadsNow: storageRuns) else { return }
+        let late = readings.filter { $0.timeStamp < end && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
             .sorted { $0.timeStamp > $1.timeStamp }
         replaceBgReadingsInHealthKit(bgReadings: late.filter(
             minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit

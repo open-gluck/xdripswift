@@ -230,6 +230,9 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             guard let manager = self?.bluetoothPeripheralManager, let transmitter = manager.getCGMTransmitter() as? CGMLibre2Transmitter else { return false }
             return manager.getBluetoothPeripheral(for: transmitter)?.blePeripheral.shouldconnect == true
         }
+        autoHandover.readBluetooth = { [weak self] in
+            (self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter)?.isBluetoothOn
+        }
         autoHandover.readSettings = { [weak self] in
             guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
             return self.singleLink.automaticHandoverSettings(for: profile.binding)
@@ -570,7 +573,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                           readings.filter(\.isWatchBackfill).count.description, blocked.description,
                           max(0, readings.count - blocked - acknowledged.count).description)
                 }
-                let refused = DirectWatchSettings.readingImportBlocked ? [] : self.autoHandover.refusedReadings(admitted)
+                let refused = DirectWatchSettings.readingImportBlocked ? [] : self.autoHandover.refusedReadings(
+                    admitted, activeSensorID: self.sensorsAccessor.fetchActiveSensor()?.id)
                 let response = DirectWatchCompatibility.outgoing(feedback.merging(DirectWatchSettings.collectionControl?.payload ?? [:], uniquingKeysWith: { _, new in new }))
                     .merging(self.autoHandover.replyPayload, uniquingKeysWith: { _, new in new })
                     .merging(refused.isEmpty ? [:] : [DirectWatchAutoHandover.refusedReadingsKey: refused], uniquingKeysWith: { _, new in new })

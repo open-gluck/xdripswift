@@ -392,9 +392,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         }
 
         #if os(iOS)
-        // After a relaunch iOS can report the restored connection twice. The sensor is unlocked already, and another number
-        // in the same minute would be refused.
-        if isUnlocked, DirectWatchAutoHandover.PhoneNumbers.shared.current?.sensorUID == libreSensorUID {
+        if DirectWatchAutoHandover.isUnlockedAlready(isUnlocked, sensorUID: libreSensorUID,
+                                                     modeSensorUID: DirectWatchAutoHandover.PhoneNumbers.shared.current?.sensorUID) {
             trace("automatic handover: this connection is unlocked already", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info)
             return
         }

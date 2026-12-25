@@ -1149,7 +1149,7 @@ import AppIntents
                 Self.rememberLateWatchReadings(dates)
                 guard coreDataManager.saveChangesSynchronously() else { continue }
                 saved += result.confirmed
-                uploadLateWatchReadings(result.rows.filter { Self.unfinishedLateWatchReadings.contains($0.timeStamp) })
+                uploadLateWatchReadings(result.rows.filter { Self.unfinishedLateWatchReadings.contains($0.timeStamp) }, positions: uploadPositions)
                 guard !result.inserted.isEmpty else { continue }
                 statisticsManager?.invalidate()
                 rootHomeStateModel.invalidateCharts()
@@ -1226,10 +1226,21 @@ import AppIntents
         UserDefaults.standard.set(all.map(\.timeIntervalSinceReferenceDate), forKey: lateWatchReadingsKey)
     }
 
-    private func uploadLateWatchReadings(_ rows: [BgReading]) {
+    /// The date of a row that is new or gets another value, and so needs an upload.
+    static func lateUploadDate(of reading: DirectWatchBgReading, existing row: BgReading?) -> Date? {
+        guard let row else { return reading.timeStamp }
+        // A live Watch reading replaces a copy that the iPhone recovered.
+        let isReplaced = !row.valueIsFromWatch && row.phoneCollectedLive?.boolValue == false && !reading.isWatchBackfill
+        return isReplaced ? row.timeStamp : nil
+    }
+
+    private typealias UploadPositions = (nightscout: DirectWatchAutoHandover.UploadPosition?, healthKit: DirectWatchAutoHandover.UploadPosition?)
+    private var uploadPositions: UploadPositions { (nightscoutSyncManager?.uploadPosition, healthKitManager?.uploadPosition) }
+
+    private func uploadLateWatchReadings(_ rows: [BgReading], positions: UploadPositions) {
         guard !rows.isEmpty else { return }
-        nightscoutSyncManager?.uploadLateWatchReadings(rows)
-        healthKitManager?.storeLateWatchReadings(rows)
+        if let position = positions.nightscout { nightscoutSyncManager?.uploadLateWatchReadings(rows, position: position) }
+        if let position = positions.healthKit { healthKitManager?.storeLateWatchReadings(rows, position: position) }
         let left = Self.unfinishedLateWatchReadings.subtracting(rows.map(\.timeStamp))
         UserDefaults.standard.set(left.map(\.timeIntervalSinceReferenceDate), forKey: Self.lateWatchReadingsKey)
     }
@@ -1308,15 +1319,15 @@ import AppIntents
             let rows = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound,
                 on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true).filter { $0.sensor == sensor }
             Self.rememberLateWatchReadings(prepared.compactMap { entry in
-                guard let row = rows.first(where: { overlap.matches($0.timeStamp, for: entry.glucose) }) else { return entry.reading.timeStamp }
-                // A live Watch reading replaces a copy that the iPhone recovered.
-                return row.valueIsFromWatch || row.phoneCollectedLive?.boolValue != false || entry.reading.isWatchBackfill ? nil : row.timeStamp
+                Self.lateUploadDate(of: entry.reading, existing: rows.first { overlap.matches($0.timeStamp, for: entry.glucose) })
             })
         }
         var data = prepared.map(\.glucose).sorted { $0.timeStamp > $1.timeStamp }
         let live = !batch.historyOnly && prepared.contains {
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
         }
+        // Before the normal upload of this import.
+        let positions = uploadPositions
         processNewGlucoseData(glucoseData: &data, sensorAge: nil, allowLiveDownstream: live,
                               watchImportOverlap: overlap, watchImportSource: batch.source)
         // A saved duplicate is also acknowledged: it confirms secondary Watch collection
@@ -1335,7 +1346,7 @@ import AppIntents
         }
         if batch.uploadsLateReadings, !confirmed.isEmpty {
             let unfinished = Self.unfinishedLateWatchReadings
-            uploadLateWatchReadings(stored.filter { $0.valueIsFromWatch && unfinished.contains($0.timeStamp) })
+            uploadLateWatchReadings(stored.filter { $0.valueIsFromWatch && unfinished.contains($0.timeStamp) }, positions: positions)
         }
         if batch.historyOnly { return confirmed.map(\.id) }
         // Trio checks source communication separately from glucose freshness. Watch imports

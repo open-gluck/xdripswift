@@ -472,6 +472,48 @@ enum DirectWatchAutoHandover {
     /// The IDs of readings that the iPhone will never accept, so that the Watch stops sending them.
     static let refusedReadingsKey = "directWatchAutoRefusedReadings"
 
+    /// The refused readings of an answer that still wait on the Watch. Only the automatic mode has such refusals.
+    static func refusedReadings(in payload: [String: Any], readings: [DirectWatchBgReading], pendingIDs: Set<String>) -> Set<String> {
+        guard let ids = payload[refusedReadingsKey] as? [String], !ids.isEmpty else { return [] }
+        return pendingIDs.intersection(ids).intersection(readings.lazy.filter { $0.isAutomatic == true }.map(\.id))
+    }
+
+    /// The iPhone repeats "off" until it is confirmed, and its news until the Watch knows the age.
+    static func answersWithReport(isNewer: Bool, isEnabled: Bool, from old: WatchState?, to new: WatchState?) -> Bool {
+        isNewer || !isEnabled || (old == .ageUnknown && new != .ageUnknown)
+    }
+
+    enum GeneralUploadSettings {
+        case apply, ignore, forbid
+        /// A general message says that uploads are off when there is no Dexcom setup. The automatic mode has its own upload
+        /// settings, which stay, unless the user doesn't allow uploads at all.
+        init(isEnabled: Bool?, isAllowed: Bool?, revision: Double, automaticRevision: Double?) {
+            if isAllowed == false, revision >= automaticRevision ?? 0 { self = .forbid }
+            else { self = isEnabled != true && automaticRevision != nil ? .ignore : .apply }
+        }
+    }
+
+    /// After a relaunch iOS can report the restored connection twice. The sensor is unlocked already, and another number in the
+    /// same minute would be refused. Without the mode, nothing changes.
+    static func isUnlockedAlready(_ isUnlocked: Bool, sensorUID: Data, modeSensorUID: Data?) -> Bool {
+        isUnlocked && modeSensorUID == sensorUID
+    }
+
+    /// Where an upload service was before Watch readings were imported.
+    struct UploadPosition {
+        /// The normal upload continues after this reading.
+        let cursor: Date?
+        /// The newest reading that is on its way. The cursor moves there once that has succeeded.
+        let submitted: Date?
+        /// Counts the normal uploads.
+        let uploads: Int
+
+        /// Only readings before this date need the late upload. The normal one covers the others, and thins them in its own way.
+        func lateReadingsEnd(uploadsNow: Int) -> Date? {
+            uploadsNow != uploads ? cursor : [cursor, submitted].compactMap { $0 }.max()
+        }
+    }
+
     /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.
     struct MeetingRequest: Codable, Equatable {
         static let key = "directWatchAutoMeeting"

@@ -758,6 +758,20 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(relaunched.report(from: try defaults())?.isEnabled, false)
     }
 
+    /// A manual start that is interrupted here must be finished after a relaunch.
+    func testAnotherRadioWaitsAcrossARelaunch() async throws {
+        let first = try started()
+        XCTAssertTrue(first.holdsBackOtherRadio)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: false)
+        XCTAssertFalse(relaunched.isEnabled)
+        XCTAssertTrue(relaunched.holdsBackOtherRadio)
+        XCTAssertTrue(relaunched.isStopping)
+        send(.requestNeeded(.disconnected), 0)
+        await relaunched.waitUntilStopped()
+        XCTAssertFalse(relaunched.holdsBackOtherRadio)
+    }
+
     func testWithoutTheSensorsAgeTheWatchIsNotReady() throws {
         let mode = try record().mode
         let controller = controller()

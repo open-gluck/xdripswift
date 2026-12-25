@@ -123,6 +123,8 @@ extension DirectWatchAutoHandover {
     /// True from the start of a manual handover until the iPhone has the sensor back.
     var isManualHandoverActive: () -> Bool = { false }
     var isLinkEnabled: () -> Bool = { false }
+    /// Nil while it isn't known, for example just after a launch.
+    var readBluetooth: () -> Bool? = { nil }
     var readSettings: () -> Data? = { nil }
     var readEssentials: () -> Auto.EssentialSettings? = { nil }
     /// Sends now when the Watch is reachable, and otherwise replaces the message that is still waiting for it.
@@ -148,7 +150,9 @@ extension DirectWatchAutoHandover {
     private var saved = Saved()
     /// The saved state exists but can't be read now. Nothing may change until it can.
     private var loadFailed = false
+    /// From the last event. There are none while the mode is off.
     private var isBluetoothOn = true
+    private var sentBluetoothOn: Bool?
     private var isConnected = false
     private var lastNewsAt: Date?
     private var lastMeetingAt: Date?
@@ -335,7 +339,7 @@ extension DirectWatchAutoHandover {
     private var message: Auto.PhoneMessage? {
         guard let mode = saved.mode else { return nil }
         let state = numbers.current.flatMap { $0.sensorUID == mode.sensorUID ? $0 : nil }
-        let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: isBluetoothOn,
+        let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: readBluetooth() ?? isBluetoothOn,
                                           isLinkEnabled: isLinkEnabled(), lastOwnReadingAt: state?.lastReadingAt)
         return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: state?.phoneNumber)
     }
@@ -350,6 +354,7 @@ extension DirectWatchAutoHandover {
         }
         guard send(payload) else { return }
         lastSettings = settings
+        sentBluetoothOn = message.evidence.isBluetoothOn
         lastNewsAt = now()
     }
 
@@ -361,9 +366,9 @@ extension DirectWatchAutoHandover {
         guard isLoaded(), saved.mode != nil else { return }
         switch event {
         case .bluetooth(let isOn):
-            guard isOn != isBluetoothOn else { return }
             isBluetoothOn = isOn
-            isConnected = false
+            if !isOn { isConnected = false }
+            guard isOn != sentBluetoothOn else { return }
             write("Bluetooth \(isOn ? "on" : "off or unavailable")")
         case .unlock(let number, let previous):
             isRefused = false
@@ -482,15 +487,16 @@ extension DirectWatchAutoHandover {
         }
     }
 
-    /// Readings that can never be accepted: of an unknown sensor, or without a usable value.
-    func refusedReadings(_ readings: [DirectWatchBgReading]) -> [String] {
-        guard isLoaded() else { return [] }
+    /// Readings that can never be accepted: of a sensor that is certainly unknown or deleted, or without a usable value.
+    func refusedReadings(_ readings: [DirectWatchBgReading], activeSensorID: String?) -> [String] {
+        // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
+        guard isLoaded(), let activeSensorID, !savedProfiles.isEmpty else { return [] }
         let profiles = knownProfiles
-        // Nothing can be said without any mode, for example after a new installation.
-        guard saved.mode != nil else { return [] }
         return readings.filter { reading in
             guard reading.isAutomatic == true else { return false }
-            guard let profile = profiles.first(where: { $0.physicalSensorSessionId == reading.physicalSensorSessionId }) else { return true }
+            guard let profile = profiles.first(where: { $0.physicalSensorSessionId == reading.physicalSensorSessionId }) else {
+                return !reading.physicalSensorSessionId.hasSuffix(activeSensorID)
+            }
             return !Self.isUsable(reading, of: profile)
         }.map(\.id)
     }
@@ -498,10 +504,11 @@ extension DirectWatchAutoHandover {
     /// The user deleted this sensor, so its readings have no place any more.
     func sensorIsGone(_ sensorID: String) { missingSensorIDs.insert(sensorID) }
 
-    private var knownProfiles: [DirectWatchLibre2Profile] {
+    private var savedProfiles: [DirectWatchLibre2Profile] {
         ([saved.mode].compactMap { $0 } + (saved.earlierModes ?? [])).compactMap { Self.profile(of: $0) }
-            .filter { !missingSensorIDs.contains($0.binding.sensorSessionID) }
     }
+
+    private var knownProfiles: [DirectWatchLibre2Profile] { savedProfiles.filter { !missingSensorIDs.contains($0.binding.sensorSessionID) } }
 
     private static func isUsable(_ reading: DirectWatchBgReading, of profile: DirectWatchLibre2Profile) -> Bool {
         Auto.sensorMinute(ofReadingID: reading.id, prefix: profile.readingIDPrefix) != nil

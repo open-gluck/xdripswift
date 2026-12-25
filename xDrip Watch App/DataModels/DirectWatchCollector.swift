@@ -797,7 +797,7 @@ extension DirectWatchSingleLinkRadio {
             guard activeSingleLink?.id != id || activeSingleLink?.restart.watchCollectionAdjustment == adjustment else { return nil }
             let startedAt = Date.now
             let restart = SingleLinkRestart(id: id, adoption: profile, collectionStartedAt: startedAt,
-                                            watchCollectionAdjustment: adjustment, awaitsStart: autoHandover.isEnabled || autoHandover.isStopping ? true : nil)
+                                            watchCollectionAdjustment: adjustment, awaitsStart: autoHandover.holdsBackOtherRadio ? true : nil)
             let radioIsLive = activeSingleLink?.id == id && activeSingleLink?.restart.adoption == profile
                 && singleLinkRadioFactory.isValidAdoption(profile, for: id.standby.binding)
             let receipt = DirectWatchSingleLinkPolicy.receiveStart(
@@ -1011,12 +1011,13 @@ extension DirectWatchSingleLinkRadio {
         let nightscout = !isReturnedSetup || hasReturnedSettings ? receivedNightscout : nil
         // Without a Dexcom setup, the general message says that uploads are off. The automatic mode has its own settings.
         if !autoHandover.isEnabled, autoHandover.saved?.uploadRevision != nil, !uploadCoordinator.hasPendingUploads { autoHandover.uploadsFinished() }
-        let isForbidden = payload[DirectWatchUploadSettings.allowedKey] as? Bool == false
-            && revision >= autoHandover.saved?.uploadRevision ?? 0
-        let keepsAutoUploads = enabled != true && !isForbidden && autoHandover.saved?.uploadRevision != nil
+        let uploadSettings = DirectWatchAutoHandover.GeneralUploadSettings(
+            isEnabled: enabled, isAllowed: payload[DirectWatchUploadSettings.allowedKey] as? Bool, revision: revision,
+            automaticRevision: autoHandover.saved?.uploadRevision)
+        let keepsAutoUploads = uploadSettings == .ignore
         let applyUploadSettings = { [self] in
             guard !keepsAutoUploads else { return }
-            if isForbidden { autoHandover.uploadsForbidden() }
+            if uploadSettings == .forbid { autoHandover.uploadsForbidden() }
             uploadCoordinator.receiveConfiguration(payload, nightscout: nightscout, forReturnedGrant: isReturnedSetup)
         }
         let unavailableStatus = (payload["directWatchUnavailableReason"] as? String)
@@ -1186,6 +1187,7 @@ extension DirectWatchSingleLinkRadio {
 
     /// Handles the automatic part of any message from the iPhone.
     func receiveAutoHandover(_ payload: [String: Any]) {
+        dropRefusedReadings(DirectWatchAutoHandover.refusedReadings(in: payload, readings: readings, pendingIDs: pendingIDs))
         if let answer = DirectWatchAutoHandover.MeetingAnswer.decode(payload) { receive(answer) }
         guard let message = DirectWatchAutoHandover.PhoneMessage.decode(payload) else {
             // Any message wakes the app, so it can also find a silent link.
@@ -1198,7 +1200,7 @@ extension DirectWatchSingleLinkRadio {
             if autoHandover.missedReadingReference != missedReadingReference { updateMissedReadingNotification() }
         }
         let isNewer = message.mode.revision > autoHandover.saved?.record.mode.revision ?? 0
-        let missedAge = autoHandover.state == .ageUnknown
+        let previousState = autoHandover.state
         var received: DirectWatchAutoHandoverController.Settings?
         if canUseAutoHandover, autoHandover.acceptsSettings(of: message),
            let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
@@ -1215,8 +1217,9 @@ extension DirectWatchSingleLinkRadio {
         autoHandover.check("message")
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }
-        // The iPhone repeats "off" until it is confirmed, and its news until the Watch knows the age.
-        if isNewer || !message.mode.isEnabled || (missedAge && autoHandover.state != .ageUnknown) { sendAutoHandoverReport() }
+        if DirectWatchAutoHandover.answersWithReport(isNewer: isNewer, isEnabled: message.mode.isEnabled, from: previousState, to: autoHandover.state) {
+            sendAutoHandoverReport()
+        }
         meetSensorIfNeeded()
     }
 
@@ -1981,8 +1984,7 @@ extension DirectWatchSingleLinkRadio {
     }
 
     /// The iPhone will never accept these. They stay in the Watch's own history.
-    func dropRefusedReadings(_ ids: [String]) {
-        let refused = pendingIDs.intersection(readings.lazy.filter { $0.isAutomatic == true }.map(\.id)).intersection(ids)
+    private func dropRefusedReadings(_ refused: Set<String>) {
         guard !refused.isEmpty else { return }
         pendingIDs.subtract(refused)
         if save() { log("The iPhone refused \(refused.count) readings for good, they are not sent any more") }

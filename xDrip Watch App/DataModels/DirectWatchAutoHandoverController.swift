@@ -147,6 +147,8 @@ extension DirectWatchAutoHandover {
     var missedReadingReference: Date? { saved?.record.lastReadingWithoutSuccessor }
     /// True until the last request is cancelled.
     var isStopping: Bool { !isEnabled && (radio != nil || ending != nil) }
+    /// Another collection of this Watch must wait until the radio of this mode is gone.
+    var holdsBackOtherRadio: Bool { isEnabled || isStopping }
     var alerts: Alerts? { isEnabled ? saved?.alerts : nil }
     var profile: DirectWatchLibre2Profile? {
         guard isEnabled, let data = saved?.record.mode.profile else { return nil }

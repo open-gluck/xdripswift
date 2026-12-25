@@ -599,13 +599,13 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let earlier = phone.earlierReadings(all, activeSensorID: "next")
         XCTAssertEqual(earlier.map(\.sensorID), ["session"])
         XCTAssertEqual(earlier.first?.readings, [good])
-        XCTAssertEqual(phone.refusedReadings(all), [bad.id, unknown.id])
+        XCTAssertEqual(phone.refusedReadings(all, activeSensorID: "next"), [bad.id, unknown.id])
         XCTAssertTrue(phone.earlierReadings(all, activeSensorID: "session").isEmpty)
         // A reading that is only too new can still be right.
         XCTAssertTrue(phone.refusedReadings([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
-                                                   timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)]).isEmpty)
+                                                   timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)], activeSensorID: "next").isEmpty)
         phone.sensorIsGone("session")
-        XCTAssertEqual(phone.refusedReadings([good]), [good.id])
+        XCTAssertEqual(phone.refusedReadings([good], activeSensorID: "next"), [good.id])
 
         for index in 0..<5 {
             sensor = .ready(profile(uid: otherUID, session: "session \(index)"))
@@ -615,12 +615,105 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(phone.earlierReadings([reading(last.readingIDPrefix, last.physicalSensorSessionId)], activeSensorID: "session 4").count, 1)
     }
 
-    func testReadingsOfAnEarlierSensorAreStoredOnceWithTheirOwnSensor() throws {
+    /// A report of the Watch makes the iPhone keep a mode without a sensor. It must not refuse the readings that follow.
+    func testNothingIsRefusedAfterTheStateWasLost() throws {
+        let first = phone()
+        first.setOn(true)
+        let report = report(try message().mode, isEnabled: true)
+        let active = profile()
+        func reading(_ session: String) -> DirectWatchBgReading {
+            .init(id: active.readingIDPrefix + "5003", physicalSensorSessionId: session, timeStamp: at(-3), mgDl: 100, overlapWindow: 30, isAutomatic: true)
+        }
+        let readings = [reading(active.physicalSensorSessionId), reading("libre2:00:other")]
+        try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone.json"))
+        let phone = phone()
+        phone.receive(report)
+        XCTAssertTrue(phone.refusedReadings(readings, activeSensorID: "session").isEmpty)
+        sensor = .ready(profile(uid: Data(repeating: 9, count: 8), session: "next"))
+        phone.setOn(true)
+        XCTAssertTrue(phone.refusedReadings([readings[0]], activeSensorID: "session").isEmpty, "never the active sensor")
+        XCTAssertTrue(phone.refusedReadings(readings, activeSensorID: nil).isEmpty)
+        XCTAssertEqual(phone.refusedReadings([readings[1]], activeSensorID: "session"), [readings[1].id])
+    }
+
+    func testTheRealBluetoothStateIsSent() throws {
+        var isOn: Bool? = false
+        let phone = phone()
+        phone.readBluetooth = { isOn }
+        phone.setOn(true)
+        XCTAssertFalse(try message().evidence.isBluetoothOn, "switched off before the mode was on")
+        XCTAssertEqual(sent.count, 1)
+        phone.handle(.bluetooth(isOn: false))
+        XCTAssertEqual(sent.count, 1)
+        isOn = true
+        phone.handle(.bluetooth(isOn: true))
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertTrue(try message().evidence.isBluetoothOn)
+
+        // Just after a launch it isn't known yet.
+        isOn = nil
+        let relaunched = self.phone()
+        relaunched.readBluetooth = { isOn }
+        relaunched.refresh()
+        let count = sent.count
+        isOn = false
+        relaunched.handle(.bluetooth(isOn: false))
+        XCTAssertEqual(sent.count, count + 1)
+        XCTAssertFalse(try message().evidence.isBluetoothOn)
+    }
+
+    func testOnlyNewAndReplacedRowsNeedALateUpload() throws {
+        let context = try makeContext()
+        func reading(isBackfill: Bool = false) -> DirectWatchBgReading {
+            .init(id: "1", physicalSensorSessionId: "session", timeStamp: at(1), mgDl: 100, overlapWindow: 30, watchCollectedAt: at(1),
+                  watchBackfilled: isBackfill, isAutomatic: true)
+        }
+        func date(_ reading: DirectWatchBgReading, fromWatch: Bool, live: Bool?) -> Date? {
+            let row = BgReading(timeStamp: at(1.1), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
+            row.valueIsFromWatch = fromWatch
+            row.phoneCollectedLive = live.map { NSNumber(value: $0) }
+            return RootApplicationCoordinator.lateUploadDate(of: reading, existing: row)
+        }
+        XCTAssertEqual(RootApplicationCoordinator.lateUploadDate(of: reading(), existing: nil), at(1))
+        XCTAssertNil(date(reading(), fromWatch: true, live: false), "the same reading again")
+        XCTAssertNil(date(reading(), fromWatch: false, live: true))
+        XCTAssertNil(date(reading(), fromWatch: false, live: nil))
+        XCTAssertNil(date(reading(isBackfill: true), fromWatch: false, live: false))
+        XCTAssertEqual(date(reading(), fromWatch: false, live: false), at(1.1))
+    }
+
+    /// 40 minutes of readings: the normal upload and the late one together keep the usual spacing.
+    func testNoReadingIsUploadedByBothPaths() throws {
+        let context = try makeContext()
+        let rows = (0..<40).reversed().map {
+            BgReading(timeStamp: at(Double($0)), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
+        }
+        for (cursor, submitted, isUploaded) in [(-3.0, nil, true), (-3, 17.5, true), (17.5, nil, true), (17.5, nil, false), (-3, 40.5, false)] as [(Double, Double?, Bool)] {
+            let position = Auto.UploadPosition(cursor: at(cursor), submitted: submitted.map(at), uploads: 1)
+            // The normal upload of the import, or a later one.
+            let normalStart = isUploaded ? at(cursor) : max(at(cursor), submitted.map(at) ?? at(cursor))
+            let normal = rows.filter { $0.timeStamp > normalStart }
+                .filter(minimumTimeBetweenTwoReadingsInMinutes: 4.75, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: normalStart)
+            let end = try XCTUnwrap(position.lateReadingsEnd(uploadsNow: isUploaded ? 2 : 1))
+            let late = rows.filter { $0.timeStamp < end }
+                .filter(minimumTimeBetweenTwoReadingsInMinutes: 4.75, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
+            XCTAssertTrue(Set(normal.map(\.timeStamp)).isDisjoint(with: late.map(\.timeStamp)))
+            XCTAssertTrue((7...9).contains(normal.count + late.count), "\(cursor) \(String(describing: submitted)): \(normal.count) + \(late.count)")
+        }
+        XCTAssertNil(Auto.UploadPosition(cursor: nil, submitted: nil, uploads: 0).lateReadingsEnd(uploadsNow: 1), "the first upload takes everything")
+    }
+
+    private func makeContext() throws -> NSManagedObjectContext {
         let model = try XCTUnwrap(NSManagedObjectModel.mergedModel(from: [Bundle(for: BgReading.self)]))
         let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
         try coordinator.addPersistentStore(ofType: NSInMemoryStoreType, configurationName: nil, at: nil, options: nil)
         let context = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
         context.persistentStoreCoordinator = coordinator
+        return context
+    }
+
+    func testReadingsOfAnEarlierSensorAreStoredOnceWithTheirOwnSensor() throws {
+        let context = try makeContext()
         let old = Sensor(startDate: at(-5_000), nsManagedObjectContext: context)
         old.endDate = at(-1)
         _ = Sensor(startDate: at(-1), nsManagedObjectContext: context)

@@ -689,6 +689,44 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try assertKeepsEveryField(records)
     }
 
+    func testTheWatchDropsOnlyItsRefusedAutomaticReadings() {
+        func reading(_ id: String, isAutomatic: Bool?) -> DirectWatchBgReading {
+            .init(id: id, physicalSensorSessionId: "session", timeStamp: start, mgDl: 100, overlapWindow: 30, isAutomatic: isAutomatic)
+        }
+        let readings = [reading("1", isAutomatic: true), reading("2", isAutomatic: true), reading("3", isAutomatic: nil), reading("4", isAutomatic: true)]
+        // The answer passes the same steps as on the devices.
+        let answer = DirectWatchMessages.processInboundPayload(DirectWatchCompatibility.outgoing([Auto.refusedReadingsKey: ["1", "3", "4", "5"]]))
+        XCTAssertEqual(Auto.refusedReadings(in: answer, readings: readings, pendingIDs: ["1", "2", "3", "5"]), ["1"])
+        XCTAssertTrue(Auto.refusedReadings(in: [:], readings: readings, pendingIDs: ["1"]).isEmpty)
+    }
+
+    func testTheWatchReportsWhatTheIPhoneWaitsFor() {
+        XCTAssertTrue(Auto.answersWithReport(isNewer: true, isEnabled: true, from: .waiting, to: .waiting))
+        XCTAssertTrue(Auto.answersWithReport(isNewer: false, isEnabled: false, from: .off, to: .off), "a repeated off")
+        XCTAssertTrue(Auto.answersWithReport(isNewer: false, isEnabled: true, from: .ageUnknown, to: .waiting))
+        XCTAssertFalse(Auto.answersWithReport(isNewer: false, isEnabled: true, from: .ageUnknown, to: .ageUnknown))
+        XCTAssertFalse(Auto.answersWithReport(isNewer: false, isEnabled: true, from: .waiting, to: .holding))
+    }
+
+    func testTheUsersChoiceAgainstUploadsWins() {
+        func settings(_ isEnabled: Bool?, _ isAllowed: Bool?, revision: Double = 5, automatic: Double? = 5) -> Auto.GeneralUploadSettings {
+            .init(isEnabled: isEnabled, isAllowed: isAllowed, revision: revision, automaticRevision: automatic)
+        }
+        XCTAssertEqual(settings(false, false), .forbid)
+        XCTAssertEqual(settings(false, false, revision: 4), .ignore, "older than the settings of the mode")
+        XCTAssertEqual(settings(false, true), .ignore, "only the Dexcom setup is missing")
+        XCTAssertEqual(settings(nil, nil), .ignore, "an older iPhone app")
+        XCTAssertEqual(settings(true, true), .apply)
+        XCTAssertEqual(settings(false, true, automatic: nil), .apply)
+    }
+
+    func testAConnectionIsUnlockedOnceWhileTheModeIsUsed() {
+        XCTAssertTrue(Auto.isUnlockedAlready(true, sensorUID: uid, modeSensorUID: uid))
+        XCTAssertFalse(Auto.isUnlockedAlready(false, sensorUID: uid, modeSensorUID: uid))
+        XCTAssertFalse(Auto.isUnlockedAlready(true, sensorUID: uid, modeSensorUID: nil))
+        XCTAssertFalse(Auto.isUnlockedAlready(true, sensorUID: uid, modeSensorUID: Data([9])))
+    }
+
     func testTheTrendOfTheIPhoneStaysForItsOwnNewestPoints() throws {
         func change(_ fromWatch: [Bool], ignoresPhoneTrend: Bool = false) -> (delta: Double, perMinute: Double)? {
             DirectWatchGlucoseTrend.newestChange(in: fromWatch.enumerated().map { (at(-5 * Double($0.offset)), 100 - 10 * Double($0.offset), $0.element) },
