@@ -1158,6 +1158,8 @@ import AppIntents
                 let context = coreDataManager.mainManagedObjectContext
                 guard let result = try Self.insertEarlierWatchReadings(group.readings, sensorID: group.sensorID, deviceName: group.deviceName,
                                                                        receivedAt: Date(), context: context) else { continue }
+                // The five-minute setting belongs to the active sensor. `handleSourceContextChanged` turned it off when that one
+                // started, so these rows are not hidden here.
                 takeOverWatchUploads(of: result.rows, among: result.rows)
                 guard coreDataManager.saveChangesSynchronously() else { continue }
                 saved += result.confirmed
