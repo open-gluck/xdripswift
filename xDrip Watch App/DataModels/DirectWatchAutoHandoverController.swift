@@ -58,6 +58,15 @@ extension DirectWatchAutoHandover {
         var mayHavePendingRequest = false
         var alerts: Alerts?
         var adjustment: WatchCollectionAdjustment?
+        /// Names the upload settings that belong to this mode. The settings themselves are kept by the uploaders.
+        var uploadRevision: Double?
+    }
+
+    /// What arrives with a message from the iPhone. Nil means unchanged.
+    struct Settings {
+        var alerts: Alerts?
+        var adjustment: WatchCollectionAdjustment?
+        var uploadRevision: Double?
     }
 
     private struct Connection {
@@ -138,7 +147,8 @@ extension DirectWatchAutoHandover {
     func turnOn(_ record: Auto.WatchRecord, alerts: Alerts? = nil, adjustment: WatchCollectionAdjustment? = nil) -> Bool {
         if isEnabled { turnOff("replaced") }
         let mayHavePendingRequest = saved?.mayHavePendingRequest ?? false
-        guard save(Saved(record: record, mayHavePendingRequest: mayHavePendingRequest, alerts: alerts, adjustment: adjustment)) else { return false }
+        guard save(Saved(record: record, mayHavePendingRequest: mayHavePendingRequest, alerts: alerts, adjustment: adjustment,
+                         uploadRevision: saved?.uploadRevision)) else { return false }
         loadFailed = false
         write("ON, \(record.canConnect ? "waiting for the sensor" : "NOT MET: the Watch has not met this sensor yet"), \(battery())")
         startRadio()
@@ -157,6 +167,87 @@ extension DirectWatchAutoHandover {
         if isLinkKnown { endRadio() } else { startRadio() }
         if let episode { onEpisodeEnded(episode) }
         onChange()
+    }
+
+    // MARK: - Messages from the iPhone
+
+    /// `knownPeripheralID` must belong to the sensor of the message. `isAllowed` is false while the Watch collects in another way.
+    func receive(_ message: Auto.PhoneMessage, settings: Settings?, knownPeripheralID: UUID?, isAllowed: Bool) {
+        let now = now()
+        let mode = message.mode
+        guard isAllowed || !mode.isEnabled else {
+            return write("message ignored, another Watch collection is set up")
+        }
+        if saved == nil || loadFailed {
+            let record = Auto.WatchRecord(mode: mode, peripheralID: knownPeripheralID, anchor: message.anchor)
+            if mode.isEnabled {
+                _ = turnOn(record, alerts: settings?.alerts, adjustment: settings?.adjustment)
+            } else if save(Saved(record: record)) {
+                loadFailed = false
+            }
+        } else if var record = saved?.record, record.apply(mode) {
+            changeMode(to: record, isNewCollection: record.mode.generation != saved?.record.mode.generation, settings: settings)
+        }
+        guard isEnabled, var next = saved, next.record.mode.generation == mode.generation else { return }
+
+        if let anchor = message.anchor { next.record.apply(anchor, at: now) }
+        if next.record.peripheralID == nil { next.record.peripheralID = knownPeripheralID }
+        if next.record.apply(message.evidence, at: now) {
+            let news = message.evidence
+            let reading = news.lastOwnReadingAt.map { "\(Int(now.timeIntervalSince($0))) s ago" } ?? "none"
+            write("iPhone news, \(Int(now.timeIntervalSince(news.measuredAt))) s old: Bluetooth \(news.isBluetoothOn ? "on" : "off"), "
+                + "sensor link \(news.isLinkEnabled ? "on" : "off"), last own reading \(reading)")
+        }
+        if let settings {
+            next.alerts = settings.alerts ?? next.alerts
+            next.adjustment = settings.adjustment ?? next.adjustment
+            next.uploadRevision = settings.uploadRevision ?? next.uploadRevision
+        }
+        guard next != saved else { return }
+        if !save(next) { saved = next }
+        if let anchor = next.record.anchor { radio?.updateAnchor(anchor) }
+        startRadio()
+        onChange()
+    }
+
+    private func changeMode(to record: Auto.WatchRecord, isNewCollection: Bool, settings: Settings?) {
+        guard var next = saved else { return }
+        guard record.mode.isEnabled else {
+            turnOff("the iPhone turned it off")
+            // Keep the revision, so that the report confirms this message and an older one cannot turn it on again.
+            guard var off = saved else { return }
+            off.record = record
+            off.record.turnOff()
+            if !save(off) { saved = off }
+            return
+        }
+        guard isEnabled, !isNewCollection else {
+            _ = turnOn(record, alerts: settings?.alerts ?? next.alerts, adjustment: settings?.adjustment ?? next.adjustment)
+            return
+        }
+        let needsNewRadio = record.mode.profile != next.record.mode.profile
+        next.record = record
+        guard save(next) else { return }
+        write("settings of the iPhone changed")
+        guard needsNewRadio, radio != nil else { return }
+        endRadio()
+        startRadio()
+    }
+
+    /// Sent to the iPhone with other messages.
+    func report(lastNumber: UInt16) -> Auto.WatchReport? {
+        guard let mode = saved?.record.mode else { return nil }
+        // A request that is still being cancelled could connect once more.
+        let isStopped = !isEnabled && saved?.mayHavePendingRequest != true
+        return Auto.WatchReport(generation: mode.generation, revision: mode.revision, isEnabled: !isStopped,
+                                sensorUID: mode.sensorUID, lastNumber: lastNumber, status: status ?? "Automatic handover: off")
+    }
+
+    /// Keeps the revision of uploads that may still have to be delivered after the mode was turned off.
+    func uploadsFinished() {
+        guard !isEnabled, var next = saved, next.uploadRevision != nil else { return }
+        next.uploadRevision = nil
+        _ = save(next)
     }
 
     private func startRadio() {

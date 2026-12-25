@@ -127,6 +127,110 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(controller.isEnabled)
     }
 
+    // MARK: Messages from the iPhone
+
+    private func message(_ mode: Auto.Mode, revision: Double? = nil, isEnabled: Bool = true, generation: UUID? = nil, uid: Data? = nil,
+                         measuredAt: Date? = nil, readingAt: Date? = nil) -> Auto.PhoneMessage {
+        let mode = Auto.Mode(generation: generation ?? mode.generation, revision: revision ?? mode.revision, isEnabled: isEnabled,
+                             sensorUID: uid ?? mode.sensorUID, profile: mode.profile)
+        return .init(mode: mode, anchor: .init(sensorMinute: 5_000, receivedAt: start),
+                     evidence: .init(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: measuredAt ?? now,
+                                     isBluetoothOn: true, isLinkEnabled: true, lastOwnReadingAt: readingAt))
+    }
+
+    private func receive(_ message: Auto.PhoneMessage, by controller: DirectWatchAutoHandoverController,
+                         settings: DirectWatchAutoHandoverController.Settings? = nil, knownPeripheralID: UUID? = nil, isAllowed: Bool = true) {
+        controller.receive(message, settings: settings, knownPeripheralID: knownPeripheralID, isAllowed: isAllowed)
+    }
+
+    func testAMessageTurnsTheModeOnAndTheSensorCanBeMetLater() throws {
+        let controller = controller()
+        let mode = try record().mode
+        receive(message(mode), by: controller, isAllowed: false)
+        XCTAssertNil(controller.saved)
+        receive(message(mode), by: controller, settings: .init(uploadRevision: 7))
+        XCTAssertTrue(controller.isEnabled)
+        XCTAssertTrue(radios.isEmpty)
+        XCTAssertTrue(logged("NOT MET"))
+        XCTAssertEqual(controller.saved?.uploadRevision, 7)
+        receive(message(mode), by: controller, knownPeripheralID: UUID())
+        XCTAssertEqual(radio.began, [true])
+        XCTAssertEqual(controller.saved?.uploadRevision, 7)
+    }
+
+    func testNewsIsAppliedAndLoggedWithItsAge() throws {
+        let controller = try started()
+        let mode = try savedRecord().mode
+        now = at(10)
+        receive(message(mode, measuredAt: at(8), readingAt: at(7)), by: controller)
+        XCTAssertEqual(try savedRecord().evidence?.lastOwnReadingAt, at(7))
+        XCTAssertTrue(logged("iPhone news, 120 s old: Bluetooth on, sensor link on, last own reading 180 s ago"))
+        receive(message(mode, measuredAt: at(6), readingAt: at(5)), by: controller)
+        XCTAssertEqual(try savedRecord().evidence?.lastOwnReadingAt, at(7))
+        XCTAssertEqual(radios.count, 1)
+    }
+
+    func testTurningOffFromTheIPhoneStopsAHoldAndIsConfirmedOnlyWhenTheRequestIsGone() async throws {
+        let controller = try started()
+        let mode = try savedRecord().mode
+        connect(1)
+        frame(1)
+        receive(message(mode, revision: 2, isEnabled: false), by: controller)
+        XCTAssertFalse(controller.isEnabled)
+        XCTAssertEqual(ended.count, 1)
+        XCTAssertEqual(controller.report(lastNumber: 10_003)?.isEnabled, true)
+        for _ in 0..<100 where controller.saved?.mayHavePendingRequest == true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(radio.ends, 1)
+        let report = try XCTUnwrap(controller.report(lastNumber: 10_003))
+        XCTAssertFalse(report.isEnabled)
+        XCTAssertEqual(report.revision, 2)
+        // A delayed older message must not start it again, also after a relaunch.
+        receive(message(mode, revision: 1), by: controller)
+        let relaunched = self.controller()
+        receive(message(mode, revision: 1), by: relaunched)
+        XCTAssertFalse(controller.isEnabled || relaunched.isEnabled)
+        receive(message(mode, revision: 3), by: relaunched)
+        XCTAssertTrue(relaunched.isEnabled)
+    }
+
+    func testTurnedOffOnTheWatchStaysOffUntilTheIPhoneTurnsItOnAgain() throws {
+        let controller = try started()
+        let mode = try savedRecord().mode
+        controller.turnOff("manual collection started")
+        receive(message(mode), by: controller)
+        XCTAssertFalse(controller.isEnabled)
+        receive(message(mode, revision: 2), by: controller)
+        XCTAssertTrue(controller.isEnabled)
+        XCTAssertNotNil(controller.saved?.record.peripheralID)
+    }
+
+    func testANewSensorStopsTheOldOneAndMustBeMet() throws {
+        let controller = try started()
+        connect(1)
+        frame(1)
+        let old = try savedRecord().mode
+        receive(message(old, revision: 2, generation: UUID(), uid: Data([9, 9, 9, 9, 9, 9, 9, 9])), by: controller)
+        XCTAssertTrue(controller.isEnabled)
+        XCTAssertFalse(controller.isHolding)
+        XCTAssertNil(controller.saved?.record.peripheralID)
+        XCTAssertEqual(ended.count, 1)
+        XCTAssertNil(radio.onEvent)
+        XCTAssertEqual(controller.status, "Automatic handover: the Watch has not met this sensor yet")
+    }
+
+    func testUploadsKeepTheirSettingsAfterTheModeIsOffUntilTheyAreDone() throws {
+        let controller = controller()
+        receive(message(try record().mode), by: controller, settings: .init(uploadRevision: 7), knownPeripheralID: UUID())
+        controller.uploadsFinished()
+        XCTAssertEqual(controller.saved?.uploadRevision, 7)
+        controller.turnOff("test")
+        XCTAssertEqual(controller.saved?.uploadRevision, 7)
+        controller.uploadsFinished()
+        XCTAssertNil(controller.saved?.uploadRevision)
+    }
+
+    // MARK: Radio
+
     func testReadingsBetweenReleaseAndDisconnectAreIgnored() throws {
         let controller = try started()
         connect(0)

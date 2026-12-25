@@ -180,13 +180,17 @@ extension DirectWatchSingleLinkRadio {
                   let revision = activeSingleLink.settings?.revision else { return [] }
             return activeSingleLink.radio.uploadServices.intersection(uploadCoordinator.singleLinkReadyServices(revision: revision))
         }
-        // The iPhone doesn't know the automatic readings yet, so the Watch must not claim their upload.
-        guard !autoHandover.isEnabled else { return [] }
+        // Also after the mode was turned off, for readings the iPhone leaves to the Watch.
+        if canUseAutoHandover, let revision = autoHandover.saved?.uploadRevision {
+            guard uploadCoordinator.cloudUploadEnabled else { return [] }
+            return DirectWatchLibre2Profile.uploadServices.intersection(uploadCoordinator.singleLinkReadyServices(revision: revision))
+        }
         return uploadCoordinator.cloudUploadEnabled ? Set(supportedUploadServices) : []
     }
 
     private func mayDeliverUpload(to service: DirectWatchUploadService) -> Bool {
-        (collectionAllowsCloudUpload || activeSingleLink != nil) && stagingUploadServices.contains(service)
+        (collectionAllowsCloudUpload || activeSingleLink != nil || (canUseAutoHandover && autoHandover.saved?.uploadRevision != nil))
+            && stagingUploadServices.contains(service)
     }
 
     private var returnedUploadGrantID: DirectWatchPolicyControls.Grant.ID? {
@@ -458,6 +462,9 @@ extension DirectWatchSingleLinkRadio {
         }
         if singleLinkBlocksConfiguredRadio { self.uploadCoordinator.restoreSingleLinkUploads(revision: nil) }
         restoreSingleLinkRadio()
+        if canUseAutoHandover, let revision = autoHandover.saved?.uploadRevision {
+            self.uploadCoordinator.restoreSingleLinkUploads(revision: revision)
+        }
         autoHandover.launch(isAllowed: canUseAutoHandover)
         if returnedUploadGrantID != nil { self.uploadCoordinator.retryPendingUploads() }
         // Old automatic high and sensor alerts are no longer part of the Watch alert settings.
@@ -994,7 +1001,11 @@ extension DirectWatchSingleLinkRadio {
         let hasReturnedSettings = configured == false && receivedNightscout?.returnedGrantID != nil
             && receivedNightscout?.revision == revision
         let nightscout = !isReturnedSetup || hasReturnedSettings ? receivedNightscout : nil
+        // Without a Dexcom setup, the general message says that uploads are off. The automatic mode has its own settings.
+        if !autoHandover.isEnabled, autoHandover.saved?.uploadRevision != nil, !uploadCoordinator.hasPendingUploads { autoHandover.uploadsFinished() }
+        let keepsAutoUploads = enabled != true && autoHandover.saved?.uploadRevision != nil
         let applyUploadSettings = { [self] in
+            guard !keepsAutoUploads else { return }
             uploadCoordinator.receiveConfiguration(payload, nightscout: nightscout, forReturnedGrant: isReturnedSetup)
         }
         let unavailableStatus = (payload["directWatchUnavailableReason"] as? String)
@@ -1010,7 +1021,7 @@ extension DirectWatchSingleLinkRadio {
             isValid: { configuredRadio.isValidConfiguration($0) },
             setupEffects: { configuredRadio.setupEffects($0, $1) },
             beginValidatedSetup: {
-                if holdsReturnedSettings, revision > uploadCoordinator.returnedUploadSettingsRevision {
+                if holdsReturnedSettings, !keepsAutoUploads, revision > uploadCoordinator.returnedUploadSettingsRevision {
                     uploadCoordinator.holdReturnedUploadConfiguration(at: revision)
                 }
                 if let phoneSyncDisabled = payload["directWatchPhoneSyncDisabled"] as? Bool {
@@ -1136,6 +1147,41 @@ extension DirectWatchSingleLinkRadio {
             DirectWatchCollectionSession.updateSingleLink(&collectionSessions, grantGeneration: episode, collecting: true, now: .now)
             trimCollectionSessions()
         }
+    }
+
+    /// Handles the automatic part of any message from the iPhone.
+    func receiveAutoHandover(_ payload: [String: Any]) {
+        guard let message = DirectWatchAutoHandover.PhoneMessage.decode(payload) else { return }
+        let isNewer = message.mode.revision > autoHandover.saved?.record.mode.revision ?? 0
+        if isNewer, message.mode.isEnabled, canUseAutoHandover { HandoverSpikeWaiter.shared.disarm("Automatic handover turned on") }
+        var received: DirectWatchAutoHandoverController.Settings?
+        if canUseAutoHandover, message.mode.isEnabled,
+           let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
+           let settings = try? JSONDecoder().decode(GrantSettings.self, from: data), settings.isValid,
+           settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0 {
+            uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
+            received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment, uploadRevision: settings.nightscout.revision)
+        }
+        // The identifier is only known for a sensor this Watch already met, by a manual handover or on the test screen.
+        let sensor = HandoverSpike.sensor
+        autoHandover.receive(message, settings: received, knownPeripheralID: sensor?.uid == message.mode.sensorUID ? sensor?.peripheralID : nil,
+                             isAllowed: canUseAutoHandover)
+        if received != nil { uploadCoordinator.retryPendingUploads() }
+        if autoHandover.isEnabled { requestNotificationAuthorization() }
+        sendAutoHandoverReport(queuedIfAway: isNewer)
+    }
+
+    private var autoHandoverReport: [String: Any] {
+        autoHandover.report(lastNumber: UserDefaults.standard.libreActiveSensorUnlockCount)?.payload ?? [:]
+    }
+
+    /// The iPhone waits for the report that the mode is off. It must also arrive when the iPhone is away now.
+    private func sendAutoHandoverReport(queuedIfAway: Bool) {
+        let session = WCSession.default
+        let payload = autoHandoverReport
+        guard !payload.isEmpty, session.activationState == .activated else { return }
+        if session.isReachable { session.sendMessage(payload, replyHandler: nil, errorHandler: nil) }
+        else if queuedIfAway { session.transferUserInfo(payload) }
     }
 
     #if DEBUG
@@ -1581,9 +1627,7 @@ extension DirectWatchSingleLinkRadio {
         recordFirstReading(of: reading)
         readings.append(reading)
         readings.sort { $0.timeStamp > $1.timeStamp }
-        // The iPhone would reject automatic readings for now, and the Watch would send them again every minute.
-        let isAutomatic = reading.collectionSessionId != nil && reading.collectionSessionId == autoHandover.saved?.record.episode
-        if !isAutomatic { pendingIDs.insert(reading.id) }
+        pendingIDs.insert(reading.id)
         readings.removeAll { $0.timeStamp < Date().addingTimeInterval(-ConstantsDirectWatch.localReadingRetention) && !pendingIDs.contains($0.id) }
         guard save() else {
             if reading.watchNightscoutOwned == true || reading.watchDexcomShareOwned == true {
@@ -1629,6 +1673,7 @@ extension DirectWatchSingleLinkRadio {
         payload.merge(uploadCoordinator.statusPayload, uniquingKeysWith: { _, new in new })
         payload.merge(collectionControl?.payload ?? [:], uniquingKeysWith: { _, new in new })
         payload.merge(connectionEventPayload, uniquingKeysWith: { _, new in new })
+        payload.merge(autoHandoverReport, uniquingKeysWith: { _, new in new })
         if !retiringSingleLinkGrant, let grant = activeSingleLink {
             let report = DirectWatchMessages.SingleLinkStatus(id: grant.id, connection: grant.radio.connection, reportedAt: .now)
             payload.merge(report.payload, uniquingKeysWith: { _, new in new })
@@ -1791,7 +1836,8 @@ extension DirectWatchSingleLinkRadio {
         )
         guard !batch.isEmpty, let data = DirectWatchBgReading.encodeSyncBatch(batch) else { return nil }
         let payload: [String: Any] = ["directWatchReadings": data, "directWatchWantsBatchFeedback": true]
-        return (batch.count, payload.merging(connectionEventPayload, uniquingKeysWith: { _, new in new }))
+        return (batch.count, payload.merging(connectionEventPayload, uniquingKeysWith: { _, new in new })
+            .merging(autoHandoverReport, uniquingKeysWith: { _, new in new }))
     }
 
     private func queuePendingBatch() {

@@ -45,6 +45,12 @@ import Foundation
             .merging(dexcomShareUploader.statusPayload, uniquingKeysWith: { _, new in new })]
     }
 
+    /// Read from the status, so that it covers every service that reports one.
+    var hasPendingUploads: Bool {
+        let services = statusPayload[DirectWatchUploadSettings.statusKey] as? [String: Any] ?? [:]
+        return services.values.contains { (($0 as? [String: Any])?["pending"] as? Int ?? 0) > 0 }
+    }
+
     func setupRows(for services: [DirectWatchUploadService], collectionAllowsUpload: Bool, isPaused: Bool) -> [DirectWatchUploadRow] {
         guard cloudUploadEnabled else { return [] }
         return services.map { service in
