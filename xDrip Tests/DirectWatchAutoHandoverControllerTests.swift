@@ -765,6 +765,41 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         }
     }
 
+    /// The wrist goes down just after a connection. The first reading comes some seconds later, or never.
+    func testANewLinkGetsTimeForItsFirstReading() async throws {
+        for (sends, isCancelled) in [(true, false), (false, false), (false, true)] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let controller = try started()
+            var work: (@MainActor () async -> Void)?
+            controller.beforeSuspension = { work = $0 }
+            var waited = 0.0
+            controller.sleep = { [unowned self] in
+                waited += $0
+                self.now += $0
+                if sends, waited == 6 { frame(self.now.timeIntervalSince(self.start) / 60) }
+            }
+            controller.foreground()
+            connect(1)
+            now = at(1) + 3
+            controller.background()
+            XCTAssertEqual(radio.disconnects, 0)
+            let task = Task { await work?() }
+            if isCancelled { task.cancel() }
+            await task.value
+            XCTAssertEqual(radio.disconnects, sends ? 0 : 1)
+            XCTAssertEqual(waited, isCancelled ? 0.7 : sends ? 6 : 9.7, accuracy: 0.01, "at most 12 s after the connection")
+            // An old link gets no extra time.
+            if sends { continue }
+            drop(2)
+            connect(3)
+            now = at(3) + 20
+            work = nil
+            controller.background()
+            XCTAssertNil(work)
+            XCTAssertEqual(radio.disconnects, 2)
+        }
+    }
+
     /// The app is closed again before Bluetooth said anything.
     func testALinkThatIsFoundAfterClosingTheAppIsClosedToo() async throws {
         _ = try started()

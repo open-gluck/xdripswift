@@ -97,10 +97,12 @@ extension DirectWatchAutoHandover {
     /// The mode is off and its last request is cancelled, so the Watch can no longer take the sensor.
     var onStopped: () -> Void = {}
     var battery: () -> String = { "" }
-    /// The last live reading is below a limit that the Watch alerts on.
+    /// The last live reading is below the low limit, also when the Watch itself doesn't alert.
     var isLow: () -> Bool = { false }
     /// False while the Watch collects in another way, and nil while that can't be read.
     var isAllowed: () -> Bool? = { true }
+    /// Runs something before the app is suspended. When there is no time left, it is cancelled and must finish at once.
+    var beforeSuspension: (@escaping @MainActor () async -> Void) -> Void = { work in Task { await work() } }
     var sleep: (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 
     private(set) var saved: Saved?
@@ -466,13 +468,24 @@ extension DirectWatchAutoHandover {
 
     func background() {
         isInForeground = false
-        prepareForSuspension()
-        guard radio != nil, !isLinkKnown, !isSensorUnknown else { return }
-        // Closed straight after a launch, before Bluetooth said whether there is a link.
-        Task { [weak self] in
-            for _ in 0..<10 where self?.isLinkKnown == false { await self?.sleep(0.2) }
-            if let self, !self.isInForeground, !self.staysAwake { self.prepareForSuspension() }
+        let isUndecided = radio != nil && connection == nil && !isLinkKnown && !isSensorUnknown
+        guard isUndecided || isLinkNew else {
+            prepareForSuspension()
+            return
         }
+        beforeSuspension { [weak self] in
+            // Closed straight after a launch, before Bluetooth said whether there is a link.
+            for _ in 0..<10 where self?.isLinkKnown == false { await self?.sleep(0.2) }
+            // Just connected: the first reading needs a few seconds.
+            while self?.isLinkNew == true, self?.isInForeground == false, !Task.isCancelled { await self?.sleep(0.5) }
+            // The disconnect callback submits the next request.
+            if let self, !self.isInForeground, self.prepareForSuspension() { await self.sleep(0.7) }
+        }
+    }
+
+    private var isLinkNew: Bool {
+        guard let connection, connection.awaitsFirstReading, !isReleasing else { return false }
+        return abs(now().timeIntervalSince(connection.startedAt)) < Auto.Limits.firstReadingWait
     }
 
     /// Call when the app is opened, and after each wake or message.

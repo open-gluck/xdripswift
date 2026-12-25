@@ -12,7 +12,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 10
+    static let version = 11
 
     static var build: String {
         let info = Bundle.main.infoDictionary

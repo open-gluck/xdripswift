@@ -1193,9 +1193,22 @@ extension DirectWatchSingleLinkRadio {
             defer { device.isBatteryMonitoringEnabled = false }
             return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
         }
+        autoHandover.beforeSuspension = { work in
+            let task = Task { @MainActor in await work() }
+            // Keeps the app running while the block runs. It is called again, or only once, when the time is over.
+            ProcessInfo.processInfo.performExpiringActivity(withReason: "Libre 2 first reading") { isExpired in
+                if isExpired { task.cancel() }
+                let finished = DispatchSemaphore(value: 0)
+                Task.detached {
+                    await task.value
+                    finished.signal()
+                }
+                finished.wait()
+            }
+        }
         autoHandover.isLow = { [weak self] in
             guard let self, let reading = self.currentReadings().first(where: { !$0.isWatchBackfill }) else { return false }
-            return self.alertLevel(of: reading, at: .now) != nil
+            return self.isLow(reading, at: .now)
         }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
         autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
@@ -1209,13 +1222,13 @@ extension DirectWatchSingleLinkRadio {
         }
     }
 
-    /// The limit of the Watch's own alerts that this reading is below.
-    private func alertLevel(of reading: DirectWatchBgReading, at now: Date) -> DirectWatchAlertPolicy.GlucoseAlert? {
-        guard let alerts = alertSettings else { return nil }
+    /// Uses the limits of the Watch's alerts, but not its switches: without readings the iPhone can't alert either.
+    private func isLow(_ reading: DirectWatchBgReading, at now: Date) -> Bool {
+        guard let alerts = alertSettings else { return false }
         return DirectWatchAlertPolicy.level(value: reading.effectiveGlucoseInMgDl,
                                             urgent: DirectWatchAlertEntry.current(in: alerts.urgentLowSchedule, at: now),
                                             low: DirectWatchAlertEntry.current(in: alerts.lowSchedule, at: now),
-                                            urgentEnabled: urgentLowNotificationsEnabled, lowEnabled: lowNotificationsEnabled)
+                                            urgentEnabled: true, lowEnabled: true) != nil
     }
 
     /// Returns false only when the reading could not be saved.
