@@ -423,6 +423,12 @@ enum DirectWatchAutoHandover {
             return .delayStoppedWorking
         }
 
+        /// A link found without its connect callback, for example after a relaunch. Without a start time, a silent link
+        /// would never be closed. A hold that continues keeps its own.
+        mutating func adoptConnection(at now: Date) {
+            if connectedAt.map({ Self.isInFuture($0, now) }) ?? true { connectedAt = now }
+        }
+
         /// Call when a connection ended after an unlock but before a reading. A refused number looks the same.
         mutating func connectionEndedWithoutReading(at now: Date) {
             connectionsWithoutReading += 1

@@ -193,6 +193,38 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(radio.disconnects, 0)
     }
 
+    func testASilentLinkFoundAfterARelaunchIsClosed() throws {
+        for event in [Auto.RadioEvent.requestNeeded(.connected), .stillStreaming] {
+            _ = try started()
+            now = at(100)
+            let relaunched = controller()
+            relaunched.launch(isAllowed: true)
+            send(event, 100)
+            XCTAssertEqual(try savedRecord().connectedAt, at(100))
+            XCTAssertEqual(try savedRecord().earlyConnections, 0)
+            now = at(104)
+            relaunched.check("test")
+            XCTAssertEqual(radio.disconnects, 0)
+            now = at(106)
+            relaunched.check("test")
+            XCTAssertEqual(radio.disconnects, 1)
+        }
+    }
+
+    func testAHoldThatContinuesAfterARelaunchKeepsItsConnectionTime() throws {
+        _ = try started()
+        connect(0)
+        frame(0)
+        now = at(6)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        send(.requestNeeded(.connected), 6)
+        XCTAssertEqual(try savedRecord().connectedAt, at(0))
+        relaunched.check("test")
+        XCTAssertEqual(radio.disconnects, 1)
+        XCTAssertEqual(try savedRecord().phase, .released)
+    }
+
     func testALostLinkIsRequestedAgainAtOnce() throws {
         let controller = try started()
         connect(0)

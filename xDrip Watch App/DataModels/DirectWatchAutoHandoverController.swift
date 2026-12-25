@@ -284,8 +284,7 @@ extension DirectWatchAutoHandover {
             if timing == .delayStoppedWorking { write("DELAYS OFF: too many early connections, the Watch keeps the sensor for 24 h") }
 
         case .stillStreaming:
-            guard connection == nil else { return }
-            connection = Connection()
+            adoptConnection(record, at: now)
             write("the sensor kept sending while the app was restarted")
 
         case .numberReserved(let number, let previous):
@@ -335,8 +334,8 @@ extension DirectWatchAutoHandover {
                 isReleasing = true
                 write("still connected after the release, disconnecting again")
                 radio?.disconnect()
-            } else if connection == nil {
-                connection = Connection()
+            } else {
+                adoptConnection(record, at: now)
             }
         case .disconnected:
             isReleasing = false
@@ -360,6 +359,14 @@ extension DirectWatchAutoHandover {
                 }
             }
         }
+    }
+
+    private func adoptConnection(_ record: Auto.WatchRecord, at now: Date) {
+        guard connection == nil else { return }
+        var record = record
+        connection = Connection()
+        record.adoptConnection(at: now)
+        update(record)
     }
 
     private func disconnected(_ error: String, record: Auto.WatchRecord, at now: Date) {
