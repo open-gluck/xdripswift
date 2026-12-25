@@ -443,7 +443,12 @@ extension DirectWatchSingleLinkRadio {
         self.uploadCoordinator.dexcomShareUploader.onDiagnostic = { [weak self] message in
             DispatchQueue.main.async { self?.log("Dexcom Share: \(message)") }
         }
-        readArchive()
+        do {
+            try readArchive()
+        } catch {
+            storageFailed = true
+            status = TextsDirectWatch.storageReadFailed
+        }
         if let text = try? String(contentsOf: logURL, encoding: .utf8) { journal = text.components(separatedBy: "\n").filter { !$0.isEmpty } }
         if archive.wasDamaged { log("The saved state was damaged. It is kept as a copy, and the Watch starts from nothing") }
         startFromArchive()
@@ -451,22 +456,16 @@ extension DirectWatchSingleLinkRadio {
         updateMissedReadingNotification()
     }
 
-    private func readArchive() {
-        do {
-            // The first launch has no snapshot.
-            if let store = try archive.read() { restore(store) }
-            storageFailed = false
-        } catch {
-            storageFailed = true
-            status = TextsDirectWatch.storageReadFailed
-        }
+    private func readArchive() throws {
+        // The first launch has no snapshot.
+        if let store = try archive.read() { restore(store) }
+        storageFailed = false
     }
 
     /// Returns false while the saved state can't be read. Until then nothing is known about it, so nothing is changed.
     @discardableResult func openArchive() -> Bool {
         guard !archive.isRead else { return true }
-        readArchive()
-        guard archive.isRead else { return false }
+        guard (try? readArchive()) != nil else { return false }
         status = TextsDirectWatch.collectionOff
         log("The saved state can be read again\(archive.wasDamaged ? ", but it was damaged" : "")")
         startFromArchive()
