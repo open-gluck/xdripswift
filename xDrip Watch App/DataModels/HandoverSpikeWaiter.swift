@@ -320,11 +320,24 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
 }
 
 struct HandoverSpikeWatchView: View {
+    @ObservedObject var collector: DirectWatchCollector
     @ObservedObject private var waiter = HandoverSpikeWaiter.shared
+    @State private var testProblem: String?
     @State private var lines = HandoverSpike.logLines
 
     var body: some View {
         List {
+            #if DEBUG
+            Section {
+                Toggle("Automatic handover", isOn: Binding(get: { collector.autoHandover.isEnabled }, set: {
+                    testProblem = nil
+                    if $0 { testProblem = collector.turnOnAutoHandoverForTest() } else { collector.autoHandover.turnOff("turned off on the Watch") }
+                }))
+                if let text = testProblem ?? collector.autoHandover.status { Text(text).font(.footnote).foregroundStyle(.secondary) }
+            } footer: {
+                Text("Test only. Readings stay on the Watch. Leave the switch of test 1 on the iPhone on.")
+            }
+            #endif
             Section {
                 Toggle("Wait for sensor", isOn: Binding(get: { waiter.isArmed }, set: {
                     if $0 { waiter.arm() } else { waiter.disarm("Turned off") }
@@ -342,6 +355,7 @@ struct HandoverSpikeWatchView: View {
             }
         }
         .navigationTitle("Handover spike")
+        .onReceive(collector.objectWillChange) { _ in testProblem = nil }
         .onReceive(NotificationCenter.default.publisher(for: HandoverSpike.changed)) { _ in lines = HandoverSpike.logLines }
     }
 }

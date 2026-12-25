@@ -52,6 +52,10 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     private var bluetoothIsPoweredOn = false
     private var restoresKnownPeripheral = false
     private var isHandlingBluetoothWake = false
+    /// Only set for the automatic handover, where a controller decides on every connect request.
+    private var automaticAnchor: DirectWatchAutoHandover.Anchor?
+    private var automaticPeripheralID: UUID?
+    var onEvent: ((DirectWatchAutoHandover.RadioEvent) -> Void)?
 
     private init(
         profile: DirectWatchLibre2Profile, log: @escaping @MainActor @Sendable (String) -> Void,
@@ -140,6 +144,10 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     private func startTransmitter(peripheralID: UUID?) {
         hasLoggedDecodedCallback = false
         HandoverSpikeWaiter.shared.disarm("Watch collection started")
+        if let automaticAnchor {
+            transmitter = DirectWatchAutoHandoverTransmitter(peripheralID: peripheralID, profile: profile, anchor: automaticAnchor, radio: self, log: log)
+            return
+        }
         transmitter = DirectWatchLibre2DiagnosticTransmitter(peripheralID: peripheralID, profile: profile, radio: self, log: log)
     }
 
@@ -528,15 +536,184 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     func error(message: String) {}
     func heartBeat() {}
     func received(serialNumber: String, from cGMLibre2Transmitter: CGMLibre2Transmitter) {}
-    func received(sensorTimeInMinutes: Int, from cGMLibre2Transmitter: CGMLibre2Transmitter) {}
+    /// Called after all samples of a frame.
+    func received(sensorTimeInMinutes: Int, from cGMLibre2Transmitter: CGMLibre2Transmitter) {
+        if cGMLibre2Transmitter === transmitter { onEvent?(.frameFinished) }
+    }
     func newSensorDetected(sensorStartDate: Date?) {}
     func sensorStopDetected() {}
     func sensorNotDetected() {}
     func errorOccurred(xDripError: XdripError) {}
 }
 
+// MARK: - Automatic handover
+
+extension DirectWatchLibre2Radio: DirectWatchAutoHandoverRadio {
+    static func automatic(
+        profile data: Data, peripheralID: UUID, log: @escaping @MainActor @Sendable (String) -> Void
+    ) -> (any DirectWatchAutoHandoverRadio)? {
+        guard !UserDefaults.standard.suppressUnLockPayLoad,
+              let profile = try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: data),
+              profile.matches(profile.binding) else { return nil }
+        let radio = DirectWatchLibre2Radio(profile: profile, log: log) { radio, reading in
+            (radio as? DirectWatchLibre2Radio)?.onEvent?(.sample(reading))
+        }
+        radio.automaticPeripheralID = peripheralID
+        return radio
+    }
+
+    func begin(anchor: DirectWatchAutoHandover.Anchor, mayUnlock: Bool) {
+        guard transmitter == nil, retiringTransmitter == nil else { return }
+        automaticAnchor = anchor
+        restoresKnownPeripheral = true
+        if mayUnlock { provision() }
+        startTransmitter(peripheralID: automaticPeripheralID)
+    }
+
+    private func provision() {
+        let defaults = UserDefaults.standard
+        let isSameSensor = defaults.libreSensorUID == profile.sensorUID && defaults.libreActiveSensorUnlockCode == profile.unlockCode
+        let current = isSameSensor ? defaults.libreActiveSensorUnlockCount : 0
+        defaults.libreSensorUID = profile.sensorUID
+        defaults.librePatchInfo = profile.patchInfo
+        defaults.libreActiveSensorUnlockCode = profile.unlockCode
+        defaults.libreActiveSensorUnlockCount = max(current, profile.unlockCounter, Self.reservedCounter(for: profile) ?? 0)
+        defaults.libre1DerivedAlgorithmParameters = profile.parameters
+    }
+
+    private var automaticTransmitter: DirectWatchAutoHandoverTransmitter? { transmitter as? DirectWatchAutoHandoverTransmitter }
+
+    func updateAnchor(_ anchor: DirectWatchAutoHandover.Anchor) { automaticTransmitter?.updateAnchor(anchor) }
+    func checkConnection() { automaticTransmitter?.checkConnection() }
+    func requestConnection(startDelay: Int) { automaticTransmitter?.submitRequest(startDelay: startDelay) }
+    func disconnect() { transmitter?.disconnect() }
+
+    func end() async {
+        await stopForRevocation()
+        // Keep the Bluetooth manager until watchOS has handled the cancelled request.
+        try? await Task.sleep(for: .seconds(2))
+    }
+}
+
+/// Reports what happens, and leaves each connect request to the controller. It never scans.
+private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2DiagnosticTransmitter {
+    private let numbers: DirectWatchAutoHandover.NumberStore
+    private let report: @Sendable (DirectWatchAutoHandover.RadioEvent) -> Void
+    // Only used on the Bluetooth queue.
+    private var anchor: DirectWatchAutoHandover.Anchor
+    private var target: CBPeripheral?
+    private var hasConnectedSinceLaunch = false
+    private var hasFoundCharacteristics = false
+
+    init(peripheralID: UUID?, profile: DirectWatchLibre2Profile, anchor: DirectWatchAutoHandover.Anchor,
+         radio: DirectWatchLibre2Radio, log: @escaping @MainActor @Sendable (String) -> Void) {
+        self.anchor = anchor
+        numbers = .init(directory: DirectWatchLibre2Radio.counterURL(for: profile).deletingLastPathComponent(),
+                        sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
+        report = { [weak radio] event in DispatchQueue.main.async { radio?.onEvent?(event) } }
+        // One identifier for every sensor, so that a request left by an earlier one is found and cancelled.
+        super.init(peripheralID: peripheralID, profile: profile, radio: radio, restorationIdentifier: "xdrip.watch.auto-handover", log: log)
+    }
+
+    func updateAnchor(_ anchor: DirectWatchAutoHandover.Anchor) {
+        runOnCentralQueue { [weak self] in self?.anchor = anchor }
+    }
+
+    func checkConnection() {
+        runOnCentralQueue { [weak self] in
+            guard let self, let target = self.target, self.discoveryManager?.state == .poweredOn else { return }
+            self.report(.requestNeeded(.init(target.state)))
+        }
+    }
+
+    func submitRequest(startDelay: Int) {
+        runOnCentralQueue { [weak self] in
+            // A pending request must not be submitted twice.
+            guard let self, let target = self.target, target.state == .disconnected,
+                  let central = self.discoveryManager, central.state == .poweredOn else { return }
+            self.submitConnection(to: target, using: central, startDelay: startDelay)
+        }
+    }
+
+    override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
+        target = peripheral
+        // A connection kept by watchOS during a relaunch has no connect callback.
+        if peripheral.state == .connected, !hasFoundCharacteristics {
+            peripheral.discoverServices([CBUUID(string: getCBUUID_Service())])
+        }
+        report(.requestNeeded(.init(peripheral.state)))
+    }
+
+    override func startScanning() -> BluetoothTransmitter.startScanningResult {
+        report(.sensorUnknown)
+        return .other(reason: "the automatic handover never scans")
+    }
+
+    override func startFilteredDiscovery() -> Bool {
+        report(.sensorUnknown)
+        return false
+    }
+
+    override func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state != .poweredOn { hasFoundCharacteristics = false }
+        report(.bluetooth(isOn: central.state == .poweredOn))
+        super.centralManagerDidUpdateState(central)
+    }
+
+    override func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        hasConnectedSinceLaunch = true
+        hasFoundCharacteristics = false
+        report(.connected)
+        super.centralManager(central, didConnect: peripheral)
+    }
+
+    override func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        report(.failed(HandoverSpike.describe(error)))
+        super.centralManager(central, didFailToConnect: peripheral, error: error)
+    }
+
+    override func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        hasFoundCharacteristics = false
+        // Before the stock class asks for a new connection, which is reported after this.
+        report(.disconnected(HandoverSpike.describe(error)))
+        super.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
+    }
+
+    override func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        // Services can be discovered twice after a relaunch. A second unlock would use up another number.
+        guard !hasFoundCharacteristics else { return }
+        let receive = service.characteristics?.first { $0.uuid == CBUUID(string: getCBUUID_Receive()) }
+        hasFoundCharacteristics = receive != nil
+        // The sensor is still sending after a relaunch, and its frames can be read without a new unlock.
+        if !hasConnectedSinceLaunch, receive?.isNotifying == true { return report(.stillStreaming) }
+        super.peripheral(peripheral, didDiscoverCharacteristicsFor: service, error: error)
+    }
+
+    override func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? {
+        switch numbers.reserve(otherKnownNumber: current, anchor: anchor, at: Date(), device: .watch) {
+        case .success(let reservation):
+            report(.numberReserved(reservation.number, previous: current))
+            return reservation.number
+        case .failure(let refusal):
+            report(.numberRefused(refusal, previous: current))
+            return nil
+        }
+    }
+}
+
+private extension DirectWatchAutoHandover.LinkState {
+    init(_ state: CBPeripheralState) {
+        switch state {
+        case .connected: self = .connected
+        case .connecting: self = .connecting
+        case .disconnecting: self = .disconnecting
+        default: self = .disconnected
+        }
+    }
+}
+
 /// Adds Watch discovery and diagnostics on the stock transmitter's central queue.
-private final class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
+private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
     private enum ConnectionOrigin: String {
         case filteredDiscovery = "FDE3 discovery"
         case knownPeripheralReconnect = "known-peripheral reconnect"
@@ -546,7 +723,7 @@ private final class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter
     private let journalLog: @MainActor @Sendable (String) -> Void
     private let counterURL: URL
     private let writeUUID = CBUUID(string: "F001")
-    private weak var discoveryManager: CBCentralManager?
+    fileprivate weak var discoveryManager: CBCentralManager?
     private var filteredDiscoveryActive = false
     private var pendingConnection: (id: UUID, origin: ConnectionOrigin)?
     private var hasLoggedFragment = false
@@ -554,7 +731,7 @@ private final class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter
 
     init(
         peripheralID: UUID?, profile: DirectWatchLibre2Profile, radio: DirectWatchLibre2Radio,
-        log: @escaping @MainActor @Sendable (String) -> Void
+        restorationIdentifier: String? = nil, log: @escaping @MainActor @Sendable (String) -> Void
     ) {
         journalLog = log
         counterURL = DirectWatchLibre2Radio.counterURL(for: profile)
@@ -562,7 +739,7 @@ private final class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter
             address: peripheralID?.uuidString, name: nil, bluetoothTransmitterDelegate: radio, cGMLibre2TransmitterDelegate: radio,
             sensorSerialNumber: profile.binding.deviceID, cGMTransmitterDelegate: radio,
             nonFixedSlopeEnabled: profile.nonFixedSlopeEnabled, webOOPEnabled: profile.webOOPEnabled,
-            restorationIdentifier: "xdrip.watch.libre2.\(profile.binding.deviceID)"
+            restorationIdentifier: restorationIdentifier ?? "xdrip.watch.libre2.\(profile.binding.deviceID)"
         )
     }
 

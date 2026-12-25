@@ -392,8 +392,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             disconnect()
             return
         }
-        let next = HandoverSpike.nextCounter(after: current, sensorUID: libreSensorUID)
-        guard UInt32(next) <= UInt32.max - defaults.libreActiveSensorUnlockCode, reserveNextUnlockCounter(next) else {
+        guard let next = nextUnlockCounter(after: current, sensorUID: libreSensorUID),
+              UInt32(next) <= UInt32.max - defaults.libreActiveSensorUnlockCode, reserveNextUnlockCounter(next) else {
             disconnect()
             return
         }
@@ -415,6 +415,11 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         }
     }
     
+    /// Returns nil when no safe number is known. The connection is then closed without an unlock.
+    func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? {
+        HandoverSpike.nextCounter(after: current, sensorUID: sensorUID)
+    }
+
     func reserveNextUnlockCounter(_ counter: UInt16) -> Bool {
         UserDefaults.standard.libreActiveSensorUnlockCount = counter
         return true

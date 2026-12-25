@@ -155,15 +155,39 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
-        read(&record, 28)
+        read(&record, 30)
         XCTAssertEqual(record.costlyReturns, 1)
         record.release(at: at(68))
-        read(&record, 76)
+        read(&record, 80)
         XCTAssertEqual(record.costlyReturns, 2)
         XCTAssertFalse(releases(record, 1_000))
         XCTAssertTrue(record.apply(news(at: 1_000), at: at(1_000)))
         XCTAssertEqual(record.costlyReturns, 0)
         XCTAssertTrue(releases(record, 1_000))
+    }
+
+    func testAReturnFiveMinutesAfterTheDelayIsNormalAndNotCostly() {
+        var record = record()
+        read(&record, 0)
+        record.release(at: at(20))
+        read(&record, 28)
+        XCTAssertEqual(record.costlyReturns, 0)
+        XCTAssertEqual(record.failedTries, 1)
+    }
+
+    func testAConnectedWatchWithoutReadingsReleasesEarly() {
+        var record = record()
+        XCTAssertEqual(record.gapWhileConnected(at: at(50)), 0)
+        _ = record.connected(at: at(0))
+        read(&record, 0)
+        XCTAssertEqual(record.gapWhileConnected(at: at(4)), 240)
+        XCTAssertFalse(record.releaseDecision(at: at(5), gap: 300).releases)
+        XCTAssertTrue(record.releaseDecision(at: at(6), gap: 360).releases)
+        XCTAssertTrue(record.apply(news(at: 6, bluetooth: false), at: at(6)))
+        XCTAssertFalse(record.releaseDecision(at: at(6), gap: 360).releases)
+        // A dropped link is not a silent one.
+        record.linkLost()
+        XCTAssertEqual(record.gapWhileConnected(at: at(30)), 0)
     }
 
     func testLongBlindAbsencesAreSuccessesAndAllowMoreTries() {
@@ -184,7 +208,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
-        read(&record, 28)
+        read(&record, 30)
         XCTAssertEqual(record.costlyReturns, 1)
         record.release(at: at(68))
         read(&record, 200)
@@ -195,7 +219,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
-        read(&record, 28)
+        read(&record, 30)
         record.release(at: at(68))
         read(&record, 200)
         XCTAssertTrue(record.apply(news(at: 201, bluetooth: false, reading: -5), at: at(201)))
@@ -210,7 +234,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         read(&record, 0)
         record.release(at: at(20))
-        read(&record, 28)
+        read(&record, 30)
         record.release(at: at(68))
         read(&record, 71)
         XCTAssertEqual(record.costlyReturns, 0)

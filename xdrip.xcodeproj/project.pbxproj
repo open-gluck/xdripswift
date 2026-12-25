@@ -357,6 +357,9 @@
 		4D800004301F000100000001 /* Libre2FrameAssemblerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D800003301F000100000001 /* Libre2FrameAssemblerTests.swift */; };
 		5A1DE000000000000000D001 /* HandoverSpikeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE000000000000000D000 /* HandoverSpikeTests.swift */; };
 		5A1DE100000000000000D001 /* DirectWatchAutoHandoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE100000000000000D000 /* DirectWatchAutoHandoverTests.swift */; };
+		5A1DE100000000000000C001 /* DirectWatchAutoHandoverController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE100000000000000C000 /* DirectWatchAutoHandoverController.swift */; };
+		5A1DE100000000000000C002 /* DirectWatchAutoHandoverController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE100000000000000C000 /* DirectWatchAutoHandoverController.swift */; };
+		5A1DE100000000000000E001 /* DirectWatchAutoHandoverControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE100000000000000E000 /* DirectWatchAutoHandoverControllerTests.swift */; };
 		5A1DE000000000000000C001 /* HandoverSpikeWaiter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE000000000000000C000 /* HandoverSpikeWaiter.swift */; };
 		5A1DE000000000000000B001 /* HandoverSpikeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE000000000000000B000 /* HandoverSpikeView.swift */; };
 		5A1DE000000000000000A002 /* HandoverSpike.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1DE000000000000000A000 /* HandoverSpike.swift */; };
@@ -1532,6 +1535,8 @@
 		4D800003301F000100000001 /* Libre2FrameAssemblerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Libre2FrameAssemblerTests.swift; sourceTree = "<group>"; };
 		5A1DE000000000000000D000 /* HandoverSpikeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoverSpikeTests.swift; sourceTree = "<group>"; };
 		5A1DE100000000000000D000 /* DirectWatchAutoHandoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectWatchAutoHandoverTests.swift; sourceTree = "<group>"; };
+		5A1DE100000000000000C000 /* DirectWatchAutoHandoverController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectWatchAutoHandoverController.swift; sourceTree = "<group>"; };
+		5A1DE100000000000000E000 /* DirectWatchAutoHandoverControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectWatchAutoHandoverControllerTests.swift; sourceTree = "<group>"; };
 		5A1DE000000000000000C000 /* HandoverSpikeWaiter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoverSpikeWaiter.swift; sourceTree = "<group>"; };
 		5A1DE000000000000000B000 /* HandoverSpikeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoverSpikeView.swift; sourceTree = "<group>"; };
 		5A1DE000000000000000A000 /* HandoverSpike.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoverSpike.swift; sourceTree = "<group>"; };
@@ -2746,6 +2751,7 @@
 				AA2600010000000000000005 /* DirectWatchUploadCoordinator.swift */,
 				F100B001ABCDEF1234567801 /* WatchTrace.swift */,
 				C3E26EBBD511EE38E8C52FDC /* DirectWatchLibre2Radio.swift */,
+				5A1DE100000000000000C000 /* DirectWatchAutoHandoverController.swift */,
 				5A1DE000000000000000C000 /* HandoverSpikeWaiter.swift */,
 				50DFB14F67C04FA583AE58CA /* DirectWatchLibre3Radio.swift */,
 				DEBE2F2F022348D7B6878D09 /* DirectWatchDexcomRadio.swift */,
@@ -3157,6 +3163,7 @@
 				4D800003301F000100000001 /* Libre2FrameAssemblerTests.swift */,
 				5A1DE000000000000000D000 /* HandoverSpikeTests.swift */,
 				5A1DE100000000000000D000 /* DirectWatchAutoHandoverTests.swift */,
+				5A1DE100000000000000E000 /* DirectWatchAutoHandoverControllerTests.swift */,
 				AB1900023014000200000001 /* LiveActivityWarmupTests.swift */,
 				A77400023018000100000001 /* MissedReadingSnoozeTests.swift */,
 				BA0000020000000000000012 /* NightscoutFollowerGapFillTests.swift */,
@@ -5063,6 +5070,7 @@
 				5A1DE100000000000000A001 /* DirectWatchAutoHandover.swift in Sources */,
 				5A698167E415403C86E003BC /* DirectWatchDexcomProfile.swift in Sources */,
 				F0E56242A3E8EEAE344230AF /* DirectWatchLibre2Radio.swift in Sources */,
+				5A1DE100000000000000C001 /* DirectWatchAutoHandoverController.swift in Sources */,
 				5A1DE000000000000000C001 /* HandoverSpikeWaiter.swift in Sources */,
 				D697F55446D5477E9F7480B6 /* DirectWatchLibre3Profile.swift in Sources */,
 				BFB5A224AF8C4211824347F4 /* DirectWatchLibre3Radio.swift in Sources */,
@@ -5216,6 +5224,8 @@
 				4D800004301F000100000001 /* Libre2FrameAssemblerTests.swift in Sources */,
 				5A1DE000000000000000D001 /* HandoverSpikeTests.swift in Sources */,
 				5A1DE100000000000000D001 /* DirectWatchAutoHandoverTests.swift in Sources */,
+				5A1DE100000000000000C002 /* DirectWatchAutoHandoverController.swift in Sources */,
+				5A1DE100000000000000E001 /* DirectWatchAutoHandoverControllerTests.swift in Sources */,
 				4D7C00023015000100000001 /* CalibrationReadinessTests.swift in Sources */,
 				68BA07F23015000100000001 /* DataManagementServiceTests.swift in Sources */,
 				AB1101012026110100000001 /* GlucoseAdjustmentTests.swift in Sources */,

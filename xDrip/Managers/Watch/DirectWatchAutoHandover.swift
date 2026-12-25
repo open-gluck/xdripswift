@@ -17,7 +17,8 @@ enum DirectWatchAutoHandover {
         static let holdWithEvidence: [TimeInterval] = [10 * 60, 20 * 60, 40 * 60]
         /// The same without news. WatchConnectivity is unreliable in the background, so silence must not block a try.
         static let holdWithoutEvidence: [TimeInterval] = [20 * 60, 40 * 60]
-        /// The head start the iPhone gets after a release.
+        /// The head start the iPhone gets after a release. In tests watchOS connected about 5 minutes after the delay
+        /// had ended, so a failed try costs about 7 minutes without readings.
         static let releaseDelay: TimeInterval = 135
         /// News from the iPhone counts as recent for this long after it was written.
         static let evidenceIsRecentFor: TimeInterval = 15 * 60
@@ -25,12 +26,14 @@ enum DirectWatchAutoHandover {
         static let refusalIsRecentFor: TimeInterval = 2 * 60 * 60
         /// A try without news is costly when the Watch comes back later than this after the delay ended, but too soon
         /// to assume that the iPhone had the sensor.
-        static let costlyReturnAfter: TimeInterval = 5 * 60
+        static let costlyReturnAfter: TimeInterval = 7 * 60
         static let maximumCostlyReturns = 2
         /// Without news, assume the iPhone had the sensor when the Watch was away for longer than this.
         static let assumePhoneCollectedAfter: TimeInterval = 10 * 60
         /// The iPhone must collect for this long before earlier failed tries are forgotten.
         static let sustainedPhoneCollection: TimeInterval = 10 * 60
+        /// A Watch that stays connected but handles no reading for this long blocks the iPhone for nothing.
+        static let maximumGapWhileConnected: TimeInterval = 5 * 60
         static let maximumConnectionsWithoutReading = 3
         static let pauseWithoutReading: TimeInterval = 10 * 60
         static let earlyConnectionTolerance: TimeInterval = 5
@@ -200,6 +203,8 @@ enum DirectWatchAutoHandover {
 
     struct Decision: Equatable {
         let releases: Bool
+        /// Without counters, so that only a real change is logged.
+        let reason: String
         let summary: String
     }
 
@@ -219,6 +224,7 @@ enum DirectWatchAutoHandover {
         private(set) var lastReturn: Return?
         private(set) var failedTries = 0
         private(set) var costlyReturns = 0
+        private(set) var connectedAt: Date?
         private(set) var connectionsWithoutReading = 0
         private(set) var earlyConnections = 0
         private(set) var delayUnavailableUntil: Date?
@@ -246,6 +252,16 @@ enum DirectWatchAutoHandover {
                 mode = next
             }
             return true
+        }
+
+        /// Turned off on the Watch itself. An old message from the iPhone cannot turn it on again.
+        mutating func turnOff() {
+            mode = Mode(generation: mode.generation, revision: mode.revision, isEnabled: false, sensorUID: mode.sensorUID, profile: mode.profile)
+            phase = .waiting
+            holdStartedAt = nil
+            connectedAt = nil
+            pendingRelease = nil
+            clearDelay()
         }
 
         /// Takes the iPhone's anchor when it is newer, or when the clock was set back since the saved one.
@@ -343,20 +359,27 @@ enum DirectWatchAutoHandover {
 
         // MARK: Giving back
 
-        /// Evaluated on each reading, so it needs no timer.
-        func releaseDecision(at now: Date) -> Decision {
-            guard phase == .holding, let holdStartedAt else { return .init(releases: false, summary: "not holding") }
+        /// How long the link has been up without a reading. Read it before `readingReceived`.
+        func gapWhileConnected(at now: Date) -> TimeInterval {
+            connectedAt.map { max(0, now.timeIntervalSince(max($0, lastWatchReadingAt ?? $0))) } ?? 0
+        }
+
+        /// Evaluated on each reading and wake, so it needs no timer.
+        func releaseDecision(at now: Date, gap: TimeInterval = 0) -> Decision {
+            guard phase == .holding, let holdStartedAt else { return .init(releases: false, reason: "not holding", summary: "not holding") }
             let held = now.timeIntervalSince(holdStartedAt)
             let news = phoneNews(at: now)
             let age = evidence.map { ", \(Int(now.timeIntervalSince($0.measuredAt))) s old" } ?? ""
             func decision(_ releases: Bool, _ reason: String) -> Decision {
-                .init(releases: releases, summary: "\(releases ? "release" : "keep"): \(reason); held \(Int(held)) s, "
+                .init(releases: releases, reason: "\(reason), \(news.rawValue)", summary: "\(releases ? "release" : "keep"): \(reason); held \(Int(held)) s, "
                     + "\(news.rawValue)\(age), failed tries \(failedTries), costly returns \(costlyReturns)")
             }
             guard !delayIsUnavailable(at: now) else { return decision(false, "delayed requests don't work") }
+            let isUnhealthy = gap > Limits.maximumGapWhileConnected
             let steps: [TimeInterval]
             switch news {
             case .unable: return decision(false, "postponed")
+            case _ where isUnhealthy: return decision(true, "connected without readings for \(Int(gap)) s")
             case .ready: steps = Limits.holdWithEvidence
             case .none:
                 guard costlyReturns < Limits.maximumCostlyReturns else { return decision(false, "waiting for news") }
@@ -371,6 +394,7 @@ enum DirectWatchAutoHandover {
             guard phase == .holding else { return }
             phase = .released
             holdStartedAt = nil
+            connectedAt = nil
             pendingRelease = Release(releasedAt: now, isBlind: phoneNews(at: now) == .none)
             // A correction of an older try must not change the count while this one is running.
             lastReturn = nil
@@ -381,10 +405,12 @@ enum DirectWatchAutoHandover {
 
         /// The link dropped without a release. Ask for it again at once: either device may get it.
         mutating func linkLost() {
+            connectedAt = nil
             if phase == .holding { phase = .waiting }
         }
 
         mutating func connected(at now: Date) -> ConnectionTiming {
+            connectedAt = now
             guard let notBefore else { return .expected }
             guard notBefore.timeIntervalSince(now) > Limits.earlyConnectionTolerance else {
                 earlyConnections = 0

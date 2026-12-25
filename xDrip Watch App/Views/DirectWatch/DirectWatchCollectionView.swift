@@ -166,6 +166,9 @@ struct DirectWatchCollectionView: View {
                             .foregroundStyle(.secondary)
                             .padding(.top, 6)
                     }
+                    if let status = collector.autoHandover.status {
+                        Text(status).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                    }
                     Divider().padding(.vertical, 9)
                     Button(action: onAlerts) {
                         actionLabel(TextsDirectWatch.alerts)

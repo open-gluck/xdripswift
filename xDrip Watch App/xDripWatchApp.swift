@@ -37,7 +37,7 @@ struct xDrip_Watch_AppApp: App {
                         DirectWatchAlertsView(collector: watchState.directWatchCollector)
                     }
                     .navigationDestination(isPresented: $showsHandoverSpike) {
-                        HandoverSpikeWatchView()
+                        HandoverSpikeWatchView(collector: watchState.directWatchCollector)
                     }
             }
             .modifier(DirectWatchCollectionFeedback(collector: watchState.directWatchCollector))

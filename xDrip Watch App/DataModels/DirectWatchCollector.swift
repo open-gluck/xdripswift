@@ -153,6 +153,8 @@ extension DirectWatchSingleLinkRadio {
     @Published private(set) var urgentLowNotificationsEnabled = UserDefaults.standard.bool(forKey: ConstantsDirectWatch.urgentLowNotificationsKey)
     @Published private(set) var lowNotificationsEnabled = UserDefaults.standard.bool(forKey: ConstantsDirectWatch.lowNotificationsKey)
     let uploadCoordinator: DirectWatchUploadCoordinator
+    /// Takes a Libre 2 sensor over while the iPhone cannot collect. Separate from a manual handover.
+    let autoHandover: DirectWatchAutoHandoverController
     private var lastPhoneContactAt = UserDefaults.standard.object(forKey: ConstantsDirectWatch.lastPhoneContactKey) as? Date
     private var lastPublishedControlID: String?
 
@@ -178,6 +180,8 @@ extension DirectWatchSingleLinkRadio {
                   let revision = activeSingleLink.settings?.revision else { return [] }
             return activeSingleLink.radio.uploadServices.intersection(uploadCoordinator.singleLinkReadyServices(revision: revision))
         }
+        // The iPhone doesn't know the automatic readings yet, so the Watch must not claim their upload.
+        guard !autoHandover.isEnabled else { return [] }
         return uploadCoordinator.cloudUploadEnabled ? Set(supportedUploadServices) : []
     }
 
@@ -199,11 +203,13 @@ extension DirectWatchSingleLinkRadio {
         return Set(readings.lazy.filter { $0.collectionSessionId == id.generation && $0[keyPath: ownership] == true }.map(\.id))
     }
 
-    var activeSingleLinkSensorStartDate: Date? { activeSingleLink?.radio.sensorStartDate }
-    var activeLibreCollectionID: UUID? { activeSingleLink?.id.generation }
+    var activeSingleLinkSensorStartDate: Date? { activeSingleLink?.radio.sensorStartDate ?? autoHandover.profile?.sensorStartDate }
+    var activeLibreCollectionID: UUID? { activeSingleLink?.id.generation ?? autoHandover.collectingEpisode }
 
     var activePhysicalSensorSessionId: String? {
         if let activeSingleLink { return activeSingleLink.radio.physicalSensorSessionId }
+        // Also while the iPhone collects, so that the screens show the readings of both devices.
+        if let profile = autoHandover.profile { return profile.physicalSensorSessionId }
         guard isConfigured, let configuration, let sensorSessionBinding,
               sensorSessionBinding.matches(configuration) else { return nil }
         return sensorSessionBinding.physicalSensorSessionId
@@ -232,6 +238,9 @@ extension DirectWatchSingleLinkRadio {
 
     func readingStatus(at now: Date) -> DirectWatchReadingStatus {
         if let singleLink = singleLinkConnectionStatus(at: now) { return singleLink.readingStatus(at: now) }
+        if autoHandover.isHolding {
+            return DirectWatchReadingStatus(isConfigured: true, isSuspended: false, latestReadingAt: latestReadingAt, now: now)
+        }
         if showsLibreConnection {
             let status = handoffStatus(pending: nil)
             if status.isInStandby { return .phoneCollecting }
@@ -258,6 +267,7 @@ extension DirectWatchSingleLinkRadio {
     var displaySettings: DirectWatchDisplaySettings? { configuredRadio.displaySettings }
     var alertSettings: DirectWatchMessages.GrantRequest.Settings.Alerts? {
         if let activeSingleLink { return activeSingleLink.alerts }
+        if autoHandover.isEnabled { return autoHandover.alerts }
         return configuration.map { configuredRadio.alertSettings(for: $0) }
     }
 
@@ -391,13 +401,17 @@ extension DirectWatchSingleLinkRadio {
         self.configuredRadio = configuredRadio
         self.singleLinkRadioFactory = singleLinkRadioFactory
         self.uploadCoordinator = uploadCoordinator ?? DirectWatchUploadCoordinator()
+        autoHandover = DirectWatchAutoHandoverController(directory: storeURL.deletingLastPathComponent()) { profile, peripheralID, log in
+            DirectWatchLibre2Radio.automatic(profile: profile, peripheralID: peripheralID, log: log)
+        }
         super.init()
         configuredRadio.attach(to: self)
         HandoverSpikeWaiter.shared.journal = { [weak self] in self?.log($0) }
         HandoverSpikeWaiter.shared.isCollecting = { [weak self] in
             guard let self else { return false }
-            return self.activeSingleLink != nil || self.collectionIsEnabled
+            return self.activeSingleLink != nil || self.collectionIsEnabled || self.autoHandover.isEnabled
         }
+        connectAutoHandover()
         // Pausing collection holds both queues. A request already sent can still finish.
         self.uploadCoordinator.nightscoutUploader.collectionAllowsUpload = { [weak self] in
             self?.mayDeliverUpload(to: .nightscout) == true
@@ -444,6 +458,7 @@ extension DirectWatchSingleLinkRadio {
         }
         if singleLinkBlocksConfiguredRadio { self.uploadCoordinator.restoreSingleLinkUploads(revision: nil) }
         restoreSingleLinkRadio()
+        autoHandover.launch(isAllowed: canUseAutoHandover)
         if returnedUploadGrantID != nil { self.uploadCoordinator.retryPendingUploads() }
         // Old automatic high and sensor alerts are no longer part of the Watch alert settings.
         clearNotifications(collectionIsEnabled && !storageFailed
@@ -780,6 +795,7 @@ extension DirectWatchSingleLinkRadio {
                         radio.setBackfillStart(startedAt)
                         self.liveSingleLinkGrant = LiveSingleLinkGrant(restart: restart, radio: radio, collectionStartedAt: startedAt)
                     }, start: {
+                        self.autoHandover.turnOff("manual collection started")
                         radio.start()
                         self.publishCollectionFeedback(symbol: ConstantsDirectWatch.watchSymbol,
                                                        accessibilityLabel: TextsDirectWatch.watchOwnsCollection, haptic: .start, drawsOuterRing: true)
@@ -1084,10 +1100,72 @@ extension DirectWatchSingleLinkRadio {
         return true
     }
 
+    // MARK: - Automatic handover
+
+    private var canUseAutoHandover: Bool {
+        !storageFailed && liveSingleLinkGrant == nil && !isConfigured && configuration == nil
+            && DirectWatchSingleLinkPolicy.collectingGrantID(onWatch: watchGrant) == nil
+            && DirectWatchSingleLinkPolicy.pendingWatchReturnID(for: watchGrant) == nil
+    }
+
+    private func connectAutoHandover() {
+        autoHandover.log = { [weak self] in self?.log($0) }
+        autoHandover.battery = {
+            let device = WKInterfaceDevice.current()
+            device.isBatteryMonitoringEnabled = true
+            defer { device.isBatteryMonitoringEnabled = false }
+            return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
+        }
+        autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
+        autoHandover.deliver = { [weak self] in self?.acceptAutoHandoverReading($0, episode: $1) ?? false }
+        autoHandover.onEpisodeEnded = { [weak self] episode in
+            guard let self else { return }
+            DirectWatchCollectionSession.updateSingleLink(&self.collectionSessions, grantGeneration: episode, collecting: false, now: .now)
+            self.save()
+            self.updateMissedReadingNotification()
+        }
+    }
+
+    /// Returns false only when the reading could not be saved.
+    private func acceptAutoHandoverReading(_ incoming: DirectWatchBgReading, episode: UUID) -> Bool {
+        guard canUseAutoHandover else { return false }
+        guard storedReading(withID: incoming.id) == nil else { return true }
+        var reading = incoming
+        reading.watchAdjustment = autoHandover.saved?.adjustment?.result(for: reading)
+        return storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false) { [self] in
+            DirectWatchCollectionSession.updateSingleLink(&collectionSessions, grantGeneration: episode, collecting: true, now: .now)
+            trimCollectionSessions()
+        }
+    }
+
+    #if DEBUG
+    /// Device test only: uses what an earlier manual handover left on the Watch. Returns the reason when that is not possible.
+    func turnOnAutoHandoverForTest() -> String? {
+        guard canUseAutoHandover else { return "Return collection to the iPhone first" }
+        guard let restart = try? readSingleLinkRestart(),
+              let profile = DirectWatchLibre2Profile.decode(restart.adoption, for: restart.id.standby.binding),
+              let sensor = HandoverSpike.sensor, sensor.uid == profile.sensorUID,
+              let minute = UInt16(exactly: sensor.age(at: .now)) else {
+            return "Collect one reading on the Watch with a manual handover first"
+        }
+        HandoverSpikeWaiter.shared.disarm("Automatic handover turned on")
+        let mode = DirectWatchAutoHandover.Mode(generation: UUID(), revision: Date().timeIntervalSince1970, isEnabled: true,
+                                                sensorUID: profile.sensorUID, profile: restart.adoption)
+        let anchor = DirectWatchAutoHandover.Anchor(sensorMinute: minute, receivedAt: sensor.startDate.addingTimeInterval(Double(minute) * 60))
+        let record = DirectWatchAutoHandover.WatchRecord(mode: mode, peripheralID: sensor.peripheralID, anchor: anchor)
+        guard autoHandover.turnOn(record, alerts: restart.settings?.alerts, adjustment: restart.watchCollectionAdjustment) else {
+            return "The state could not be saved"
+        }
+        requestNotificationAuthorization()
+        return nil
+    }
+    #endif
+
     // MARK: - App lifecycle
 
     func start() {
         guard collectionIsEnabled, let configuration, configuredRadio.isValidConfiguration(configuration), !storageFailed else { return }
+        autoHandover.turnOff("another Watch collection started")
         uploadCoordinator.retryPendingUploads()
         requestNotificationAuthorization()
         configuredRadio.start()
@@ -1102,6 +1180,7 @@ extension DirectWatchSingleLinkRadio {
         configuredRadio.foreground()
         log("App active, status=\(status)")
         scheduleStalledReconnectCheck(trigger: "foreground")
+        autoHandover.check("app opened")
         if collectionIsEnabled { start() }
         sync()
     }
@@ -1130,6 +1209,7 @@ extension DirectWatchSingleLinkRadio {
             log("Bluetooth background task completed, single-link collection active")
             return
         }
+        await autoHandover.handleWake()
         guard collectionIsEnabled else {
             sync()
             log("Bluetooth background task completed, collection inactive")
@@ -1321,6 +1401,8 @@ extension DirectWatchSingleLinkRadio {
         let reference: Date
         if let activeSingleLink, activeSingleLink.alerts != nil {
             reference = max(activeSingleLink.activatedAt, collectedAt ?? .distantPast)
+        } else if let holdStartedAt = autoHandover.holdStartedAt, autoHandover.alerts != nil {
+            reference = max(holdStartedAt, collectedAt ?? .distantPast)
         } else {
             guard collectionIsEnabled, configuration != nil,
                   let configuredReference = [collectedAt, collectionResumedAt, collectionSessions.last?.startedAt]
@@ -1461,7 +1543,7 @@ extension DirectWatchSingleLinkRadio {
         reportStoredReading(reading)
         updateMissedReadingNotification()
         let now = Date()
-        if let alerts, DirectWatchAlertPolicy.mayNotify(collecting: (collectionIsEnabled || activeSingleLink != nil) && !storageFailed,
+        if let alerts, DirectWatchAlertPolicy.mayNotify(collecting: (collectionIsEnabled || activeSingleLink != nil || autoHandover.isHolding) && !storageFailed,
                                                        lastPhoneContact: lastPhoneContactAt, now: now),
            let alert = DirectWatchAlertPolicy.glucoseAlert(value: reading.effectiveGlucoseInMgDl, measuredAt: reading.timeStamp, now: now,
                 isBackfill: reading.isWatchBackfill,
@@ -1499,7 +1581,9 @@ extension DirectWatchSingleLinkRadio {
         recordFirstReading(of: reading)
         readings.append(reading)
         readings.sort { $0.timeStamp > $1.timeStamp }
-        pendingIDs.insert(reading.id)
+        // The iPhone would reject automatic readings for now, and the Watch would send them again every minute.
+        let isAutomatic = reading.collectionSessionId != nil && reading.collectionSessionId == autoHandover.saved?.record.episode
+        if !isAutomatic { pendingIDs.insert(reading.id) }
         readings.removeAll { $0.timeStamp < Date().addingTimeInterval(-ConstantsDirectWatch.localReadingRetention) && !pendingIDs.contains($0.id) }
         guard save() else {
             if reading.watchNightscoutOwned == true || reading.watchDexcomShareOwned == true {
