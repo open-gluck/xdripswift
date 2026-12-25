@@ -10,6 +10,7 @@ import Combine
 import CoreData
 import Foundation
 import OSLog
+import UIKit
 import WatchConnectivity
 import WidgetKit
 
@@ -231,6 +232,25 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         autoHandover.readSettings = { [weak self] in
             guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
             return self.singleLink.automaticHandoverSettings(for: profile.binding)
+        }
+        autoHandover.latestReading = { [weak self] in
+            self?.bgReadingsAccessor.last(forSensor: nil, includingSuppressed: true).map { ($0.calculatedValue, $0.timeStamp) }
+        }
+        autoHandover.lowLimit = {
+            // Zero until the user changes it.
+            let limit = UserDefaults.standard.lowMarkValue
+            return limit > 0 ? limit : ConstantsBGGraphBuilder.defaultLowMarkInMgdl
+        }
+        autoHandover.letGo = { [weak self] in (self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter)?.letGo(for: $0) }
+        autoHandover.takeBack = { [weak self] in
+            guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter else { return }
+            // Replacing the request takes a few seconds, and the app must not be suspended before it is done.
+            let task = UIApplication.shared.beginBackgroundTask(withName: "Libre 2 reconnect")
+            transmitter.takeBack()
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(6))
+                UIApplication.shared.endBackgroundTask(task)
+            }
         }
         autoHandover.raiseStockNumber = { number in
             let defaults = UserDefaults.standard
@@ -489,6 +509,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 self.traceWatchUploadStatus(services)
             }
             if let report = DirectWatchAutoHandover.WatchReport.decode(payload) { self.autoHandover.receive(report) }
+            if let request = DirectWatchAutoHandover.MeetingRequest.decode(payload) { self.autoHandover.receive(request) }
             guard let data = payload["directWatchReadings"] as? Data, data.count <= 100_000,
                   let readings = try? JSONDecoder().decode([DirectWatchBgReading].self, from: data),
                   contextFence == nil ? readings.count <= ConstantsDirectWatch.maximumSyncBatchReadings : readings.count == 1 else {

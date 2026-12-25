@@ -155,6 +155,11 @@ extension DirectWatchSingleLinkRadio {
     let uploadCoordinator: DirectWatchUploadCoordinator
     /// Takes a Libre 2 sensor over while the iPhone cannot collect. Separate from a manual handover.
     let autoHandover: DirectWatchAutoHandoverController
+    private var isInForeground = false
+    private var sensorFinder: DirectWatchSensorFinder?
+    /// The sensor this opening of the app already looked for.
+    private var searchedGeneration: UUID?
+    private var hasAskedPhoneToLetGo = false
     private var lastPhoneContactAt = UserDefaults.standard.object(forKey: ConstantsDirectWatch.lastPhoneContactKey) as? Date
     private var lastPublishedControlID: String?
 
@@ -1164,6 +1169,45 @@ extension DirectWatchSingleLinkRadio {
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }
         if isNewer { sendAutoHandoverReport() }
+        meetSensorIfNeeded()
+    }
+
+    /// Once per opening, because the iPhone has no readings while the Watch looks for the sensor.
+    func meetSensorIfNeeded() {
+        // Just after opening, the iPhone is often not reachable yet.
+        if sensorFinder != nil { return askPhoneToLetGo() }
+        guard isInForeground, canUseAutoHandover, sensorFinder == nil, let sensor = autoHandover.sensorToMeet,
+              sensor.generation != searchedGeneration, let uid = autoHandover.profile?.sensorUID else { return }
+        searchedGeneration = sensor.generation
+        hasAskedPhoneToLetGo = false
+        log("Auto handover: looking for the sensor")
+        sensorFinder = DirectWatchSensorFinder(name: sensor.name, duration: DirectWatchAutoHandover.Limits.meetingSearch) { [weak self] id in
+            guard let self else { return }
+            self.sensorFinder = nil
+            if let id {
+                DirectWatchAutoHandover.KnownSensor(uid: uid, peripheralID: id).save()
+                self.autoHandover.sensorMet(id, generation: sensor.generation)
+            } else {
+                self.log("Auto handover: the sensor was not found")
+            }
+            if self.hasAskedPhoneToLetGo { _ = self.sendMeetingRequest(isFinished: true) }
+            if id != nil { self.sendAutoHandoverReport() }
+        }
+        askPhoneToLetGo()
+    }
+
+    private func askPhoneToLetGo() {
+        guard !hasAskedPhoneToLetGo, sendMeetingRequest(isFinished: false) else { return }
+        hasAskedPhoneToLetGo = true
+        log("Auto handover: asked the iPhone to let go of the sensor")
+    }
+
+    private func sendMeetingRequest(isFinished: Bool) -> Bool {
+        let session = WCSession.default
+        guard let generation = searchedGeneration, session.activationState == .activated, session.isReachable else { return false }
+        session.sendMessage(DirectWatchAutoHandover.MeetingRequest(generation: generation, isFinished: isFinished).payload,
+                            replyHandler: nil, errorHandler: nil)
+        return true
     }
 
     private var autoHandoverReport: [String: Any] {
@@ -1199,6 +1243,9 @@ extension DirectWatchSingleLinkRadio {
         log("App active, status=\(status)")
         scheduleStalledReconnectCheck(trigger: "foreground")
         autoHandover.check("app opened")
+        if !isInForeground { searchedGeneration = nil }
+        isInForeground = true
+        meetSensorIfNeeded()
         if collectionIsEnabled { start() }
         sync()
     }
@@ -1206,6 +1253,8 @@ extension DirectWatchSingleLinkRadio {
     func background() {
         configuredRadio.background()
         log("App entered background, status=\(status)")
+        isInForeground = false
+        sensorFinder?.stop()
         flushJournal()
     }
 

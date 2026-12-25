@@ -76,6 +76,13 @@ enum DirectWatchAutoHandover {
         /// How long the Watch does without delayed requests after they failed, before it tries them again.
         static let delayRetryAfter: TimeInterval = 24 * 60 * 60
         static let clockTolerance: TimeInterval = 60
+        /// How long the iPhone lets go of a new sensor, so that the Watch can see it once.
+        static let meetingPause: TimeInterval = 90
+        /// Shorter than the pause, so that the iPhone's request doesn't hide the sensor during the search.
+        static let meetingSearch: TimeInterval = 75
+        static let meetingInterval: TimeInterval = 10 * 60
+        /// The iPhone only lets go while it knows that glucose isn't low.
+        static let meetingReadingAge: TimeInterval = 6 * 60
     }
 
     // MARK: - Sensor age
@@ -304,6 +311,18 @@ enum DirectWatchAutoHandover {
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
     }
 
+    /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.
+    struct MeetingRequest: Codable, Equatable {
+        static let key = "directWatchAutoMeeting"
+
+        let generation: UUID
+        /// The Watch has seen the sensor, or stopped looking.
+        let isFinished: Bool
+
+        var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key) }
+        static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
+    }
+
     enum WatchState: String, Codable {
         case off, unreadable, waiting, holding, released
         /// The Watch doesn't know the Bluetooth identifier of this sensor.
@@ -474,6 +493,12 @@ enum DirectWatchAutoHandover {
             let age = now.timeIntervalSince(evidence.measuredAt)
             if evidence.canCollect { return age <= Limits.evidenceIsRecentFor ? .ready : .none }
             return age <= Limits.refusalIsRecentFor ? .unable : .none
+        }
+
+        /// The Watch saw the sensor for the first time, while the iPhone let go of it. The iPhone gets it back first.
+        mutating func met(_ id: UUID, at now: Date) {
+            peripheralID = id
+            delay(until: now.addingTimeInterval(Limits.releaseDelay), .phoneFirst)
         }
 
         // MARK: Readings

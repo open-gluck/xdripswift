@@ -135,6 +135,24 @@ extension DirectWatchAutoHandover {
         }
     }
 
+    // MARK: - First meeting
+
+    /// Set while the Watch needs to see the sensor once.
+    var sensorToMeet: (generation: UUID, name: String)? {
+        guard state == .notMet, let mode = saved?.record.mode, let profile else { return nil }
+        return (mode.generation, profile.advertisementName)
+    }
+
+    func sensorMet(_ peripheralID: UUID, generation: UUID) {
+        guard let sensorToMeet, sensorToMeet.generation == generation, var next = saved else { return }
+        next.record.met(peripheralID, at: now())
+        guard save(next) else { return }
+        write("MET the sensor, the iPhone gets it back first")
+        endRadio()
+        startRadio()
+        onChange()
+    }
+
     // MARK: - On and off
 
     /// Call once at launch. `isAllowed` is false while another Watch collection is set up.
@@ -360,7 +378,7 @@ extension DirectWatchAutoHandover {
         case .sensorUnknown:
             guard !isSensorUnknown else { return }
             isSensorUnknown = true
-            write("NOT MET: watchOS doesn't know this sensor. Collect with the Watch once")
+            write("NOT MET: watchOS doesn't know this sensor")
             onChange()
 
         case .connected:

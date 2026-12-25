@@ -281,7 +281,7 @@ enum TextsDirectWatch {
         switch state {
         case .off: text("directWatchAutoOff", "Automatic handover is off.")
         case .unreadable: text("directWatchAutoUnreadable", "Automatic handover stopped, because its saved state could not be read. Turn it off and on again on the iPhone.")
-        case .notMet: text("directWatchAutoNotMet", "The Watch doesn't know this sensor yet. Switch to the Watch and back once by hand.")
+        case .notMet: text("directWatchAutoNotMet", "The Watch doesn't know this sensor yet. Open xDrip on the Watch for a minute, close to the sensor and the iPhone.")
         case .waiting: text("directWatchAutoWaiting", "Automatic handover: ready to take over from the iPhone.")
         case .holding: text("directWatchAutoHolding", "Automatic handover: the Watch is collecting.")
         case .released: text("directWatchAutoReleased", "Automatic handover: waiting for the iPhone to take the sensor back.")

@@ -1141,6 +1141,7 @@ extension WatchStateModel: WCSessionDelegate {
                 self.probePhoneLink()
             }
             self.directWatchCollector.sync()
+            self.directWatchCollector.meetSensorIfNeeded()
             // retry AGP requests that were made before the phone became reachable
             self.sendPendingAGPRequestIfPossible()
         }

@@ -535,6 +535,33 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(logged("NOT MET"))
     }
 
+    func testAfterMeetingTheSensorTheIPhoneGoesFirst() throws {
+        let controller = controller()
+        XCTAssertTrue(controller.turnOn(try record(peripheralID: nil)))
+        let sensor = try XCTUnwrap(controller.sensorToMeet)
+        XCTAssertEqual(sensor.name, "ABBOTTTESTSERIAL")
+        controller.sensorMet(UUID(), generation: UUID())
+        XCTAssertEqual(controller.state, .notMet)
+        let id = UUID()
+        controller.sensorMet(id, generation: sensor.generation)
+        XCTAssertEqual(controller.state, .waiting)
+        XCTAssertNil(controller.sensorToMeet)
+        XCTAssertEqual(try savedRecord().peripheralID, id)
+        send(.bluetooth(isOn: true), 0)
+        send(.requestNeeded(.disconnected), 0)
+        XCTAssertEqual(radio.requests, [135])
+    }
+
+    func testASensorThatWatchOSForgotCanBeMetAgain() async throws {
+        let controller = try started()
+        send(.sensorUnknown, 1)
+        let sensor = try XCTUnwrap(controller.sensorToMeet)
+        controller.sensorMet(UUID(), generation: sensor.generation)
+        for _ in 0..<100 where radios.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(radios.count, 2)
+        XCTAssertEqual(controller.state, .waiting)
+    }
+
     func testAnUnreadableStateIsOffAndReported() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data("broken".utf8).write(to: stateURL)

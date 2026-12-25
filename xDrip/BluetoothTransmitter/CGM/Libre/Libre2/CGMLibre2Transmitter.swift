@@ -457,6 +457,11 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     // A Core Bluetooth restoration can leave notifications enabled, but the
     // decryption session belongs to the old process. Reconnect for a fresh challenge.
+    #if os(iOS)
+    /// Set while the iPhone lets go of the sensor for the Watch. Only used on the Bluetooth queue.
+    private var letsGoUntil: Date?
+    #endif
+
     override func shouldReconnectRestoredPeripheral() -> Bool { usesGen2 }
 
     override func connectionDisplayName(for peripheral: CBPeripheral) -> String? {
@@ -471,6 +476,41 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         DirectWatchAutoHandover.PhoneEvent.post(.disconnected(DirectWatchAutoHandover.describe(error)))
         super.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
+
+    #if os(iOS)
+    /// Lets the Watch see the sensor. The next request is submitted at once with a start delay, so iOS carries it out even
+    /// when the app is suspended. Nothing is saved: after a relaunch the iPhone connects without a delay.
+    func letGo(for duration: TimeInterval) {
+        runOnCentralQueue { [weak self] in
+            guard let self, self.getConnectionStatus() == .connected else { return }
+            self.letsGoUntil = Date().addingTimeInterval(duration)
+            self.disconnect()
+            self.runOnCentralQueue(after: duration) { [weak self] in self?.takeBack() }
+        }
+    }
+
+    /// Replaces the delayed request with a normal one.
+    func takeBack() {
+        runOnCentralQueue { [weak self] in
+            guard let self, self.letsGoUntil != nil else { return }
+            self.letsGoUntil = nil
+            // Without a request yet, the disconnect callback asks without a delay.
+            guard self.getConnectionStatus() == .connecting, let id = self.deviceAddress.flatMap(UUID.init(uuidString:)) else { return }
+            Task { _ = await self.retryKnownPeripheralConnection(id) }
+        }
+    }
+
+    override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
+        let remaining = min(letsGoUntil?.timeIntervalSinceNow ?? 0, DirectWatchAutoHandover.Limits.meetingPause)
+        submitConnection(to: peripheral, using: central, startDelay: max(0, Int(remaining.rounded(.up))))
+    }
+
+    override func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        // The delay may be the reason. The stock class asks again after this.
+        letsGoUntil = nil
+        super.centralManager(central, didFailToConnect: peripheral, error: error)
+    }
+    #endif
 
     override func reconnectAfterDisconnect(_ central: CBCentralManager) {
         guard gen2WaitingForCredentials else {

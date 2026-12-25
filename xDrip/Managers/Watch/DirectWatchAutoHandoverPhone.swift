@@ -86,6 +86,12 @@ extension DirectWatchAutoHandover {
     var readSettings: () -> Data? = { nil }
     /// Sends now when the Watch is reachable, and otherwise replaces the message that is still waiting for it.
     var send: ([String: Any]) -> Void = { _ in }
+    /// The latest glucose value in mg/dL, with its date.
+    var latestReading: () -> (mgDl: Double, date: Date)? = { nil }
+    var lowLimit: () -> Double = { .infinity }
+    /// Disconnects, and asks for the sensor again after this time at the latest.
+    var letGo: (TimeInterval) -> Void = { _ in }
+    var takeBack: () -> Void = {}
     /// The stock number must continue above this one.
     var raiseStockNumber: (UInt16) -> Void = { _ in }
 
@@ -97,6 +103,7 @@ extension DirectWatchAutoHandover {
     private var isBluetoothOn = true
     private var isConnected = false
     private var lastNewsAt: Date?
+    private var lastMeetingAt: Date?
     private var lastSettings: Data?
 
     init(directory: URL, numbers: Auto.PhoneNumbers, now: @escaping () -> Date = { Date() }) {
@@ -274,6 +281,29 @@ extension DirectWatchAutoHandover {
     private func repeatMessage() {
         guard lastNewsAt.map({ now().timeIntervalSince($0) >= Self.repeatInterval || $0 > now() }) ?? true else { return }
         sendMessage()
+    }
+
+    // MARK: - First meeting
+
+    /// A connected sensor is invisible to the Watch, so the iPhone lets go for a moment.
+    func receive(_ request: Auto.MeetingRequest) {
+        guard isActive, request.generation == saved.mode?.generation else { return }
+        if request.isFinished {
+            write("the Watch stopped looking for the sensor")
+            return takeBack()
+        }
+        let now = now()
+        let isTooSoon = lastMeetingAt.map { abs(now.timeIntervalSince($0)) < Auto.Limits.meetingInterval } ?? false
+        let refusal: String?
+        if !isConnected { refusal = "the iPhone isn't connected to it" }
+        else if isTooSoon { refusal = "it was asked a short time ago" }
+        else if let reading = latestReading(), abs(now.timeIntervalSince(reading.date)) <= Auto.Limits.meetingReadingAge {
+            refusal = reading.mgDl > lowLimit() ? nil : "glucose is low"
+        } else { refusal = "there is no recent reading" }
+        if let refusal { return write("the Watch wants to meet the sensor, NOT letting go: \(refusal)") }
+        lastMeetingAt = now
+        write("letting go of the sensor for at most \(Int(Auto.Limits.meetingPause)) s, so that the Watch can meet it")
+        letGo(Auto.Limits.meetingPause)
     }
 
     // MARK: - Readings from the Watch

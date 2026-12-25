@@ -256,6 +256,49 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         }
     }
 
+    func testTheIPhoneLetsGoOnlyWhenItIsSafeAndNotTooOften() throws {
+        let phone = phone()
+        var pauses: [TimeInterval] = []
+        var takenBack = 0
+        var glucose: (mgDl: Double, date: Date)? = (120, start)
+        phone.letGo = { pauses.append($0) }
+        phone.takeBack = { takenBack += 1 }
+        phone.latestReading = { glucose }
+        phone.lowLimit = { 70 }
+        phone.setOn(true)
+        let generation = try message().mode.generation
+        let ask = Auto.MeetingRequest(generation: generation, isFinished: false)
+        XCTAssertEqual(Auto.MeetingRequest.decode(ask.payload), ask)
+
+        phone.receive(ask)
+        XCTAssertEqual(pauses, [], "not connected")
+        phone.handle(.frame(sensorMinute: 5_000))
+        phone.receive(.init(generation: UUID(), isFinished: false))
+        XCTAssertEqual(pauses, [], "another sensor")
+        glucose = (70, start)
+        phone.receive(ask)
+        glucose = nil
+        phone.receive(ask)
+        glucose = (120, at(-7))
+        phone.receive(ask)
+        XCTAssertEqual(pauses, [], "low, unknown and old glucose")
+        glucose = (120, start)
+        phone.receive(ask)
+        phone.receive(ask)
+        XCTAssertEqual(pauses, [90])
+        phone.receive(.init(generation: generation, isFinished: true))
+        XCTAssertEqual(takenBack, 1)
+        now = at(11)
+        glucose = (120, now)
+        phone.receive(ask)
+        XCTAssertEqual(pauses, [90, 90])
+        phone.setOn(false)
+        now = at(30)
+        glucose = (120, now)
+        phone.receive(ask)
+        XCTAssertEqual(pauses, [90, 90])
+    }
+
     func testTheStatusSaysWhoHasTheSensorAndWhatIsWrong() throws {
         let phone = phone()
         XCTAssertTrue(phone.isAvailable)
