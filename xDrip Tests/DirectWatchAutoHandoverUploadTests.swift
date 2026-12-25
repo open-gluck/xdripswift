@@ -449,6 +449,14 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         manager.takeOverWatchReadings(rows)
         let queued = try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements"))
         XCTAssertEqual(Set(queued.keys), Set([rows[10].id, rows[15].id]))
+        // Sent again alone, or arriving later: next to one that waits.
+        manager.takeOverWatchReadings([rows[12]])
+        manager.takeOverWatchReadings([rows[10]])
+        XCTAssertEqual(Set(try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements")).keys), Set(queued.keys))
+        let stored = [(id: rows[10].id, date: rows[10].timeStamp)]
+        XCTAssertFalse(HealthKitManager.hasRoom(id: rows[12].id, date: rows[12].timeStamp, among: stored))
+        XCTAssertTrue(HealthKitManager.hasRoom(id: rows[10].id, date: rows[10].timeStamp, among: stored), "its value can change")
+        XCTAssertTrue(HealthKitManager.hasRoom(id: rows[15].id, date: rows[15].timeStamp, among: stored))
     }
 }
 
