@@ -17,18 +17,27 @@ struct xDrip_Watch_AppApp: App {
     @StateObject var watchState = WatchStateModel()
     @State private var showsCollectedReadings = false
     @State private var showsDirectWatchAlerts = false
-    
+    @State private var showsHandoverSpike = false
+
+    init() {
+        HandoverSpikeWaiter.shared.resumeIfArmed()
+    }
+
     var body: some Scene {
         WindowGroup {
             NavigationStack {
                 RootView(onCollectedReadings: { showsCollectedReadings = true },
-                         onAlerts: { showsDirectWatchAlerts = true })
+                         onAlerts: { showsDirectWatchAlerts = true },
+                         onHandoverSpike: { showsHandoverSpike = true })
                     // Carousel pages are lazy. Register destinations directly at the stack root.
                     .navigationDestination(isPresented: $showsCollectedReadings) {
                         DirectWatchCollectedReadingsView(collector: watchState.directWatchCollector)
                     }
                     .navigationDestination(isPresented: $showsDirectWatchAlerts) {
                         DirectWatchAlertsView(collector: watchState.directWatchCollector)
+                    }
+                    .navigationDestination(isPresented: $showsHandoverSpike) {
+                        HandoverSpikeWatchView()
                     }
             }
             .modifier(DirectWatchCollectionFeedback(collector: watchState.directWatchCollector))
@@ -37,13 +46,18 @@ struct xDrip_Watch_AppApp: App {
                 if !available {
                     showsCollectedReadings = false
                     showsDirectWatchAlerts = false
+                    showsHandoverSpike = false
                 }
             }
         }
         
         #if os(watchOS)
         .backgroundTask(.bluetoothAlert) {
+            await HandoverSpikeWaiter.shared.holdForReading()
             await watchState.directWatchCollector.handleBluetoothBackground()
+        }
+        .backgroundTask(.appRefresh(HandoverSpikeWaiter.refreshID)) {
+            await HandoverSpikeWaiter.shared.handleRefresh()
         }
         #endif
 

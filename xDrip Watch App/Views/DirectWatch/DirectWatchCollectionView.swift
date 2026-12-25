@@ -30,6 +30,7 @@ struct DirectWatchCollectionView: View {
     // destinations: lazy page recreation would pop the child or hide its destination.
     let onCollectedReadings: () -> Void
     let onAlerts: () -> Void
+    let onHandoverSpike: () -> Void
     @State private var showsResetConfirmation = false
     @State private var resetTarget = ResetTarget.dualLink
     @State private var waitingForReset = false
@@ -37,11 +38,13 @@ struct DirectWatchCollectionView: View {
     @State private var logFeedback: Bool?
     @State private var resetFeedback: Bool?
 
-    init(collector: DirectWatchCollector, onCollectedReadings: @escaping () -> Void, onAlerts: @escaping () -> Void) {
+    init(collector: DirectWatchCollector, onCollectedReadings: @escaping () -> Void, onAlerts: @escaping () -> Void,
+         onHandoverSpike: @escaping () -> Void = {}) {
         self.collector = collector
         uploadCoordinator = collector.uploadCoordinator
         self.onCollectedReadings = onCollectedReadings
         self.onAlerts = onAlerts
+        self.onHandoverSpike = onHandoverSpike
     }
 
     private var availableReset: (target: ResetTarget, enabled: Bool)? {
@@ -172,6 +175,11 @@ struct DirectWatchCollectionView: View {
                     sectionHeader(TextsDirectWatch.diagnosis)
                     Button(action: onCollectedReadings) {
                         actionLabel(TextsDirectWatch.collectedReadings)
+                    }
+                    .buttonStyle(DirectWatchButtonStyle())
+                    .padding(.bottom, 6)
+                    Button(action: onHandoverSpike) {
+                        actionLabel("Handover spike")
                     }
                     .buttonStyle(DirectWatchButtonStyle())
                     .padding(.bottom, 6)

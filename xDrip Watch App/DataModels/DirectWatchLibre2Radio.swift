@@ -139,6 +139,7 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
 
     private func startTransmitter(peripheralID: UUID?) {
         hasLoggedDecodedCallback = false
+        HandoverSpikeWaiter.shared.disarm("Watch collection started")
         transmitter = DirectWatchLibre2DiagnosticTransmitter(peripheralID: peripheralID, profile: profile, radio: self, log: log)
     }
 

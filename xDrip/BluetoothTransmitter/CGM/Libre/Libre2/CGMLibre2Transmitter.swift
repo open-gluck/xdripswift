@@ -234,6 +234,11 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     }
 
     #endif
+    override func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        HandoverSpike.bluetoothChanged(isOn: central.state == .poweredOn)
+        super.centralManagerDidUpdateState(central)
+    }
+
     override func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard !isReleased else { return }
         #if os(iOS)
@@ -383,11 +388,16 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
         let defaults = UserDefaults.standard
         let current = defaults.libreActiveSensorUnlockCount
-        guard current < UInt16.max, UInt32(current) + 1 <= UInt32.max - defaults.libreActiveSensorUnlockCode,
-              reserveNextUnlockCounter(current + 1) else {
+        guard current < UInt16.max else {
             disconnect()
             return
         }
+        let next = HandoverSpike.nextCounter(after: current, sensorUID: libreSensorUID)
+        guard UInt32(next) <= UInt32.max - defaults.libreActiveSensorUnlockCode, reserveNextUnlockCounter(next) else {
+            disconnect()
+            return
+        }
+        HandoverSpike.unlockSent(next, previous: current, by: self)
 
         #if os(iOS)
         trace("sensorid as data =  %{public}@, patchinfo = %{public}@, unlockcode = %{public}@, unlockcount = %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, libreSensorUID.hexEncodedString(), librePatchInfo.hexEncodedString(), UserDefaults.standard.libreActiveSensorUnlockCode.description, UserDefaults.standard.libreActiveSensorUnlockCount.description)
@@ -439,6 +449,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         if usesGen2 {
             resetGen2Connection()
         }
+        HandoverSpike.disconnected(error: error)
         super.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
 
@@ -683,6 +694,10 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     ) {
         do {
             let decryptedFrame = Data(try Libre2BLEUtilities.decryptBLE(sensorUID: sensorUID, data: encryptedFrame))
+            if decryptedFrame.count > 41 {
+                HandoverSpike.frameReceived(sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID,
+                                            address: deviceAddress, name: deviceName, at: frameArrivalDate, by: self)
+            }
 
             // Keep parser history and its downstream delegates on the main queue. Capturing the
             // arrival date above prevents a scheduling delay here from giving the frame a later

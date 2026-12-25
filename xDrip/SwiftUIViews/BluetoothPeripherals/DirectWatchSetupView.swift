@@ -648,6 +648,9 @@ private struct DirectWatchToolsView: View {
                     Text(TextsDirectWatch.blockPhoneSyncAdvice)
                 }
             }
+            if singleLinkStatus != nil {
+                Section { NavigationLink("Handover spike") { HandoverSpikeView() } }
+            }
             Section(TextsDirectWatch.logs) {
                 Button {
                     requestThrottled = true

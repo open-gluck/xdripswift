@@ -393,6 +393,11 @@ extension DirectWatchSingleLinkRadio {
         self.uploadCoordinator = uploadCoordinator ?? DirectWatchUploadCoordinator()
         super.init()
         configuredRadio.attach(to: self)
+        HandoverSpikeWaiter.shared.journal = { [weak self] in self?.log($0) }
+        HandoverSpikeWaiter.shared.isCollecting = { [weak self] in
+            guard let self else { return false }
+            return self.activeSingleLink != nil || self.collectionIsEnabled
+        }
         // Pausing collection holds both queues. A request already sent can still finish.
         self.uploadCoordinator.nightscoutUploader.collectionAllowsUpload = { [weak self] in
             self?.mayDeliverUpload(to: .nightscout) == true
