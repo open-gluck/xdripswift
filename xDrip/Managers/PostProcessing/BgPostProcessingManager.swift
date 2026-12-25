@@ -1086,6 +1086,22 @@ class BgPostProcessingManager {
         }
     }
 
+    /// Readings of the Watch can arrive after the automatic processing has passed their time. The new ones then follow the
+    /// five-minute setting here, and what was stored before stays as it is.
+    static func hideExtraReadings(_ new: [BgReading], among stored: [BgReading], defaults: UserDefaults = .standard) {
+        guard defaults.useFiveMinuteReadings else { return }
+        let start = defaults.fiveMinuteReadingsStartTimeStamp ?? defaults.postProcessingStartTimeStamp ?? .distantPast
+        let spacing = ConstantsBgSmoothing.fiveMinuteCadenceMinimumTimeBetweenReadingsInMinutes * 60
+        var visible = stored.filter { !new.contains($0) && !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp)
+        for reading in new.sorted(by: { $0.timeStamp < $1.timeStamp }) where reading.timeStamp >= start {
+            if visible.contains(where: { abs($0.timeIntervalSince(reading.timeStamp)) < spacing }) {
+                reading.isSuppressedByFiveMinuteCadence = true
+            } else {
+                visible.append(reading.timeStamp)
+            }
+        }
+    }
+
     /// Keep all source readings in Core Data, but suppress the extra visible points
     /// when the user has chosen to reduce a faster CGM stream down to 5 minute output.
     /// This way the original values are still available for overlays, reprocessing and

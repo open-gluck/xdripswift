@@ -1193,6 +1193,10 @@ extension DirectWatchSingleLinkRadio {
             defer { device.isBatteryMonitoringEnabled = false }
             return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
         }
+        autoHandover.isLow = { [weak self] in
+            guard let self, let reading = self.currentReadings().first(where: { !$0.isWatchBackfill }) else { return false }
+            return self.alertLevel(of: reading, at: .now) != nil
+        }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
         autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
         autoHandover.onStopped = { [weak self] in self?.sendAutoHandoverReport() }
@@ -1203,6 +1207,15 @@ extension DirectWatchSingleLinkRadio {
             self.save()
             self.updateMissedReadingNotification()
         }
+    }
+
+    /// The limit of the Watch's own alerts that this reading is below.
+    private func alertLevel(of reading: DirectWatchBgReading, at now: Date) -> DirectWatchAlertPolicy.GlucoseAlert? {
+        guard let alerts = alertSettings else { return nil }
+        return DirectWatchAlertPolicy.level(value: reading.effectiveGlucoseInMgDl,
+                                            urgent: DirectWatchAlertEntry.current(in: alerts.urgentLowSchedule, at: now),
+                                            low: DirectWatchAlertEntry.current(in: alerts.lowSchedule, at: now),
+                                            urgentEnabled: urgentLowNotificationsEnabled, lowEnabled: lowNotificationsEnabled)
     }
 
     /// Returns false only when the reading could not be saved.

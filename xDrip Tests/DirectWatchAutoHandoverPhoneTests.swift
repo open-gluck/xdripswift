@@ -634,7 +634,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let earlier = phone.sort(all, activeSensorID: "next").earlier
         XCTAssertEqual(earlier.map(\.sensorID), ["session"])
         XCTAssertEqual(earlier.first?.readings, [good])
-        XCTAssertEqual(phone.sort(all, activeSensorID: "next").refused, [bad.id, unknown.id])
+        XCTAssertEqual(Set(phone.sort(all, activeSensorID: "next").refused), [bad.id, unknown.id])
         XCTAssertTrue(phone.sort(all, activeSensorID: "session").earlier.isEmpty)
         // A reading that is only too new can still be right.
         XCTAssertTrue(phone.sort([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
@@ -793,6 +793,113 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         rows[3].watchNightscoutOwned = true
         let late = BgReadingsAccessor.lateWatchReadings(in: rows, dates: Set(rows.map(\.timeStamp)), minimumMinutes: 4.75) { !$0.watchNightscoutOwned }
         XCTAssertEqual(late.map(\.timeStamp), [at(0)])
+    }
+
+    /// An hour of the Watch arrives after its newest reading. Stored: 0, 5 (hidden), 60. New: every minute between them.
+    func testLateReadingsFollowTheFiveMinuteSetting() throws {
+        let context = try makeContext()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func row(_ minute: Int) -> BgReading {
+            BgReading(timeStamp: at(Double(minute)), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
+        }
+        let stored = [row(0), row(5), row(60)]
+        stored[1].isSuppressedByFiveMinuteCadence = true
+        let new = (1..<60).filter { $0 != 5 }.map(row)
+        BgPostProcessingManager.hideExtraReadings(new, among: stored + new, defaults: defaults)
+        XCTAssertTrue(new.allSatisfy { !$0.isSuppressedByFiveMinuteCadence }, "the setting is off")
+        defaults.useFiveMinuteReadings = true
+        defaults.fiveMinuteReadingsStartTimeStamp = at(20)
+        BgPostProcessingManager.hideExtraReadings(new, among: stored + new, defaults: defaults)
+        XCTAssertTrue(new.filter { $0.timeStamp < at(20) }.allSatisfy { !$0.isSuppressedByFiveMinuteCadence }, "from before the setting")
+        defaults.fiveMinuteReadingsStartTimeStamp = nil
+        new.forEach { $0.isSuppressedByFiveMinuteCadence = false }
+        BgPostProcessingManager.hideExtraReadings(new, among: stored + new, defaults: defaults)
+        let visible = (stored + new).filter { !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp).sorted()
+        XCTAssertTrue(zip(visible, visible.dropFirst()).allSatisfy { (285...600).contains($1.timeIntervalSince($0)) }, "\(visible)")
+        XCTAssertEqual(stored.map(\.isSuppressedByFiveMinuteCadence), [false, true, false])
+    }
+
+    /// The iPhone recovers a reading and sends it to Dexcom Share. Then the Watch delivers its live copy.
+    func testARecoveredReadingIsRememberedByDexcomShare() throws {
+        let context = try makeContext()
+        let row = BgReading(timeStamp: at(1), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
+        row.phoneCollectedLive = false
+        XCTAssertTrue(DexcomShareUploadManager.needsReceipt(row))
+        row.recordWatchCollection(at: at(2), allowsSharedCollection: false)
+        XCTAssertTrue(row.valueIsFromWatch, "the upload behind the last one would take it")
+        row.valueIsFromWatch = false
+        row.phoneCollectedLive = true
+        XCTAssertFalse(DexcomShareUploadManager.needsReceipt(row), "a live reading of the iPhone stays its own")
+    }
+
+    /// A late reading arrives while the normal upload of a newer one is running. Each one is sent once, also after a failure.
+    @MainActor func testNightscoutGetsEachReadingOnce() async throws {
+        let keys: [UserDefaults.Key] = [.nightscoutEnabled, .nightscoutUrl, .nightscoutAPIKey, .isMaster, .masterUploadDataToNightscout,
+                                        .timeStampLatestNSUploadedBgReadingToNightscout, .nightscoutUseSchedule, .storeFrequentReadingsInNightscout]
+        let defaults = UserDefaults.standard
+        let before = keys.map { defaults.object(forKey: $0.rawValue) }
+        let list = Auto.LateReadings.nightscout
+        let datesBefore = list.dates
+        list.remove(datesBefore)
+        URLProtocol.registerClass(HeldEntries.self)
+        defer {
+            URLProtocol.unregisterClass(HeldEntries.self)
+            for (key, value) in zip(keys, before) { defaults.set(value, forKey: key.rawValue) }
+            list.remove(list.dates)
+            list.add(Array(datesBefore))
+        }
+        let now = Date()
+        func minutesAgo(_ minutes: Double) -> Date { Date(timeIntervalSince1970: (now.timeIntervalSince1970 - minutes * 60).rounded()) }
+        defaults.isMaster = true
+        defaults.masterUploadDataToNightscout = true
+        defaults.nightscoutUseSchedule = false
+        defaults.storeFrequentReadingsInNightscout = true
+        defaults.nightscoutUrl = "https://nightscout.invalid"
+        defaults.nightscoutAPIKey = "test"
+        defaults.nightscoutEnabled = true
+        let store = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = NightscoutSyncManager(coreDataManager: store, messageHandler: nil)
+        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(30)
+        HeldEntries.reset()
+        func insert(_ minutes: Double) {
+            let row = BgReading(timeStamp: minutesAgo(minutes), sensor: nil, calibration: nil, rawData: 100, deviceName: nil,
+                                nsManagedObjectContext: store.mainManagedObjectContext)
+            row.calculatedValue = 100
+            row.valueIsFromWatch = true
+            list.add([row.timeStamp])
+        }
+        func waitForRequests(_ count: Int) async throws {
+            for _ in 0..<100 where HeldEntries.count < count { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(HeldEntries.count, count)
+        }
+        insert(10)
+        manager.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+        try await waitForRequests(1)
+        insert(25)
+        manager.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+        manager.uploadLateWatchReadings()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(HeldEntries.count, 1, "one at a time")
+        // The first fails: the one that waited covers both.
+        HeldEntries.answer(500)
+        try await waitForRequests(2)
+        XCTAssertEqual(list.dates, [minutesAgo(10), minutesAgo(25)])
+        insert(20)
+        HeldEntries.answer(200)
+        // Only the reading that this request didn't contain follows, through the queue for older readings.
+        try await waitForRequests(3)
+        HeldEntries.answer(200)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(HeldEntries.count, 3)
+        XCTAssertEqual(HeldEntries.dates, [[minutesAgo(10)], [minutesAgo(25), minutesAgo(10)], [minutesAgo(20)]])
+        XCTAssertTrue(list.dates.isEmpty)
+        // While the service is off, the list waits.
+        insert(15)
+        defaults.nightscoutEnabled = false
+        manager.uploadLateWatchReadings()
+        XCTAssertEqual(list.dates, [minutesAgo(15)])
     }
 
     private func makeContext() throws -> NSManagedObjectContext {
@@ -1018,5 +1125,45 @@ struct Random: RandomNumberGenerator {
     mutating func next() -> UInt64 {
         state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
         return (state ^ (state >> 29)) &* 0xBF58_476D_1CE4_E5B9
+    }
+}
+
+/// Keeps uploads of readings waiting until the test answers them. Everything else gets an empty answer.
+private final class HeldEntries: URLProtocol {
+    private static let lock = NSLock()
+    private static var held: [HeldEntries] = []
+    private static var bodies: [[Date]] = []
+
+    static var count: Int { lock.withLock { bodies.count } }
+    static var dates: [[Date]] { lock.withLock { bodies } }
+    static func reset() { lock.withLock { (held, bodies) = ([], []) } }
+    static func answer(_ status: Int) { lock.withLock { held.isEmpty ? nil : held.removeFirst() }?.finish(status) }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "nightscout.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard request.httpMethod == "POST", request.url?.path.contains("entries") == true else { return finish(200) }
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data.append(contentsOf: buffer.prefix(count)) }
+            stream.close()
+        }
+        let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
+        guard entries.contains(where: { $0["type"] as? String == "sgv" }) else { return finish(200) }
+        let dates = entries.compactMap { ($0["date"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } }
+        Self.lock.withLock {
+            Self.bodies.append(dates)
+            Self.held.append(self)
+        }
+    }
+    override func stopLoading() {}
+
+    private func finish(_ status: Int) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("[]".utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

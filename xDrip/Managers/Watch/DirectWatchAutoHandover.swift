@@ -189,6 +189,7 @@ enum DirectWatchAutoHandover {
         let url: URL
         /// The highest known number: on the Watch from a manual collection, on the iPhone from everything it used or was told.
         private let highestURL: URL
+        private let ageURL: URL
 
         struct SavedNumbers {
             /// The last one of this mode.
@@ -202,7 +203,15 @@ enum DirectWatchAutoHandover {
         init(directory: URL, sensorUID: Data, unlockCode: UInt32) {
             url = directory.appendingPathComponent("direct-watch-auto-number-\(sensorUID.hexEncodedString())-\(unlockCode).json")
             highestURL = manualNumberURL(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
+            ageURL = directory.appendingPathComponent("direct-watch-auto-age-\(sensorUID.hexEncodedString())-\(unlockCode).json")
         }
+
+        /// The sensor's age, kept by the iPhone while the mode is off. The Watch keeps its own. Throws when it can't be read now.
+        func savedAge() throws -> Anchor? {
+            do { return try DirectWatchAutoHandover.load(Anchor.self, from: ageURL) } catch is DecodingError { return nil }
+        }
+
+        func saveAge(_ anchor: Anchor) throws { try DirectWatchSettings.writeJSONAtomically(anchor, to: ageURL) }
 
         /// The only place that answers what this device saved for the sensor. Throws when a file can't be read now.
         func saved() throws -> SavedNumbers {
@@ -312,12 +321,18 @@ enum DirectWatchAutoHandover {
 
         /// Returns false when it could not be saved. The mode must then stay off.
         func turnOn(sensorUID: Data, unlockCode: UInt32, stockNumber: UInt16 = 0, sensorStartDate: Date? = nil) -> Bool {
-            guard lock.withLock({ remember(stockNumber, in: store(sensorUID, unlockCode)) }) else { return false }
+            var savedAge: Anchor?
+            guard lock.withLock({
+                let store = store(sensorUID, unlockCode)
+                do { savedAge = try store.savedAge() } catch { return false }
+                return remember(stockNumber, in: store)
+            }) else { return false }
             return change(replacesDamaged: true) { state in
                 if state?.sensorUID == sensorUID, state?.unlockCode == unlockCode { state?.awaitsWatchOff = false } else {
-                    state = State(sensorUID: sensorUID, unlockCode: unlockCode)
+                    // The Watch still knows the age from the last time, and its numbers follow it.
+                    state = State(sensorUID: sensorUID, unlockCode: unlockCode, anchor: savedAge)
                     // The lost numbers followed the sensor's age. Its start date gives that age until the next frame.
-                    if loadFailed { state?.anchor = sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) } }
+                    if loadFailed, savedAge == nil { state?.anchor = sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) } }
                 }
                 guard let latest, latest.sensorUID == sensorUID else { return }
                 state?.anchor = latest.anchor
@@ -385,7 +400,7 @@ enum DirectWatchAutoHandover {
                     return .stock
                 } else if stockNumber >= highest {
                     // Remembered as well, because a new scan sets the stock number back to zero.
-                    if stockNumber < .max { try? store.raise(to: stockNumber + 1) }
+                    guard stockNumber == .max || (try? store.raise(to: stockNumber + 1)) != nil else { return .refused(.storage) }
                     return .stock
                 }
                 guard number < Int(UInt16.max) else { return .refused(.outOfRange) }
@@ -410,6 +425,9 @@ enum DirectWatchAutoHandover {
                 body(&next)
                 guard next != state else { return !loadFailed }
                 do {
+                    if let state, let anchor = state.anchor, next?.sensorUID != state.sensorUID || next?.unlockCode != state.unlockCode {
+                        try store(state.sensorUID, state.unlockCode).saveAge(anchor)
+                    }
                     if let next { try DirectWatchSettings.writeJSONAtomically(next, to: url) } else { try FileManager.default.removeItem(at: url) }
                 } catch { return false }
                 state = next
@@ -874,7 +892,7 @@ enum DirectWatchAutoHandover {
         }
 
         /// Evaluated on each reading and wake, so it needs no timer.
-        func releaseDecision(at now: Date, gap: TimeInterval = 0) -> Decision {
+        func releaseDecision(at now: Date, gap: TimeInterval = 0, isLow: Bool = false) -> Decision {
             guard phase == .holding, let holdStartedAt else { return .init(releases: false, reason: "not holding", summary: "not holding") }
             let held = now.timeIntervalSince(holdStartedAt)
             let news = phoneNews(at: now)
@@ -889,6 +907,8 @@ enum DirectWatchAutoHandover {
             switch news {
             case .unable: return decision(false, "postponed")
             case _ where isUnhealthy: return decision(true, "connected without readings for \(Int(gap)) s")
+            // Nobody alerts between the release and the next connection, and glucose can fall further meanwhile.
+            case _ where isLow: return decision(false, "glucose is low")
             case .ready: steps = Limits.holdWithEvidence
             case .none:
                 steps = costlyReturns < Limits.maximumCostlyReturns ? Limits.holdWithoutEvidence : [Limits.holdAfterCostlyReturns]

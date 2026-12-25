@@ -97,6 +97,8 @@ extension DirectWatchAutoHandover {
     /// The mode is off and its last request is cancelled, so the Watch can no longer take the sensor.
     var onStopped: () -> Void = {}
     var battery: () -> String = { "" }
+    /// The last live reading is below a limit that the Watch alerts on.
+    var isLow: () -> Bool = { false }
     /// False while the Watch collects in another way, and nil while that can't be read.
     var isAllowed: () -> Bool? = { true }
     var sleep: (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
@@ -780,7 +782,7 @@ extension DirectWatchAutoHandover {
             write("delayed requests are tried again")
             update(record)
         }
-        let decision = record.releaseDecision(at: now, gap: gap)
+        let decision = record.releaseDecision(at: now, gap: gap, isLow: isLow())
         if decision.releases || decision.reason != lastReason { write(decision.summary) }
         lastReason = decision.reason
         if decision.releases { release() }

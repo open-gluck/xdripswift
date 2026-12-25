@@ -1309,7 +1309,7 @@ import AppIntents
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
         }
         processNewGlucoseData(glucoseData: &data, sensorAge: nil, allowLiveDownstream: live,
-                              watchImportOverlap: overlap, watchImportSource: batch.source)
+                              watchImportOverlap: overlap, watchImportSource: batch.source, automaticDates: Set(automatic.map(\.reading.timeStamp)))
         // A saved duplicate is also acknowledged: it confirms secondary Watch collection
         // without replacing the source/value already supplied by the iPhone.
         guard coreDataManager.saveChangesSynchronously() else {
@@ -1348,7 +1348,8 @@ import AppIntents
     ///     - glucoseData : array with new readings
     ///     - sensorAge : should be present only if it's the first reading(s) being processed for a specific sensor and is needed if it's a transmitterType that returns true to the function canDetectNewSensor
     private func processNewGlucoseData(glucoseData: inout [GlucoseData], sensorAge: TimeInterval?, allowLiveDownstream: Bool = true,
-                                       watchImportOverlap: WatchImportOverlap? = nil, watchImportSource: DirectWatchImportBatch.Source? = nil) {
+                                       watchImportOverlap: WatchImportOverlap? = nil, watchImportSource: DirectWatchImportBatch.Source? = nil,
+                                       automaticDates: Set<Date> = []) {
         // Handoff suspends the phone transmitter. A verified Watch source is already calibrated.
         let cgmTransmitter = watchImportSource == nil ? bluetoothPeripheralManager?.getCGMTransmitter() : nil
         guard let calibrationsAccessor, let coreDataManager,
@@ -1555,6 +1556,11 @@ import AppIntents
 
             // if a new reading is created, create either initial calibration request or bgreading notification - upload to nightscout and check alerts
             if newReadingCreated {
+                let automaticReadings = acceptedReadings.map(\.reading).filter { automaticDates.contains($0.timeStamp) }
+                if let first = automaticReadings.map(\.timeStamp).min(), let last = automaticReadings.map(\.timeStamp).max() {
+                    BgPostProcessingManager.hideExtraReadings(automaticReadings, among: bgReadingsAccessor.getBgReadings(
+                        from: first.addingTimeInterval(-5 * 60), to: last.addingTimeInterval(5 * 60), on: coreDataManager.mainManagedObjectContext))
+                }
                 let shouldProcessDownstream = bgPostProcessingManager?.processLatestReadings(
                     previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp
                 ).shouldProcessDownstream ?? BgReadingDownstreamPolicy.shouldProcess(

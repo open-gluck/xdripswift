@@ -183,6 +183,17 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(record.failedTries, 1)
     }
 
+    func testTheWatchKeepsTheSensorWhileGlucoseIsLow() {
+        var record = record()
+        read(&record, 0)
+        XCTAssertTrue(record.releaseDecision(at: at(60)).releases)
+        XCTAssertFalse(record.releaseDecision(at: at(60), isLow: true).releases)
+        XCTAssertTrue(record.releaseDecision(at: at(60), gap: 360, isLow: true).releases, "nothing arrives on this link")
+        XCTAssertTrue(record.apply(news(at: 60), at: at(60)))
+        XCTAssertFalse(record.releaseDecision(at: at(60), isLow: true).releases)
+        XCTAssertTrue(record.releaseDecision(at: at(60)).releases)
+    }
+
     func testAConnectedWatchWithoutReadingsReleasesEarly() {
         var record = record()
         XCTAssertEqual(record.gapWhileConnected(at: at(50)), 0)
@@ -506,6 +517,36 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             XCTAssertNil(again.current, "still confirmed")
             XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 10_360, sensorUID: uid, unlockCode: 42, at: at(182)), .number(10_403))
             XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, at: at(183)), .number(10_404), "scanned again")
+        }
+    }
+
+    /// The Watch keeps the sensor's age while the mode is off, and can already be ahead when it starts again.
+    func testTheSensorsAgeIsStillKnownWhenTheModeIsTurnedOnAgain() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            XCTAssertTrue(numbers.turnOff())
+            XCTAssertNotNil(numbers.watchIsOff(sensorUID: uid, lastNumber: 10_001))
+            // Another sensor in between.
+            XCTAssertTrue(Auto.PhoneNumbers(directory: directory).turnOn(sensorUID: Data([9]), unlockCode: 1))
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42))
+            XCTAssertEqual(relaunched.current?.anchor, .init(sensorMinute: 5_000, receivedAt: start))
+            XCTAssertEqual(relaunched.next(after: 10_001, sensorUID: uid, unlockCode: 42, at: at(101)), .number(10_202))
+        }
+    }
+
+    func testAStockNumberIsSavedBeforeItIsUsed() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 10_000))
+            XCTAssertTrue(numbers.turnOff())
+            XCTAssertEqual(numbers.watchIsOff(sensorUID: uid, lastNumber: 0), 10_000)
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+            XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
+            XCTAssertEqual(numbers.next(after: 7, sensorUID: Data([9]), unlockCode: 42, at: start), .stock, "never used the mode")
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(10_002), "scanned again")
         }
     }
 
@@ -838,10 +879,12 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
     }
 
     func testTheTrendOfTheIPhoneStaysForItsOwnNewestPoints() throws {
-        func change(_ fromWatch: [Bool], ignoresPhoneTrend: Bool = false) -> (delta: Double, perMinute: Double)? {
+        func change(_ fromWatch: [Bool], ignoresPhoneTrend: Bool = false, isAutomatic: Bool = true) -> (delta: Double, perMinute: Double)? {
             DirectWatchGlucoseTrend.newestChange(in: fromWatch.enumerated().map { (at(-5 * Double($0.offset)), 100 - 10 * Double($0.offset), $0.element) },
-                                                 ignoresPhoneTrend: ignoresPhoneTrend)
+                                                 ignoresPhoneTrend: ignoresPhoneTrend, isAutomatic: isAutomatic)
         }
+        XCTAssertNotNil(change([false, false, true], isAutomatic: false), "other sensors and the manual handover as before")
+        XCTAssertNil(change([false, false], isAutomatic: false))
         XCTAssertNil(change([false, false, true]))
         XCTAssertNil(change([true]))
         for points in [[true, false], [false, true]] {

@@ -56,6 +56,14 @@ enum DirectWatchAlertPolicy {
         collecting && (lastPhoneContact.map { now.timeIntervalSince($0) > DirectWatchCollectionPolicy.phoneLinkTimeout } ?? true)
     }
 
+    /// The limit that a value is below. The lower one counts first.
+    static func level(value: Double, urgent: DirectWatchAlertEntry?, low: DirectWatchAlertEntry?,
+                      urgentEnabled: Bool, lowEnabled: Bool) -> GlucoseAlert? {
+        if urgentEnabled, let urgent, value < urgent.threshold { return .urgentLow }
+        if lowEnabled, let low, value < low.threshold { return .low }
+        return nil
+    }
+
     static func glucoseAlert(value: Double, measuredAt: Date, now: Date, isBackfill: Bool = false,
                              urgent: DirectWatchAlertEntry?, low: DirectWatchAlertEntry?,
                              urgentEnabled: Bool, lowEnabled: Bool,
@@ -67,13 +75,12 @@ enum DirectWatchAlertPolicy {
         func cooledDown(_ date: Date?) -> Bool {
             date.map { now.timeIntervalSince($0) >= ConstantsDirectWatch.glucoseAlertRepeatInterval } ?? true
         }
-        if urgentEnabled, let urgent, value < urgent.threshold {
-            // Never downgrade an urgent condition to Low while its repeat timer is active.
-            return cooledDown(lastUrgent) ? .urgentLow : nil
+        switch level(value: value, urgent: urgent, low: low, urgentEnabled: urgentEnabled, lowEnabled: lowEnabled) {
+        // Never downgrade an urgent condition to Low while its repeat timer is active.
+        case .urgentLow: return cooledDown(lastUrgent) ? .urgentLow : nil
+        case .low: return cooledDown(lastLow) && cooledDown(lastUrgent) ? .low : nil
+        case nil: return nil
         }
-        if lowEnabled, let low, value < low.threshold,
-           cooledDown(lastLow), cooledDown(lastUrgent) { return .low }
-        return nil
     }
 
     /// A pending OS notification cannot run a reachability check at delivery time. Move its
@@ -674,9 +681,11 @@ enum DirectWatchGlucoseTrend {
         }
     }
 
-    /// The change between the two newest points in mg/dL. Nil when both come from the iPhone, which sent its own trend for them.
-    static func newestChange(in points: [(date: Date, value: Double, fromWatch: Bool)], ignoresPhoneTrend: Bool) -> (delta: Double, perMinute: Double)? {
-        guard points.count > 1, ignoresPhoneTrend || points[0].fromWatch || points[1].fromWatch else { return nil }
+    /// The change between the two newest points in mg/dL. Nil when the iPhone's own trend counts. In the automatic handover
+    /// that is so when both points come from the iPhone, because older Watch points stay in the chart for hours.
+    static func newestChange(in points: [(date: Date, value: Double, fromWatch: Bool)], ignoresPhoneTrend: Bool,
+                             isAutomatic: Bool) -> (delta: Double, perMinute: Double)? {
+        guard points.count > 1, ignoresPhoneTrend || points.prefix(isAutomatic ? 2 : points.count).contains(where: \.fromWatch) else { return nil }
         let minutes = points[0].date.timeIntervalSince(points[1].date) / 60
         let delta = points[0].value - points[1].value
         return (delta, minutes > 0 ? delta / minutes : 0)

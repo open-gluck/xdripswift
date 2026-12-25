@@ -1152,6 +1152,19 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         }
     }
 
+    func testTheWatchReleasesOnlyAfterALow() throws {
+        let controller = try started()
+        var isLow = true
+        controller.isLow = { isLow }
+        connect(1)
+        for minute in 2...40 { frame(Double(minute)) }
+        XCTAssertTrue(controller.isHolding)
+        XCTAssertEqual(lines.filter { $0.contains("glucose is low") }.count, 1)
+        isLow = false
+        frame(41)
+        XCTAssertFalse(controller.isHolding)
+    }
+
     /// Without a limit, each refusal would lead to the next request at once, for as long as the wake lasts.
     func testRequestsThatFailAtOnceDoNotKeepTheWatchBusy() async throws {
         let radio = SuspendedRadio(clock: { [unowned self] in self.now }, makeReading: { [unowned self] in self.reading(20) })
