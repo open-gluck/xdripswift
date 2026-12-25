@@ -85,6 +85,7 @@ extension DirectWatchAutoHandover {
         var isAdopted = false
         var hasReading = false
         var wasRefused = false
+        var sentNumber: Auto.SentNumber?
         var lastFrameAt: Date?
         /// Also true for a link from before a relaunch that has not sent anything since.
         var isUnproven: Bool { lastFrameAt == nil }
@@ -619,6 +620,7 @@ extension DirectWatchAutoHandover {
         case .numberReserved(let number, let previous):
             // Now also a link from before a relaunch must send a reading soon.
             if connection?.isAdopted == true { connection = Connection(startedAt: now) }
+            connection?.sentNumber = .init(number: number, sentAt: now)
             write("sending unlock number \(number) (previous \(previous))")
 
         case .numberRefused(let refusal, let previous):
@@ -738,7 +740,8 @@ extension DirectWatchAutoHandover {
         } else {
             if let ended, !ended.hasReading, !ended.wasRefused {
                 record.connectionEndedWithoutReading(at: now)
-                write("disconnected WITHOUT A READING\(error)\(record.delayReason == .noReadings ? ", pausing" : "")")
+                let note = ended.sentNumber?.note(disconnectedWith: error, at: now) ?? ""
+                write("disconnected WITHOUT A READING\(error)\(note)\(record.delayReason == .noReadings ? ", pausing" : "")")
             } else {
                 write("disconnected\(error)")
             }

@@ -1,3 +1,4 @@
+import CoreBluetooth
 import CoreData
 import XCTest
 @testable import xdrip
@@ -506,6 +507,20 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.handle(.unlock(10_002, previous: 10_000))
         phone.handle(.disconnected(""))
         XCTAssertEqual(sent.count, 1)
+    }
+
+    func testANumberThatWasProbablyTooLowIsLogged() throws {
+        let phone = phone()
+        phone.setOn(true)
+        let hungUp = Auto.describe(CBError(.peripheralDisconnected))
+        phone.handle(.unlock(10_002, previous: 10_000))
+        phone.handle(.frame(sensorMinute: 5_001))
+        phone.handle(.disconnected(hungUp))
+        phone.handle(.disconnected(hungUp))
+        XCTAssertFalse(log().contains("probably too low"), "a reading arrived, or no number was sent")
+        phone.handle(.unlock(10_004, previous: 10_002))
+        phone.handle(.disconnected(hungUp))
+        XCTAssertTrue(log().contains("number 10004 probably too low, the sensor hung up at once"))
     }
 
     func testAnUnreadableNumberFileContinuesWithTheSavedMode() throws {

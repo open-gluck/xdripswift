@@ -166,6 +166,7 @@ extension DirectWatchAutoHandover {
     private var lastSettings: Data?
     /// Refusals repeat until the next sensor minute, and are written down once.
     private var isRefused = false
+    private var sentNumber: Auto.SentNumber?
 
     init(directory: URL, numbers: Auto.PhoneNumbers, now: @escaping () -> Date = { Date() }) {
         url = directory.appendingPathComponent("direct-watch-auto-phone.json")
@@ -398,6 +399,7 @@ extension DirectWatchAutoHandover {
             write("Bluetooth \(isOn ? "on" : "off or unavailable")")
         case .unlock(let number, let previous):
             isRefused = false
+            sentNumber = .init(number: number, sentAt: now())
             return write("connected, sending unlock number \(number) (previous \(previous))")
         case .refused(let refusal):
             if !isRefused { write("NO UNLOCK: \(refusal.rawValue), trying again until it works") }
@@ -406,13 +408,15 @@ extension DirectWatchAutoHandover {
         case .frame(let minute):
             let isFirst = !isConnected
             isConnected = true
+            sentNumber = nil
             if isFirst { write("the iPhone has the sensor, sensor minute \(minute)") }
             guard isFirst || isDue(after: Self.newsInterval) || watchReport?.state == .ageUnknown else { return }
         case .disconnected(let error):
             isConnected = false
             // The end of a refused connection is not news.
             if isRefused { return }
-            write("disconnected\(error)")
+            write("disconnected\(error)\(sentNumber?.note(disconnectedWith: error, at: now()) ?? "")")
+            sentNumber = nil
         }
         if isActive { sendMessage() }
     }

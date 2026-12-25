@@ -6,6 +6,7 @@
 // Decides when the Watch takes a Libre 2 sensor over from the iPhone and when it gives it back, without user action.
 // Nothing here uses Bluetooth, timers or messages: the callers save the record first, then act on it.
 
+import CoreBluetooth
 import Foundation
 
 enum DirectWatchAutoHandover {
@@ -21,6 +22,18 @@ enum DirectWatchAutoHandover {
 
     static func describe(_ error: Error?) -> String {
         (error as NSError?).map { ", error \($0.domain)/\($0.code)" } ?? ""
+    }
+
+    /// The number sent on the current connection, until a reading arrives. Only for the log.
+    struct SentNumber {
+        let number: UInt16
+        let sentAt: Date
+
+        /// A sensor answers a number that is too low by closing the connection within the same second.
+        func note(disconnectedWith error: String, at date: Date) -> String {
+            guard error == describe(CBError(.peripheralDisconnected)), (0..<3).contains(date.timeIntervalSince(sentAt)) else { return "" }
+            return ", number \(number) probably too low, the sensor hung up at once"
+        }
     }
 
     /// The last Libre 2 sensor this Watch met. Each device has its own Bluetooth identifier for a sensor.

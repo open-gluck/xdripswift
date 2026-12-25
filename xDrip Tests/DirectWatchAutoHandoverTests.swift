@@ -1,3 +1,4 @@
+import CoreBluetooth
 import XCTest
 @testable import xdrip
 
@@ -35,6 +36,38 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         let watch = try Auto.nextNumber(after: nil, anchor: anchor, at: at(1), device: .watch).get()
         let phoneAgain = try Auto.nextNumber(after: phone, anchor: anchor, at: at(2), device: .phone).get()
         XCTAssertEqual([phone.number, watch.number, phoneAgain.number], [10_000, 10_003, 10_004])
+    }
+
+    /// The iPhone connects a minute after the Watch, before it hears which number the Watch used. A sensor refuses a lower one.
+    func testTheIPhonesNumberIsHigherAMinuteAfterTheWatchWithoutAReport() throws {
+        for (watchOffset, phoneOffset) in [(1.0, -1.0), (-1, 1), (-1, -1), (1, 1), (0, -1)] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let phone = Auto.PhoneNumbers(directory: directory.appendingPathComponent("phone"))
+            let watch = Auto.NumberStore(directory: directory.appendingPathComponent("watch"), sensorUID: uid, unlockCode: 1)
+            XCTAssertTrue(phone.turnOn(sensorUID: uid, unlockCode: 1))
+            phone.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            var highest: UInt16 = 0
+            for round in 0..<8 {
+                let minute = Double(1 + round * 5)
+                let watchNumber = try watch.reserve(anchor: anchor, at: at(minute).addingTimeInterval(watchOffset), device: .watch).get().number
+                XCTAssertGreaterThan(watchNumber, highest)
+                guard case .number(let phoneNumber) = phone.next(after: 0, sensorUID: uid, unlockCode: 1,
+                                                                 at: at(minute + 1).addingTimeInterval(phoneOffset)) else { return XCTFail("no number") }
+                XCTAssertGreaterThan(phoneNumber, watchNumber, "round \(round), offsets \(watchOffset) and \(phoneOffset)")
+                highest = phoneNumber
+            }
+        }
+    }
+
+    func testOnlyAnImmediateHangUpPointsToALowNumber() {
+        let sent = Auto.SentNumber(number: 10_002, sentAt: start)
+        let hungUp = Auto.describe(CBError(.peripheralDisconnected))
+        XCTAssertEqual(sent.note(disconnectedWith: hungUp, at: start.addingTimeInterval(0.4)),
+                       ", number 10002 probably too low, the sensor hung up at once")
+        XCTAssertEqual(sent.note(disconnectedWith: hungUp, at: start.addingTimeInterval(20)), "")
+        XCTAssertEqual(sent.note(disconnectedWith: Auto.describe(CBError(.connectionTimeout)), at: start), "")
+        XCTAssertEqual(sent.note(disconnectedWith: "", at: start), "", "the device itself closed it")
     }
 
     func testMinuteIsStableAroundTheConnectionSecond() {
