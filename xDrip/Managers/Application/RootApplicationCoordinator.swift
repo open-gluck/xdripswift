@@ -1143,11 +1143,8 @@ import AppIntents
                 let context = coreDataManager.mainManagedObjectContext
                 guard let result = try Self.insertEarlierWatchReadings(group.readings, sensorID: group.sensorID, deviceName: group.deviceName,
                                                                        receivedAt: Date(), context: context) else { continue }
-                let dates = result.inserted.map(\.timeStamp)
-                Self.rememberLateWatchReadings(dates)
                 guard coreDataManager.saveChangesSynchronously() else { continue }
                 saved += result.confirmed
-                uploadLateWatchReadings()
                 guard !result.inserted.isEmpty else { continue }
                 statisticsManager?.invalidate()
                 rootHomeStateModel.invalidateCharts()
@@ -1204,25 +1201,6 @@ import AppIntents
             existing.insert(row, at: existing.firstIndex { $0.timeStamp > row.timeStamp } ?? existing.endIndex)
         }
         return (entries.map(\.reading.id), inserted, rows)
-    }
-
-    /// Before the rows are saved, because the app can end at any time.
-    private static func rememberLateWatchReadings(_ dates: [Date]) {
-        DirectWatchAutoHandover.LateReadings.nightscout.add(dates)
-        DirectWatchAutoHandover.LateReadings.healthKit.add(dates)
-    }
-
-    /// The date of a row that is new or gets another value, and so needs an upload.
-    static func lateUploadDate(of reading: DirectWatchBgReading, existing row: BgReading?) -> Date? {
-        guard let row else { return reading.timeStamp }
-        // A live Watch reading replaces a copy that the iPhone recovered.
-        let isReplaced = !row.valueIsFromWatch && row.phoneCollectedLive?.boolValue == false && !reading.isWatchBackfill
-        return isReplaced ? row.timeStamp : nil
-    }
-
-    private func uploadLateWatchReadings() {
-        nightscoutSyncManager?.uploadLateWatchReadings()
-        healthKitManager?.storeLateWatchReadings()
     }
 
     private func importActiveSensorReadings(_ readings: [DirectWatchBgReading]) -> [String] {
@@ -1294,16 +1272,7 @@ import AppIntents
             return (reading, glucose, bounds)
         }
         guard let overlap = WatchImportOverlap(ranges: prepared.map({ ($0.glucose, $0.bounds) })) else { return [] }
-        // The Watch can deliver automatic readings after newer ones were uploaded, also to a manual handover. Only new or changed
-        // rows need an upload, because it can send the same reading more than once.
         let automatic = prepared.filter { $0.reading.isAutomatic == true }
-        if !automatic.isEmpty {
-            let rows = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound,
-                on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true).filter { $0.sensor == sensor }
-            Self.rememberLateWatchReadings(automatic.compactMap { entry in
-                Self.lateUploadDate(of: entry.reading, existing: rows.first { overlap.matches($0.timeStamp, for: entry.glucose) })
-            })
-        }
         var data = prepared.map(\.glucose).sorted { $0.timeStamp > $1.timeStamp }
         let live = !batch.historyOnly && prepared.contains {
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
@@ -1324,7 +1293,6 @@ import AppIntents
         if !confirmed.isEmpty {
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
         }
-        if !automatic.isEmpty { uploadLateWatchReadings() }
         if batch.historyOnly { return confirmed.map(\.id) }
         // Trio checks source communication separately from glucose freshness. Watch imports
         // bypass the iPhone BLE callback, so its old contact time can otherwise stay stale.

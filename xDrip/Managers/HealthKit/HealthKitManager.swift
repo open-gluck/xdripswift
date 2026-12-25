@@ -158,10 +158,6 @@ public class HealthKitManager: NSObject {
         let bloodGlucoseUnit = HKUnit(from: "mg/dL")
         
         if bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.count > 0 {
-            // What is left out here is not stored later either. The others leave the list when they are stored.
-            DirectWatchAutoHandover.LateReadings.healthKit.remove(DirectWatchAutoHandover.LateReadings.healthKit.covered(
-                after: strictLatestHealthKitStoredTimeStamp, upTo: bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.first?.timeStamp)
-                .subtracting(bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.map(\.timeStamp)).subtracting(timeStampsCurrentlyInFlight))
             for (_, bgReading) in bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion.enumerated().reversed() { // reversed order because the first element is the youngest
                 saveBgReadingInHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: true)
             }
@@ -228,18 +224,6 @@ public class HealthKitManager: NSObject {
             guard timeStampsOfBgReadingsCurrentlyBeingSaved.insert(bgReading.timeStamp).inserted else { continue }
             deleteExistingBgReadingsFromHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit)
         }
-    }
-
-    /// Queues the Watch readings that the normal storage has passed. While the storage is off, they stay on the list.
-    func storeLateWatchReadings() {
-        guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized, bloodGlucoseType != nil else { return }
-        let dates = DirectWatchAutoHandover.LateReadings.healthKit.skipped(before: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading)
-            .subtracting(timeStampsOfBgReadingsCurrentlyBeingSaved)
-        guard !dates.isEmpty, let readings = try? bgReadingsAccessor.lateWatchReadings(
-            dates, minimumMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes
-        ) else { return }
-        replaceBgReadingsInHealthKit(bgReadings: readings)
-        DirectWatchAutoHandover.LateReadings.healthKit.remove(dates)
     }
 
     /// Removes HealthKit samples for suppressed or user-deleted readings.
@@ -404,8 +388,6 @@ public class HealthKitManager: NSObject {
                             let newTimeStampLatestHealthKitStoreBgReading = max(existingTimeStampLatestHealthKitStoreBgReading, timeStampLastReadingToUpload)
                             UserDefaults.standard.timeStampLatestHealthKitStoreBgReading = newTimeStampLatestHealthKitStoreBgReading
                             self.retryPendingBgReplacements()
-                            DirectWatchAutoHandover.LateReadings.healthKit.remove([timeStampLastReadingToUpload])
-                            self.storeLateWatchReadings()
                         }
                         trace("stored reading in HealthKit", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .debug, troubleshooting: .detailed(.integration(name: .healthKit, activity: .succeeded(itemCount: 1))))
                     } else if let error = error {

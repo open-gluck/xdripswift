@@ -483,27 +483,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         enqueueBgReadingReplacements(bgReadingsToReplace, deletions: bgReadingTimeStampsToDelete, blocksDirectLiveUpload: blocksDirectLiveUpload)
     }
 
-    /// Queues the Watch readings that the normal upload has passed. While uploads are off, they stay on the list.
-    func uploadLateWatchReadings() {
-        guard canQueueRecoveredReadings else { return }
-        let dates = DirectWatchAutoHandover.LateReadings.nightscout.skipped(before: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
-        guard !dates.isEmpty, let readings = try? bgReadingsAccessor.lateWatchReadings(
-            dates, minimumMinutes: UserDefaults.standard.storeFrequentReadingsInNightscout
-                ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes,
-            isEligible: { !$0.watchNightscoutOwned }) else { return }
-        uploadRecoveredDexcomReadings(readings)
-        DirectWatchAutoHandover.LateReadings.nightscout.remove(dates)
-    }
-
-    private var canQueueRecoveredReadings: Bool {
-        UserDefaults.standard.nightscoutEnabled && UserDefaults.standard.nightscoutUrl != nil
-            && (UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil)
-            && shouldAllowNightscoutBgWrites()
-    }
-
     /// Recovered sensor readings can arrive after the normal upload cursor has passed them.
     func uploadRecoveredDexcomReadings(_ readings: [BgReading]) {
-        guard canQueueRecoveredReadings else { return }
+        guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil,
+              UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil,
+              shouldAllowNightscoutBgWrites() else { return }
         let formatter = Date.ISODateFormatter()
         let payloads = readings.filter {
             $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && !$0.watchNightscoutOwned
@@ -1709,7 +1693,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             // the array is sorted oldest first at this point
             let timeStampLastReadingToUpload = bgReadingsToUpload.last?.timeStamp
             
-            let lateReadings = DirectWatchAutoHandover.LateReadings.nightscout.covered(after: timeStamp, upTo: timeStampLastReadingToUpload)
             let destination = bgUploadDestination
             uploadData(dataToUpload: bgReadingsDictionaryRepresentation, httpMethod: nil, path: nightscoutEntriesPath, completionHandler: {
                 // change timeStampLatestNightscoutUploadedBgReading
@@ -1723,8 +1706,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         if self.pendingHistoricalBgReplacements.keys.contains(where: { $0 < timeStampLastReadingToUpload }) {
                             self.enqueueBgReadingReplacements([])
                         }
-                        DirectWatchAutoHandover.LateReadings.nightscout.remove(lateReadings)
-                        self.uploadLateWatchReadings()
                         if callAgainNeeded {
                             self.uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp)
                         }

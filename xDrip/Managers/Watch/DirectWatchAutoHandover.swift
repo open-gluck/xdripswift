@@ -551,42 +551,6 @@ enum DirectWatchAutoHandover {
         isUnlocked && modeSensorUID == sensorUID
     }
 
-    /// Watch readings can arrive after an upload service has passed their time. Each service has a list of their dates, which is
-    /// saved before the readings. A date is removed when a normal upload that covered it succeeds, or when the reading is handed
-    /// to the service's own queue for older readings. While the service is off, the list waits. Like the normal upload, it then
-    /// goes back at most a week.
-    struct LateReadings {
-        static let nightscout = Self(key: "directWatchLateNightscoutReadings")
-        static let healthKit = Self(key: "directWatchLateHealthKitReadings")
-
-        let key: String
-
-        private(set) var dates: Set<Date> {
-            get { Set((UserDefaults.standard.array(forKey: key) as? [Double] ?? []).map(Date.init(timeIntervalSinceReferenceDate:))) }
-            nonmutating set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue.map(\.timeIntervalSinceReferenceDate), forKey: key) }
-        }
-
-        func add(_ new: [Date], at now: Date = Date()) {
-            guard !new.isEmpty else { return }
-            dates = Self.recent(dates.union(new), at: now)
-        }
-
-        private static func recent(_ dates: Set<Date>, at now: Date) -> Set<Date> {
-            dates.filter { $0 > now.addingTimeInterval(-7 * 24 * 60 * 60) }
-        }
-
-        /// What a normal upload covers, also when it leaves out some readings to keep its usual interval. Ask when it starts:
-        /// a reading that arrives later is not part of it.
-        func covered(after start: Date, upTo end: Date?) -> Set<Date> { dates.filter { $0 > start && $0 <= end ?? start } }
-
-        /// The normal upload continues after `cursor` and would skip these. Without a cursor it takes everything.
-        func skipped(before cursor: Date?, at now: Date = Date()) -> Set<Date> {
-            Self.recent(dates, at: now).filter { $0 < cursor ?? .distantPast }
-        }
-
-        func remove(_ old: Set<Date>) { if !old.isEmpty { dates = dates.subtracting(old) } }
-    }
-
     /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.
     struct MeetingRequest: Codable, Equatable {
         static let key = "directWatchAutoMeeting"
