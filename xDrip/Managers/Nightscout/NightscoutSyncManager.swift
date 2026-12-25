@@ -42,6 +42,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let dictionaryRepresentationForNightscoutUpload: [String: Any]
         let revision = UUID()
         var obeysUploadSchedule = false
+        /// Taken over from the Watch. The normal upload skips these, so they don't wait for it.
+        var isFromWatch = false
     }
     
     // MARK: - public properties
@@ -142,7 +144,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             guard let date = entry["timestamp"] as? Date,
                   let payload = entry["payload"] as? [String: Any] else { continue }
             readings[date] = BgReadingReplacementPayload(timeStamp: date, dictionaryRepresentationForNightscoutUpload: payload,
-                                                         obeysUploadSchedule: entry["obeysUploadSchedule"] as? Bool ?? false)
+                                                         obeysUploadSchedule: entry["obeysUploadSchedule"] as? Bool ?? false,
+                                                         isFromWatch: entry["isFromWatch"] as? Bool ?? false)
         }
         return readings
     }()
@@ -156,9 +159,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.historicalBgQueueKey)
             return
         }
-        let entries = pendingHistoricalBgReplacements.values.map {
-            ["timestamp": $0.timeStamp, "payload": $0.dictionaryRepresentationForNightscoutUpload,
-             "obeysUploadSchedule": $0.obeysUploadSchedule] as [String: Any]
+        let entries = pendingHistoricalBgReplacements.values.map { (reading: BgReadingReplacementPayload) -> [String: Any] in
+            var entry: [String: Any] = ["timestamp": reading.timeStamp, "payload": reading.dictionaryRepresentationForNightscoutUpload,
+                                        "obeysUploadSchedule": reading.obeysUploadSchedule]
+            if reading.isFromWatch { entry["isFromWatch"] = true }
+            return entry
         }
         UserDefaults.standard.set(["destination": destination, "entries": entries], forKey: Self.historicalBgQueueKey)
     }
@@ -488,6 +493,21 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil,
               UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil,
               shouldAllowNightscoutBgWrites() else { return }
+        if queueRecoveredReadings(readings), historicalBgUploadScheduleAllowsWrites { enqueueBgReadingReplacements([]) }
+    }
+
+    /// Queues readings that the Watch did not send, and marks them, so that the normal upload skips them. The queue is saved
+    /// before the mark. It also waits while uploads are off, but no longer than the normal upload looks back.
+    func takeOverWatchReadings(_ readings: [BgReading]) {
+        let readings = readings.filter { $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && !$0.watchNightscoutOwned }
+        guard !readings.isEmpty, UserDefaults.standard.nightscoutUrl != nil else { return }
+        let earliest = Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload)
+        pendingHistoricalBgReplacements = pendingHistoricalBgReplacements.filter { !$0.value.isFromWatch || $0.key > earliest }
+        guard queueRecoveredReadings(readings, isFromWatch: true) else { return }
+        for reading in readings { reading.watchNightscoutOwned = true }
+    }
+
+    private func queueRecoveredReadings(_ readings: [BgReading], isFromWatch: Bool = false) -> Bool {
         let formatter = Date.ISODateFormatter()
         let payloads = readings.filter {
             $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && !$0.watchNightscoutOwned
@@ -499,11 +519,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             // Use the same timestamp and type upsert as historical replacements.
             payload.removeValue(forKey: "_id")
             return BgReadingReplacementPayload(timeStamp: reading.timeStamp, dictionaryRepresentationForNightscoutUpload: payload,
-                                               obeysUploadSchedule: true)
+                                               obeysUploadSchedule: true, isFromWatch: isFromWatch)
         }
-        guard !payloads.isEmpty else { return }
-        trace("Nightscout queued %{public}d recovered G7 readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager,
-              type: .info, payloads.count)
+        guard !payloads.isEmpty else { return false }
+        trace("Nightscout queued %{public}d recovered %{public}@ readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager,
+              type: .info, payloads.count, isFromWatch ? "Watch" : "G7")
         let destination = bgUploadDestination
         if pendingHistoricalBgDestination != destination {
             pendingHistoricalBgReplacements.removeAll()
@@ -511,7 +531,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
         for payload in payloads { pendingHistoricalBgReplacements[payload.timeStamp] = payload }
         saveHistoricalBgQueue()
-        if historicalBgUploadScheduleAllowsWrites { enqueueBgReadingReplacements([]) }
+        return true
     }
 
     private var historicalBgUploadScheduleAllowsWrites: Bool {
@@ -557,6 +577,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                 if self.pendingHistoricalBgReplacements[reading.timeStamp]?.obeysUploadSchedule == true {
                     reading.obeysUploadSchedule = true
                 }
+                reading.isFromWatch = self.pendingHistoricalBgReplacements[reading.timeStamp]?.isFromWatch == true
                 self.pendingHistoricalBgReplacements[reading.timeStamp] = reading
             }
             for date in deletions {
@@ -570,7 +591,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
             let scheduleAllowsWrites = self.historicalBgUploadScheduleAllowsWrites
             let eligible = self.pendingHistoricalBgReplacements.values
-                .filter { $0.timeStamp < latestUploaded && (!$0.obeysUploadSchedule || scheduleAllowsWrites) }
+                .filter { ($0.timeStamp < latestUploaded || $0.isFromWatch) && (!$0.obeysUploadSchedule || scheduleAllowsWrites) }
                 .sorted { $0.timeStamp < $1.timeStamp }
             if await self.uploadBgReadingsReplacementChunksToNightscout(bgReadings: eligible, destination: destination),
                self.pendingHistoricalBgDestination == destination, self.bgUploadDestination == destination {
@@ -1629,7 +1650,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // Retry corrections even when there are no new readings left to upload.
         let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
         if bgReadingsReplacementTask == nil,
-           pendingHistoricalBgReplacements.keys.contains(where: { $0 < latestUploaded }) {
+           pendingHistoricalBgReplacements.values.contains(where: { $0.timeStamp < latestUploaded || $0.isFromWatch }) {
             enqueueBgReadingReplacements([])
         }
 
