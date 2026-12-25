@@ -10,6 +10,7 @@ import SwiftUI
 import WatchKit
 
 /// Waits for the sensor with its own Bluetooth manager. It lets go after one valid reading, so the iPhone can return.
+/// With "Keep going" it then leaves a delayed request, so the iPhone gets the first chance to reconnect.
 @MainActor
 final class HandoverSpikeWaiter: NSObject, ObservableObject,
                                  @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
@@ -19,11 +20,19 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
     private static let armedAtKey = "handoverSpike.armedAt"
     private static let failuresKey = "handoverSpike.failures"
     private static let refreshDueKey = "handoverSpike.refreshDue"
+    private static let releasedAtKey = "handoverSpike.releasedAt"
+    private static let earlyReturnsKey = "handoverSpike.earlyReturns"
+    private static let keepGoingKey = "handoverSpike.keepGoing"
     private static let maximumFailures = 5
+    private static let maximumEarlyReturns = 3
+    private static let releaseDelay: TimeInterval = 120
     private static let refreshInterval: TimeInterval = 15 * 60
 
     @Published private(set) var isArmed = false
     @Published private(set) var status = "Off"
+    @Published var keepsGoing = UserDefaults.standard.bool(forKey: keepGoingKey) {
+        didSet { UserDefaults.standard.set(keepsGoing, forKey: Self.keepGoingKey) }
+    }
 
     /// Copies spike messages to the Direct to Watch journal, so they are part of the exported Watch logs.
     var journal: ((String) -> Void)?
@@ -35,9 +44,11 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var sentCounter: UInt16?
+    private var isReleasing = false
     private var assembler = Libre2FrameAssembler()
 
     private var armedAt: Date? { UserDefaults.standard.object(forKey: Self.armedAtKey) as? Date }
+    private var releasedAt: Date? { UserDefaults.standard.object(forKey: Self.releasedAtKey) as? Date }
 
     // MARK: - Control
 
@@ -52,7 +63,9 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         HandoverSpike.usesAgeBasedNumbers = true
         UserDefaults.standard.set(Date(), forKey: Self.armedAtKey)
         UserDefaults.standard.set(0, forKey: Self.failuresKey)
-        HandoverSpike.log("Waiting turned on, sensor age \(sensor.age(at: .now)) min")
+        UserDefaults.standard.set(0, forKey: Self.earlyReturnsKey)
+        UserDefaults.standard.removeObject(forKey: Self.releasedAtKey)
+        HandoverSpike.log("Waiting turned on, sensor age \(sensor.age(at: .now)) min, keep going \(keepsGoing ? "on" : "off"), \(battery)")
         begin()
         scheduleRefresh()
     }
@@ -71,7 +84,8 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         peripheral = nil
         central = nil
         sentCounter = nil
-        HandoverSpike.log("Waiting stopped: \(reason)")
+        isReleasing = false
+        HandoverSpike.log("Waiting stopped: \(reason), \(battery)")
     }
 
     /// watchOS can relaunch the app in the background to deliver the connection.
@@ -104,7 +118,21 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         }
     }
 
+    private var battery: String {
+        let device = WKInterfaceDevice.current()
+        device.isBatteryMonitoringEnabled = true
+        defer { device.isBatteryMonitoringEnabled = false }
+        return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
+    }
+
     // MARK: - Waiting
+
+    /// Seconds left of the iPhone's first chance after a release. Zero when the Watch may connect at once.
+    private var remainingDelay: Int {
+        guard let releasedAt else { return 0 }
+        let elapsed = max(0, Date().timeIntervalSince(releasedAt))
+        return elapsed < Self.releaseDelay ? Int((Self.releaseDelay - elapsed).rounded(.up)) : 0
+    }
 
     /// Returns what was found, and submits a new request only when none is pending.
     @discardableResult private func ensureRequest() -> String {
@@ -125,9 +153,13 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
             if sentCounter == nil { peripheral.discoverServices([service]) }
             return "connected"
         default:
-            central.connect(peripheral, options: [CBConnectPeripheralOptionNotifyOnConnectionKey: true,
-                                                  CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
-            return "new request submitted"
+            var options: [String: Any] = [CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+                                          CBConnectPeripheralOptionNotifyOnDisconnectionKey: true]
+            let delay = remainingDelay
+            // watchOS keeps this time itself, so the app doesn't have to stay awake for it.
+            if delay > 0 { options[CBConnectPeripheralOptionStartDelayKey] = NSNumber(value: delay) }
+            central.connect(peripheral, options: options)
+            return delay > 0 ? "new request submitted with a \(delay) s delay" : "new request submitted"
         }
     }
 
@@ -146,7 +178,7 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         for _ in 0..<10 where central?.state == .unknown { try? await Task.sleep(for: .milliseconds(200)) }
         let due = UserDefaults.standard.object(forKey: Self.refreshDueKey) as? Date
         let late = due.map { "\(Int(Date().timeIntervalSince($0))) s late" } ?? "unscheduled"
-        HandoverSpike.log("Safety check ran, \(late): \(ensureRequest())")
+        HandoverSpike.log("Safety check ran, \(late), \(battery): \(ensureRequest())")
         if isArmed { scheduleRefresh() }
     }
 
@@ -156,7 +188,9 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         HandoverSpike.log("Woken by Bluetooth, \(appState)")
         resumeIfArmed()
         for _ in 0..<15 {
-            guard isArmed, !Task.isCancelled, central?.state == .unknown || peripheral?.state == .connected else { return }
+            // Also stay awake until a release has been confirmed and the delayed request is submitted.
+            guard isArmed, !Task.isCancelled,
+                  central?.state == .unknown || peripheral?.state == .connected || isReleasing else { return }
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
     }
@@ -188,7 +222,16 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard central === self.central, peripheral === self.peripheral else { return }
         let waited = armedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
-        HandoverSpike.log("CONNECTED to the sensor \(waited) s after waiting was turned on, \(appState)")
+        let sinceRelease = releasedAt.map { Int(Date().timeIntervalSince($0)) }
+        let release = sinceRelease.map { ", \($0) s after the last release" } ?? ""
+        HandoverSpike.log("CONNECTED to the sensor \(waited) s after waiting was turned on\(release), \(appState)")
+        // If watchOS ignores the delay, stop instead of taking the sensor from the iPhone every minute.
+        if let sinceRelease, sinceRelease < Int(Self.releaseDelay) - 5 {
+            let early = UserDefaults.standard.integer(forKey: Self.earlyReturnsKey) + 1
+            UserDefaults.standard.set(early, forKey: Self.earlyReturnsKey)
+            HandoverSpike.log("DELAY NOT RESPECTED (\(early) of \(Self.maximumEarlyReturns))")
+            guard early < Self.maximumEarlyReturns else { return disarm("Stopped, watchOS ignores the delay") }
+        }
         status = "Connected"
         sentCounter = nil
         assembler = Libre2FrameAssembler()
@@ -202,6 +245,13 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard central === self.central, peripheral === self.peripheral else { return }
+        if isReleasing {
+            isReleasing = false
+            sentCounter = nil
+            status = "Released, waiting again"
+            HandoverSpike.log("Released for the iPhone: \(ensureRequest())")
+            return
+        }
         let failures = UserDefaults.standard.integer(forKey: Self.failuresKey) + 1
         UserDefaults.standard.set(failures, forKey: Self.failuresKey)
         let number = sentCounter.map { "NO READING with number \($0)" } ?? "before the number was sent"
@@ -246,7 +296,7 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard isArmed, characteristic.uuid == receiveID, let value = characteristic.value,
+        guard isArmed, !isReleasing, characteristic.uuid == receiveID, let value = characteristic.value,
               let uid = UserDefaults.standard.libreSensorUID,
               case .complete(let frame, _) = assembler.append(value, arrival: ContinuousClock.now).frameResult else { return }
         guard let decrypted = try? Data(Libre2BLEUtilities.decryptBLE(sensorUID: uid, data: frame)), decrypted.count > 41 else {
@@ -254,7 +304,11 @@ final class HandoverSpikeWaiter: NSObject, ObservableObject,
         }
         let minute = UInt16(decrypted[40...41])
         HandoverSpike.log("Reading received at sensor minute \(minute): number \(sentCounter ?? 0) ACCEPTED")
-        disarm("Success, sensor released for the iPhone")
+        guard keepsGoing, let central else { return disarm("Success, sensor released for the iPhone") }
+        UserDefaults.standard.set(0, forKey: Self.failuresKey)
+        UserDefaults.standard.set(Date(), forKey: Self.releasedAtKey)
+        isReleasing = true
+        central.cancelPeripheralConnection(peripheral)
     }
 }
 
@@ -268,9 +322,10 @@ struct HandoverSpikeWatchView: View {
                 Toggle("Wait for sensor", isOn: Binding(get: { waiter.isArmed }, set: {
                     if $0 { waiter.arm() } else { waiter.disarm("Turned off") }
                 }))
+                Toggle("Keep going", isOn: $waiter.keepsGoing)
                 Text(waiter.status).font(.footnote).foregroundStyle(.secondary)
             } footer: {
-                Text("First pass test 1 on the iPhone and leave its switch on.")
+                Text("First pass test 1 on the iPhone and leave its switch on. With Keep going, the Watch gives the iPhone 2 minutes after each reading, then waits again.")
             }
             Section("Newest first") {
                 ForEach(Array(lines.reversed().prefix(60).enumerated()), id: \.offset) { _, line in
