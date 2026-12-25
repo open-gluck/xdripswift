@@ -341,10 +341,11 @@ class BgReadingsAccessor: ObservableObject {
         getLatestBgReadingSnapshots(limit: 1, fromDate: nil, forSensor: sensor, ignoreRawData: true, ignoreCalculatedValue: true, includingSuppressed: includingSuppressed).first
     }
     /// The visible readings with these dates that a service has not stored yet, youngest first and at its usual interval.
-    func lateWatchReadings(_ dates: Set<Date>, minimumMinutes: Double, isEligible: (BgReading) -> Bool = { _ in true }) -> [BgReading] {
+    func lateWatchReadings(_ dates: Set<Date>, minimumMinutes: Double, isEligible: (BgReading) -> Bool = { _ in true }) throws -> [BgReading] {
         guard let first = dates.min(), let last = dates.max() else { return [] }
-        let readings = getBgReadings(from: first, to: last, on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true)
-        return Self.lateWatchReadings(in: readings, dates: dates, minimumMinutes: minimumMinutes, isEligible: isEligible)
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@", first as NSDate, last as NSDate)
+        return Self.lateWatchReadings(in: try coreDataManager.mainManagedObjectContext.fetch(request), dates: dates, minimumMinutes: minimumMinutes, isEligible: isEligible)
     }
 
     static func lateWatchReadings(in readings: [BgReading], dates: Set<Date>, minimumMinutes: Double, isEligible: (BgReading) -> Bool) -> [BgReading] {

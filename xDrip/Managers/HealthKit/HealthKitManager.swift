@@ -229,12 +229,14 @@ public class HealthKitManager: NSObject {
         }
     }
 
-    /// Queues the Watch readings that the normal storage has passed.
+    /// Queues the Watch readings that the normal storage has passed. While the storage is off, they stay on the list.
     func storeLateWatchReadings() {
+        guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized, bloodGlucoseType != nil else { return }
         let dates = DirectWatchAutoHandover.LateReadings.healthKit.skipped(before: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading)
-        guard !dates.isEmpty else { return }
-        replaceBgReadingsInHealthKit(bgReadings: bgReadingsAccessor.lateWatchReadings(
-            dates, minimumMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes))
+        guard !dates.isEmpty, let readings = try? bgReadingsAccessor.lateWatchReadings(
+            dates, minimumMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes
+        ) else { return }
+        replaceBgReadingsInHealthKit(bgReadings: readings)
         DirectWatchAutoHandover.LateReadings.healthKit.remove(dates)
     }
 

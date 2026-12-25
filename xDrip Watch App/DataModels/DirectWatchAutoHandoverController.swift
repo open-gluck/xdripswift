@@ -121,6 +121,8 @@ extension DirectWatchAutoHandover {
     private var isPaused = false
     private var isInForeground = false
     private var staysAwake = false
+    /// The last request that was submitted during a pause and has not led to a connection.
+    private var askedInPauseAt: Date?
     private var pendingLoggedAt: Date?
     private var connection: Connection?
     private var frame: (time: Date, gap: TimeInterval)?
@@ -497,6 +499,7 @@ extension DirectWatchAutoHandover {
             isPaused = false
             recheck?.cancel()
             write("request submitted before the end of the pause, because the app is suspended now")
+            askedInPauseAt = now()
             radio.requestConnection(startDelay: 0)
             return true
         }
@@ -554,6 +557,7 @@ extension DirectWatchAutoHandover {
             guard !isOn else { return }
             // Core Bluetooth forgets every request and connection, without a callback.
             isPaused = false
+            askedInPauseAt = nil
             isLinkKnown = false
             isReleasing = false
             connection = nil
@@ -575,6 +579,7 @@ extension DirectWatchAutoHandover {
             isLinkKnown = true
             isReleasing = false
             isPaused = false
+            askedInPauseAt = nil
             connection = Connection(startedAt: now)
             var detail = ""
             if let release = record.pendingRelease {
@@ -668,7 +673,11 @@ extension DirectWatchAutoHandover {
                 write("request submitted with a \(seconds) s delay\(reason)")
                 radio?.requestConnection(startDelay: seconds)
             case .notBefore(let date):
-                guard staysAwake else {
+                // When watchOS refuses a request at once, the next one would only be refused, too. Its callback is a new wake,
+                // which waits before it asks again.
+                let isRefused = askedInPauseAt.map { abs(now.timeIntervalSince($0)) < 2 } ?? false
+                guard staysAwake || isRefused else {
+                    askedInPauseAt = now
                     write("request submitted without a delay, because the app can be suspended\(reason)")
                     radio?.requestConnection(startDelay: 0)
                     return

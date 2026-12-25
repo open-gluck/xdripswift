@@ -483,22 +483,27 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         enqueueBgReadingReplacements(bgReadingsToReplace, deletions: bgReadingTimeStampsToDelete, blocksDirectLiveUpload: blocksDirectLiveUpload)
     }
 
-    /// Queues the Watch readings that the normal upload has passed.
+    /// Queues the Watch readings that the normal upload has passed. While uploads are off, they stay on the list.
     func uploadLateWatchReadings() {
+        guard canQueueRecoveredReadings else { return }
         let dates = DirectWatchAutoHandover.LateReadings.nightscout.skipped(before: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
-        guard !dates.isEmpty else { return }
-        uploadRecoveredDexcomReadings(bgReadingsAccessor.lateWatchReadings(
+        guard !dates.isEmpty, let readings = try? bgReadingsAccessor.lateWatchReadings(
             dates, minimumMinutes: UserDefaults.standard.storeFrequentReadingsInNightscout
-                ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes
-        ) { !$0.watchNightscoutOwned })
+                ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes,
+            isEligible: { !$0.watchNightscoutOwned }) else { return }
+        uploadRecoveredDexcomReadings(readings)
         DirectWatchAutoHandover.LateReadings.nightscout.remove(dates)
+    }
+
+    private var canQueueRecoveredReadings: Bool {
+        UserDefaults.standard.nightscoutEnabled && UserDefaults.standard.nightscoutUrl != nil
+            && (UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil)
+            && shouldAllowNightscoutBgWrites()
     }
 
     /// Recovered sensor readings can arrive after the normal upload cursor has passed them.
     func uploadRecoveredDexcomReadings(_ readings: [BgReading]) {
-        guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil,
-              UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil,
-              shouldAllowNightscoutBgWrites() else { return }
+        guard canQueueRecoveredReadings else { return }
         let formatter = Date.ISODateFormatter()
         let payloads = readings.filter {
             $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && !$0.watchNightscoutOwned

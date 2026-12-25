@@ -1137,7 +1137,7 @@ import AppIntents
         guard UserDefaults.standard.isMaster, let sensor = activeSensor, let coreDataManager, let autoHandover = watchManager?.autoHandover else { return ([], []) }
         var handled = Set<String>()
         var saved = [String]()
-        for group in autoHandover.earlierReadings(readings, activeSensorID: sensor.id) {
+        for group in autoHandover.sort(readings, activeSensorID: sensor.id).earlier {
             handled.formUnion(group.readings.map(\.id))
             do {
                 let context = coreDataManager.mainManagedObjectContext
@@ -1257,7 +1257,7 @@ import AppIntents
     /// A manual handover that still collects checks its readings itself.
     private func automaticHandoverReadings(_ readings: [DirectWatchBgReading], sensor: Sensor) -> DirectWatchImportBatch? {
         guard let watchManager, watchManager.singleLink.verifiedCollectingSingleLinkGrant() == nil else { return nil }
-        return watchManager.autoHandover.importableReadings(readings, activeSensorID: sensor.id, sensorStartDate: sensor.startDate)
+        return watchManager.autoHandover.sort(readings, activeSensorID: sensor.id).active
     }
 
     private struct WatchImportOverlap {

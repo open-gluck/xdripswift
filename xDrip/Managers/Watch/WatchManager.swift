@@ -242,10 +242,9 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
             return self.singleLink.automaticHandoverEssentials(for: profile.binding)
         }
-        autoHandover.readSensorEnd = { [weak self] id in
+        autoHandover.readSensorTime = { [weak self] id in
             guard let self else { throw CancellationError() }
-            guard let sensor = try SensorsAccessor.sensor(id: id, in: self.coreDataManager.mainManagedObjectContext) else { return .distantPast }
-            return sensor.endDate
+            return try SensorsAccessor.sensor(id: id, in: self.coreDataManager.mainManagedObjectContext).map { ($0.startDate, $0.endDate) }
         }
         autoHandover.latestReading = { [weak self] in
             guard let self, let sensor = self.sensorsAccessor.fetchActiveSensor() else { return nil }
@@ -595,8 +594,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                           readings.filter(\.isWatchBackfill).count.description, blocked.description,
                           max(0, readings.count - blocked - acknowledged.count).description)
                 }
-                let refused = DirectWatchSettings.readingImportBlocked ? [] : self.autoHandover.refusedReadings(
-                    admitted, activeSensorID: self.sensorsAccessor.fetchActiveSensor()?.id)
+                let refused = DirectWatchSettings.readingImportBlocked ? [] : self.autoHandover.sort(
+                    admitted, activeSensorID: self.sensorsAccessor.fetchActiveSensor()?.id).refused
                 let response = DirectWatchCompatibility.outgoing(feedback.merging(DirectWatchSettings.collectionControl?.payload ?? [:], uniquingKeysWith: { _, new in new }))
                     .merging(self.autoHandover.replyPayload(to: autoReport), uniquingKeysWith: { _, new in new })
                     .merging(refused.isEmpty ? [:] : [DirectWatchAutoHandover.refusedReadingsKey: refused], uniquingKeysWith: { _, new in new })

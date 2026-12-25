@@ -131,9 +131,9 @@ extension DirectWatchAutoHandover {
     var readBluetooth: () -> Bool? = { nil }
     var readSettings: () -> Data? = { nil }
     var readEssentials: () -> Auto.EssentialSettings? = { nil }
-    /// When a sensor ended: nil while it has not, and `.distantPast` for a deleted one, whose readings have no place any more.
+    /// The time of a sensor, without an end while it is in use. Nil for a deleted one, whose readings have no place any more.
     /// Throws when that can't be read now.
-    var readSensorEnd: (String) throws -> Date? = { _ in nil }
+    var readSensorTime: (String) throws -> (start: Date, end: Date?)? = { _ in (.distantPast, nil) }
     /// Sends now when the Watch is reachable, and otherwise replaces the message that is still waiting for it.
     /// Returns false when nothing can be sent yet.
     var send: ([String: Any]) -> Bool = { _ in false }
@@ -493,19 +493,52 @@ extension DirectWatchAutoHandover {
 
     // MARK: - Readings from the Watch
 
-    /// Nil without readings of this mode for the active sensor. A manual handover checks its own readings.
-    /// Also accepts readings from before the mode was turned off.
-    func importableReadings(_ readings: [DirectWatchBgReading], activeSensorID: String, sensorStartDate: Date) -> DirectWatchImportBatch? {
-        let readings = readings.filter { $0.isAutomatic == true }
-        guard !readings.isEmpty, isLoaded(), let profile = Self.profile(of: saved.mode), profile.binding.sensorSessionID == activeSensorID else { return nil }
-        let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
-        let accepted = readings.filter {
-            $0.matchesImportSession(profile.physicalSensorSessionId, latestAllowedMeasurement: latest, earliestAllowedMeasurement: sensorStartDate)
-                && Self.isUsable($0, of: profile)
+    struct SortedReadings {
+        /// Nil without readings for the active sensor.
+        var active: DirectWatchImportBatch?
+        /// With the sensor session they belong to. They only complete the history.
+        var earlier: [(sensorID: String, deviceName: String, readings: [DirectWatchBgReading])] = []
+        /// Can never be accepted: of a sensor that is certainly unknown or deleted, from outside its time, or without a usable value.
+        var refused: [String] = []
+    }
+
+    /// Decides for each automatic reading where it belongs, also after the mode was turned off. What is in no group can't be
+    /// decided yet, and the Watch sends it again. A manual handover checks its own readings.
+    func sort(_ readings: [DirectWatchBgReading], activeSensorID: String?) -> SortedReadings {
+        var sorted = SortedReadings()
+        let profiles = savedProfiles
+        // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
+        guard isLoaded(), let activeSensorID, !profiles.isEmpty else { return sorted }
+        for (session, readings) in Dictionary(grouping: readings.filter { $0.isAutomatic == true }, by: \.physicalSensorSessionId) {
+            guard let profile = profiles.first(where: { $0.physicalSensorSessionId == session }) else {
+                if !session.hasSuffix(activeSensorID) { sorted.refused += readings.map(\.id) }
+                continue
+            }
+            let sensor: (start: Date, end: Date?)?
+            do { sensor = try readSensorTime(profile.binding.sensorSessionID) } catch { continue }
+            guard let sensor else {
+                sorted.refused += readings.map(\.id)
+                continue
+            }
+            let end = (sensor.end ?? .distantFuture).addingTimeInterval(Auto.Limits.clockTolerance)
+            let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
+            var accepted = [DirectWatchBgReading]()
+            for reading in readings {
+                if !Self.isUsable(reading, of: profile) || reading.timeStamp < sensor.start || reading.timeStamp > end {
+                    sorted.refused.append(reading.id)
+                } else if reading.timeStamp <= latest {
+                    accepted.append(reading)
+                }
+            }
+            guard !accepted.isEmpty else { continue }
+            if profile.binding.sensorSessionID == activeSensorID {
+                sorted.active = DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
+                                                       historyOnly: false)
+            } else {
+                sorted.earlier.append((profile.binding.sensorSessionID, profile.advertisementName, accepted))
+            }
         }
-        guard !accepted.isEmpty else { return nil }
-        return DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
-                                      historyOnly: false)
+        return sorted
     }
 
     /// Without the values: the log can be shared.
@@ -513,42 +546,6 @@ extension DirectWatchAutoHandover {
         let dates = readings.filter { $0.isAutomatic == true }.map(\.timeStamp)
         guard let first = dates.min(), let last = dates.max() else { return }
         write("saved \(dates.count) readings of the Watch, measured \(first.ISO8601Format()) to \(last.ISO8601Format())")
-    }
-
-    /// Readings of sensors that are no longer active, with the sensor session they belong to. They only complete the history.
-    func earlierReadings(_ readings: [DirectWatchBgReading], activeSensorID: String) -> [(sensorID: String, deviceName: String, readings: [DirectWatchBgReading])] {
-        guard isLoaded() else { return [] }
-        return savedProfiles.filter { $0.binding.sensorSessionID != activeSensorID }.compactMap { profile in
-            // While the end can't be read, the Watch keeps them.
-            guard let end = try? lastAllowedDate(of: profile) else { return nil }
-            let accepted = readings.filter {
-                $0.isAutomatic == true && $0.physicalSensorSessionId == profile.physicalSensorSessionId && Self.isUsable($0, of: profile)
-                    && $0.timeStamp >= profile.sensorStartDate && $0.timeStamp <= end
-            }
-            return accepted.isEmpty ? nil : (profile.binding.sensorSessionID, profile.advertisementName, accepted)
-        }
-    }
-
-    /// Without an end, readings can still not be from the future.
-    private func lastAllowedDate(of profile: DirectWatchLibre2Profile) throws -> Date {
-        min(try readSensorEnd(profile.binding.sensorSessionID) ?? now(), now()).addingTimeInterval(Auto.Limits.clockTolerance)
-    }
-
-    /// Readings that can never be accepted: of a sensor that is certainly unknown or deleted, from after its end, or without
-    /// a usable value.
-    func refusedReadings(_ readings: [DirectWatchBgReading], activeSensorID: String?) -> [String] {
-        // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
-        guard isLoaded(), let activeSensorID, !savedProfiles.isEmpty else { return [] }
-        let profiles = savedProfiles
-        return readings.filter { reading in
-            guard reading.isAutomatic == true else { return false }
-            guard let profile = profiles.first(where: { $0.physicalSensorSessionId == reading.physicalSensorSessionId }) else {
-                return !reading.physicalSensorSessionId.hasSuffix(activeSensorID)
-            }
-            if !Self.isUsable(reading, of: profile) { return true }
-            guard let end = try? readSensorEnd(profile.binding.sensorSessionID) else { return false }
-            return reading.timeStamp > end.addingTimeInterval(Auto.Limits.clockTolerance)
-        }.map(\.id)
     }
 
     private var savedProfiles: [DirectWatchLibre2Profile] {

@@ -1083,6 +1083,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         var nextFault: () -> Fault = { .none }
         var lateness: TimeInterval = 0
         var refusesDelays = false
+        var refusesRequests = false
+        private(set) var requestCount = 0
         let clock: () -> Date
         let makeReading: () -> DirectWatchBgReading
         private var queue: [(at: Date, action: () -> Void)] = []
@@ -1118,7 +1120,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         func requestConnection(startDelay: Int) {
             guard state == .disconnected else { return }
             state = .connecting
-            guard !(refusesDelays && startDelay > 0) else { return later(0.1) { [self] in fail() } }
+            requestCount += 1
+            guard !refusesRequests, !(refusesDelays && startDelay > 0) else { return later(0.1) { [self] in fail() } }
             requestDue = clock().addingTimeInterval(Double(startDelay) + (startDelay > 0 ? lateness : 5))
         }
         func disconnect() {
@@ -1147,6 +1150,33 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             default: later(1) { [self] in if state == .connected { isSending = true; sendFrame() } }
             }
         }
+    }
+
+    /// Without a limit, each refusal would lead to the next request at once, for as long as the wake lasts.
+    func testRequestsThatFailAtOnceDoNotKeepTheWatchBusy() async throws {
+        let radio = SuspendedRadio(clock: { [unowned self] in self.now }, makeReading: { [unowned self] in self.reading(20) })
+        radio.refusesRequests = true
+        let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { _, _, _ in radio }
+        controllers.append(controller)
+        controller.sleep = { [unowned self] in
+            // In steps, because each callback can lead to the next request.
+            for _ in 0..<max(1, Int(($0 * 10).rounded())) {
+                self.now += 0.1
+                radio.run()
+            }
+        }
+        XCTAssertTrue(controller.turnOn(try ready()))
+        await controller.handleWake()
+        // Until delays are given up and the pause applies.
+        let count = radio.requestCount
+        for wake in 1...20 {
+            await controller.handleWake()
+            XCTAssertLessThanOrEqual(radio.requestCount, count + 2 * wake)
+        }
+        XCTAssertGreaterThanOrEqual(radio.requestCount, count + 20, "each wake tries again")
+        radio.refusesRequests = false
+        await controller.handleWake()
+        XCTAssertNotNil(radio.requestDue)
     }
 
     func testASuspendedWatchAlwaysHasARequestOrALinkThatSends() async throws {

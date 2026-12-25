@@ -77,7 +77,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
         XCTAssertNil(numbers.current)
         XCTAssertTrue(phone.replyPayload(to: nil).isEmpty)
-        XCTAssertNil(phone.importableReadings([], activeSensorID: "session", sensorStartDate: start))
+        XCTAssertNil(phone.sort([], activeSensorID: "session").active)
         XCTAssertEqual(phone.journal.appended(to: Data("watch".utf8)), Data("watch".utf8))
     }
 
@@ -209,14 +209,23 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         }
         var manual = reading(profile.readingIDPrefix + "5006", minutes: 6)
         manual.isAutomatic = nil
-        XCTAssertNil(phone.importableReadings([manual], activeSensorID: "session", sensorStartDate: at(-5_000)))
+        XCTAssertNil(phone.sort([manual], activeSensorID: "session").active)
         let good = reading(profile.readingIDPrefix + "5005")
-        let batch = phone.importableReadings(
+        let batch = phone.sort(
             [good, reading("other:5005"), reading(profile.readingIDPrefix + "5005", session: "other"),
              reading(profile.readingIDPrefix + "5020", minutes: 20), reading(profile.readingIDPrefix + "5005", mgDl: 0)],
-            activeSensorID: "session", sensorStartDate: at(-5_000))
+            activeSensorID: "session").active
         XCTAssertEqual(batch?.readings, [good])
-        XCTAssertNil(phone.importableReadings([good], activeSensorID: "next", sensorStartDate: start))
+        // Before the start of the active sensor: refused, or the Watch would send it forever. A future one can still become right.
+        phone.readSensorTime = { _ in (self.at(5.5), nil) }
+        let future = reading(profile.readingIDPrefix + "5020", minutes: 20)
+        let sorted = phone.sort([good, future], activeSensorID: "session")
+        XCTAssertNil(sorted.active)
+        XCTAssertEqual(sorted.refused, [good.id])
+        now = at(20)
+        XCTAssertEqual(phone.sort([good, future], activeSensorID: "session").active?.readings, [future])
+        phone.readSensorTime = { _ in (.distantPast, nil) }
+        XCTAssertNil(phone.sort([good], activeSensorID: "next").active)
     }
 
     func testAManualHandoverStartsAboveEveryNumberAndTheIPhoneContinuesAboveIt() throws {
@@ -595,7 +604,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         }
         let data = try XCTUnwrap(DirectWatchBgReading.encodeSyncBatch(batch()))
         let received = try JSONDecoder().decode([DirectWatchBgReading].self, from: data)
-        let accepted = try XCTUnwrap(phone.importableReadings(received, activeSensorID: "session", sensorStartDate: at(-5_000)))
+        let accepted = try XCTUnwrap(phone.sort(received, activeSensorID: "session").active)
         XCTAssertEqual(accepted.readings, stored)
         XCTAssertTrue(accepted.readings.allSatisfy { $0.isAutomatic == true }, "that decides on the late upload")
         pending.subtract(accepted.readings.map(\.id))
@@ -621,35 +630,36 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let unknown = reading("libre2:00:", "libre2:00:other")
         let manual = reading("libre2:01:", "libre2:01:other", isAutomatic: nil)
         let all = [good, bad, unknown, manual]
-        XCTAssertNil(phone.importableReadings(all, activeSensorID: "next", sensorStartDate: at(-60)))
-        let earlier = phone.earlierReadings(all, activeSensorID: "next")
+        XCTAssertNil(phone.sort(all, activeSensorID: "next").active)
+        let earlier = phone.sort(all, activeSensorID: "next").earlier
         XCTAssertEqual(earlier.map(\.sensorID), ["session"])
         XCTAssertEqual(earlier.first?.readings, [good])
-        XCTAssertEqual(phone.refusedReadings(all, activeSensorID: "next"), [bad.id, unknown.id])
-        XCTAssertTrue(phone.earlierReadings(all, activeSensorID: "session").isEmpty)
+        XCTAssertEqual(phone.sort(all, activeSensorID: "next").refused, [bad.id, unknown.id])
+        XCTAssertTrue(phone.sort(all, activeSensorID: "session").earlier.isEmpty)
         // A reading that is only too new can still be right.
-        XCTAssertTrue(phone.refusedReadings([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
-                                                   timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)], activeSensorID: "next").isEmpty)
+        XCTAssertTrue(phone.sort([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
+                                                   timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)], activeSensorID: "next").refused.isEmpty)
         // The sensor ended a moment before this reading, was deleted, or can't be looked up now.
-        phone.readSensorEnd = { $0 == "session" ? self.at(-3.5) : nil }
-        XCTAssertEqual(phone.earlierReadings([good], activeSensorID: "next").count, 1)
-        XCTAssertTrue(phone.refusedReadings([good], activeSensorID: "next").isEmpty)
-        for end in [at(-5), .distantPast] {
-            phone.readSensorEnd = { $0 == "session" ? end : nil }
-            XCTAssertTrue(phone.earlierReadings([good], activeSensorID: "next").isEmpty)
-            XCTAssertEqual(phone.refusedReadings([good], activeSensorID: "next"), [good.id])
+        phone.readSensorTime = { (self.at(-5_000), $0 == "session" ? self.at(-3.5) : nil) }
+        XCTAssertEqual(phone.sort([good], activeSensorID: "next").earlier.count, 1)
+        XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
+        let outside: [(start: Date, end: Date?)?] = [(at(-5_000), at(-5)), (at(-2), nil), nil]
+        for sensor in outside {
+            phone.readSensorTime = { _ in sensor }
+            XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
+            XCTAssertEqual(phone.sort([good], activeSensorID: "next").refused, [good.id])
         }
-        phone.readSensorEnd = { _ in throw CancellationError() }
-        XCTAssertTrue(phone.earlierReadings([good], activeSensorID: "next").isEmpty)
-        XCTAssertTrue(phone.refusedReadings([good], activeSensorID: "next").isEmpty)
-        phone.readSensorEnd = { _ in nil }
+        phone.readSensorTime = { _ in throw CancellationError() }
+        XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
+        XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
+        phone.readSensorTime = { _ in (self.at(-5_000), nil) }
 
         for index in 0..<5 {
             sensor = .ready(profile(uid: otherUID, session: "session \(index)"))
             phone.refresh()
         }
         let last = profile(uid: otherUID, session: "session 1")
-        XCTAssertEqual(phone.earlierReadings([reading(last.readingIDPrefix, last.physicalSensorSessionId)], activeSensorID: "session 4").count, 1)
+        XCTAssertEqual(phone.sort([reading(last.readingIDPrefix, last.physicalSensorSessionId)], activeSensorID: "session 4").earlier.count, 1)
     }
 
     /// A report of the Watch makes the iPhone keep a mode without a sensor. It must not refuse the readings that follow.
@@ -665,12 +675,12 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone.json"))
         let phone = phone()
         phone.receive(report)
-        XCTAssertTrue(phone.refusedReadings(readings, activeSensorID: "session").isEmpty)
+        XCTAssertTrue(phone.sort(readings, activeSensorID: "session").refused.isEmpty)
         sensor = .ready(profile(uid: Data(repeating: 9, count: 8), session: "next"))
         phone.setOn(true)
-        XCTAssertTrue(phone.refusedReadings([readings[0]], activeSensorID: "session").isEmpty, "never the active sensor")
-        XCTAssertTrue(phone.refusedReadings(readings, activeSensorID: nil).isEmpty)
-        XCTAssertEqual(phone.refusedReadings([readings[1]], activeSensorID: "session"), [readings[1].id])
+        XCTAssertTrue(phone.sort([readings[0]], activeSensorID: "session").refused.isEmpty, "never the active sensor")
+        XCTAssertTrue(phone.sort(readings, activeSensorID: nil).refused.isEmpty)
+        XCTAssertEqual(phone.sort([readings[1]], activeSensorID: "session").refused, [readings[1].id])
     }
 
     func testTheRealBluetoothStateIsSent() throws {
@@ -731,19 +741,25 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(list.dates.isEmpty, "too old")
         list.add([at(-10), at(-5), at(5)], at: now)
         XCTAssertEqual(Auto.LateReadings(key: list.key).dates, [at(-10), at(-5), at(5)], "after a restart")
-        XCTAssertTrue(list.skipped(before: nil).isEmpty, "the first upload takes everything")
+        XCTAssertTrue(list.skipped(before: nil, at: now).isEmpty, "the first upload takes everything")
         // The normal upload stood at -7 and was sent up to 10. Then another reading arrives.
         let covered = list.covered(after: at(-7), upTo: at(10))
         XCTAssertEqual(covered, [at(-5), at(5)])
         list.add([at(6)], at: now)
-        XCTAssertEqual(list.skipped(before: at(-7)), [at(-10)])
+        XCTAssertEqual(list.skipped(before: at(-7), at: now), [at(-10)])
         // It failed, so the next one covers all of them.
         XCTAssertEqual(list.covered(after: at(-7), upTo: at(10)), [at(-5), at(5), at(6)])
         // It worked after all.
         list.remove(covered)
-        XCTAssertEqual(list.skipped(before: at(10)), [at(-10), at(6)])
+        XCTAssertEqual(list.skipped(before: at(10), at: now), [at(-10), at(6)])
         list.remove([at(-10), at(6)])
         XCTAssertNil(UserDefaults.standard.object(forKey: list.key))
+        // A service that was off for a long time goes back a week, like its normal upload.
+        list.add([at(-10), at(5)], at: now)
+        let week = 7 * 24 * 60.0
+        XCTAssertEqual(list.skipped(before: at(week + 10), at: at(week)), [at(5)])
+        list.add([at(week)], at: at(week))
+        XCTAssertEqual(list.dates, [at(5), at(week)])
     }
 
     /// 40 minutes of readings: the normal upload and the late one together keep the usual spacing.
@@ -759,7 +775,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
             let normal = rows.reversed().filter { $0.timeStamp > at(cursor) }
                 .filter(minimumTimeBetweenTwoReadingsInMinutes: 4.75, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: at(cursor))
             list.remove(list.covered(after: at(cursor), upTo: normal.first?.timeStamp))
-            let late = BgReadingsAccessor.lateWatchReadings(in: rows, dates: list.skipped(before: max(at(cursor), normal.first?.timeStamp ?? at(cursor))),
+            let late = BgReadingsAccessor.lateWatchReadings(in: rows, dates: list.skipped(before: max(at(cursor), normal.first?.timeStamp ?? at(cursor)), at: now),
                                                             minimumMinutes: 4.75) { _ in true }
             XCTAssertTrue(Set(normal.map(\.timeStamp)).isDisjoint(with: late.map(\.timeStamp)))
             XCTAssertTrue((7...9).contains(normal.count + late.count), "\(cursor): \(normal.count) + \(late.count)")

@@ -1284,8 +1284,8 @@ extension DirectWatchSingleLinkRadio {
                 self.log("Auto handover: the sensor was not found")
             }
             if self.hasAskedPhoneToLetGo { _ = self.sendMeetingRequest(isFinished: true) }
-            else if id == nil { self.retryMeeting() }
-            if id != nil { self.sendAutoHandoverReport() }
+            // Also after the iPhone let go: its pause can end early. It refuses the next one until enough time has passed.
+            if id == nil { self.retryMeeting() } else { self.sendAutoHandoverReport() }
         }
     }
 

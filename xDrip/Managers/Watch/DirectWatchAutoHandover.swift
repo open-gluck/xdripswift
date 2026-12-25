@@ -12,7 +12,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 9
+    static let version = 10
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -519,7 +519,8 @@ enum DirectWatchAutoHandover {
 
     /// Watch readings can arrive after an upload service has passed their time. Each service has a list of their dates, which is
     /// saved before the readings. A date is removed when a normal upload that covered it succeeds, or when the reading is handed
-    /// to the service's own queue for older readings.
+    /// to the service's own queue for older readings. While the service is off, the list waits. Like the normal upload, it then
+    /// goes back at most a week.
     struct LateReadings {
         static let nightscout = Self(key: "directWatchLateNightscoutReadings")
         static let healthKit = Self(key: "directWatchLateHealthKitReadings")
@@ -533,7 +534,11 @@ enum DirectWatchAutoHandover {
 
         func add(_ new: [Date], at now: Date = Date()) {
             guard !new.isEmpty else { return }
-            dates = dates.union(new).filter { $0 > now.addingTimeInterval(-14 * 24 * 60 * 60) }
+            dates = Self.recent(dates.union(new), at: now)
+        }
+
+        private static func recent(_ dates: Set<Date>, at now: Date) -> Set<Date> {
+            dates.filter { $0 > now.addingTimeInterval(-7 * 24 * 60 * 60) }
         }
 
         /// What a normal upload covers, also when it leaves out some readings to keep its usual interval. Ask when it starts:
@@ -541,7 +546,9 @@ enum DirectWatchAutoHandover {
         func covered(after start: Date, upTo end: Date?) -> Set<Date> { dates.filter { $0 > start && $0 <= end ?? start } }
 
         /// The normal upload continues after `cursor` and would skip these. Without a cursor it takes everything.
-        func skipped(before cursor: Date?) -> Set<Date> { dates.filter { $0 < cursor ?? .distantPast } }
+        func skipped(before cursor: Date?, at now: Date = Date()) -> Set<Date> {
+            Self.recent(dates, at: now).filter { $0 < cursor ?? .distantPast }
+        }
 
         func remove(_ old: Set<Date>) { if !old.isEmpty { dates = dates.subtracting(old) } }
     }
