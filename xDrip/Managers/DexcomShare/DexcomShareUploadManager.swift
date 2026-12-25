@@ -340,7 +340,15 @@ struct DexcomShareBackfillReading {
             var cursor = defaults.timeStampLatestDexcomShareUploadedBgReading
             if let batch = makeBatch(fromDate, lastConnectionStatusChangeTimeStamp), !batch.readings.isEmpty {
                 let uploadStartedAt = Date()
-                try await postReadings(batch.readings, configuration: config, generation: currentGeneration, token: &token)
+                do {
+                    try await postReadings(batch.readings, configuration: config, generation: currentGeneration, token: &token,
+                                           acceptsDuplicate: batch.readings.count == 1 || batch.evaluatedWatchReadings.isEmpty)
+                } catch let error as ShareError where error.code == "DuplicateEgvPosted" {
+                    // The Watch may have sent one of them, and its answer was lost. The others may not be stored.
+                    for reading in batch.readings {
+                        try await postReadings([reading], configuration: config, generation: currentGeneration, token: &token)
+                    }
+                }
                 // Persist the dispositions before advancing the cursor to avoid replaying normal rows as backfill.
                 if !batch.evaluatedWatchReadings.isEmpty {
                     delivered.formUnion(batch.evaluatedWatchReadings)
@@ -383,7 +391,7 @@ struct DexcomShareBackfillReading {
     }
 
     private func postReadings(_ readings: [[String: Any]], configuration config: Configuration,
-                              generation currentGeneration: UUID, token: inout String) async throws {
+                              generation currentGeneration: UUID, token: inout String, acceptsDuplicate: Bool = true) async throws {
         guard let serialNumber = config.serialNumber else { throw CancellationError() }
         let body: [String: Any] = ["Egvs": readings, "SN": serialNumber, "TA": -5]
         var retriedSession = false
@@ -398,7 +406,7 @@ struct DexcomShareBackfillReading {
                 )
                 break
             } catch let error as ShareError {
-                if error.code == "DuplicateEgvPosted" { break }
+                if error.code == "DuplicateEgvPosted", acceptsDuplicate { break }
                 if ["SessionNotValid", "SessionIdNotFound"].contains(error.code), !retriedSession {
                     retriedSession = true
                     trace("Dexcom Share upload retry: renewing expired session", log: log,
