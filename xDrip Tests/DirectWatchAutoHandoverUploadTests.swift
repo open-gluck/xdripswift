@@ -344,6 +344,30 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    /// The newest reading often arrives first, through another channel. What is already shown stays, also after older ones arrive.
+    func testVisibleReadingsStayVisibleWhenOlderOnesArrive() async throws {
+        defaults.useFiveMinuteReadings = true
+        sendSettings()
+        StubServer.mode = .down
+        for minute in stride(from: 60.0, through: 1, by: -1) { collect(minute) }
+        func visible() -> [Double] {
+            minutes(accessor.getBgReadings(from: minutesAgo(70), to: now, on: core.mainManagedObjectContext).map(\.timeStamp))
+        }
+        for newest in [["test-1.0"], ["test-14.0", "test-13.0"]] {
+            let first = readings.filter { newest.contains($0.id) }.map { watch.forPhone($0, spacing: spacing) }
+            confirm(try importOnPhone(try XCTUnwrap(DirectWatchBgReading.encodeSyncBatch(first))))
+        }
+        let before = visible()
+        XCTAssertEqual(before, [1, 14])
+        StubServer.mode = .up
+        try await syncAll()
+        try await phoneUploads()
+        let after = visible()
+        XCTAssertTrue(Set(after).isSuperset(of: before), "\(after)")
+        XCTAssertTrue(zip(after.dropFirst(), after).allSatisfy { (4.75...9.75).contains($0 - $1) }, "\(after)")
+        assertServer(after)
+    }
+
     func testReadingsAreHeldBackWhileTheIPhoneAnswers() async throws {
         collect(10, isReachable: true)
         try await settle()
