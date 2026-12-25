@@ -475,10 +475,103 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone().setOn(true)
         try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone-numbers.json"))
         numbers = Auto.PhoneNumbers(directory: directory)
-        XCTAssertTrue(numbers.isUnreadable)
+        XCTAssertTrue(numbers.needsRecovery)
         _ = phone()
-        XCTAssertFalse(numbers.isUnreadable)
+        XCTAssertFalse(numbers.needsRecovery)
         XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: at(5)), .number(10_010))
+    }
+
+    /// For example a launch before the first unlock. The good file must not be replaced by an empty state.
+    func testAStateThatCannotBeReadNowChangesNothing() throws {
+        phone().setOn(true)
+        let mode = try message().mode
+        let url = directory.appendingPathComponent("direct-watch-auto-phone.json")
+        let logURL = directory.appendingPathComponent("direct-watch-auto-phone.log")
+        let data = try Data(contentsOf: url)
+        try setReadable(false, url)
+        try setReadable(false, logURL)
+        sent = []
+        let relaunched = phone()
+        relaunched.refresh()
+        relaunched.sensorWasScanned()
+        relaunched.handle(.frame(sensorMinute: 5_000))
+        relaunched.receive(report(mode, isEnabled: true))
+        relaunched.receive(.init(generation: mode.generation, isFinished: false))
+        XCTAssertFalse(relaunched.setOn(true))
+        XCTAssertTrue(relaunched.replyPayload.isEmpty)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertNotNil(numbers.current)
+        XCTAssertEqual(numbers.current?.awaitsWatchOff, false)
+
+        try setReadable(true, url)
+        try setReadable(true, logURL)
+        XCTAssertEqual(try Data(contentsOf: url), data)
+        relaunched.receive(report(mode, isEnabled: true))
+        XCTAssertTrue(relaunched.isOn && relaunched.isActive)
+        XCTAssertNotNil(relaunched.watchReport)
+        XCTAssertTrue(log().contains("turned on by the user"), "the earlier lines are kept")
+        XCTAssertTrue(log().contains("can't be read yet"))
+    }
+
+    func testTheWholeStateOfTheIPhoneSurvivesARelaunch() throws {
+        let first = phone()
+        first.setOn(true)
+        first.receive(report(try message().mode, isEnabled: true, state: .holding))
+        let relaunched = phone()
+        XCTAssertTrue(relaunched.isOn && relaunched.isActive)
+        XCTAssertEqual(relaunched.watchReport, first.watchReport)
+        XCTAssertNotNil(relaunched.watchReport)
+        XCTAssertEqual(Auto.PhoneMessage.decode(relaunched.replyPayload)?.mode, try message().mode)
+    }
+
+    // MARK: - The way of a reading
+
+    /// From the sensor to the iPhone, over each step that writes or reads it: stored by the Watch, relaunched, sent, accepted, acknowledged.
+    func testAReadingOfTheWatchReachesTheIPhone() throws {
+        let phone = phone()
+        phone.setOn(true)
+        phone.handle(.frame(sensorMinute: 5_000))
+
+        let radio = SimulatedRadio()
+        let watch = DirectWatchAutoHandoverController(directory: directory.appendingPathComponent("watch"), now: { [unowned self] in self.now }) { _, _, _ in radio }
+        var collected: [DirectWatchBgReading] = []
+        watch.deliver = { reading, episode in
+            var reading = reading
+            reading.collectionSessionId = episode
+            collected.append(reading)
+            return true
+        }
+        numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: now)
+        numbers.readingAccepted(sensorUID: uid, at: now)
+        watch.receive(try XCTUnwrap(Auto.PhoneMessage.decode(phone.replyPayload)), settings: nil, knownPeripheralID: UUID(), isAllowed: true)
+        let profile = try XCTUnwrap(watch.profile)
+        now = at(3)
+        radio.onEvent?(.connected)
+        radio.onEvent?(.numberReserved(10_007, previous: 0))
+        for (minute, isBackfill) in [(3.0, false), (2, true)] {
+            radio.onEvent?(.sample(.init(id: profile.readingIDPrefix + "\(5_000 + Int(minute))", physicalSensorSessionId: profile.physicalSensorSessionId,
+                timeStamp: at(minute), mgDl: 100, overlapWindow: 30, watchCollectedAt: now, watchBackfilled: isBackfill)))
+        }
+        radio.onEvent?(.frameFinished)
+        XCTAssertEqual(collected.count, 2)
+
+        // The Watch app ends and starts again.
+        let url = directory.appendingPathComponent("readings.json")
+        try DirectWatchSettings.writeJSONAtomically(collected, to: url)
+        let stored = try JSONDecoder().decode([DirectWatchBgReading].self, from: Data(contentsOf: url))
+        XCTAssertEqual(stored, collected)
+        var pending = Set(DirectWatchCollectionSession.readingsWithinSessions(stored, sessions: []).map(\.id))
+        func batch() -> [DirectWatchBgReading] {
+            Array(DirectWatchSingleLinkPolicy.pendingSyncBatch(stored, pendingIDs: pending, deferredIDs: [],
+                                                               preferredSensorID: profile.physicalSensorSessionId, now: now))
+        }
+        let data = try XCTUnwrap(DirectWatchBgReading.encodeSyncBatch(batch()))
+        let received = try JSONDecoder().decode([DirectWatchBgReading].self, from: data)
+        let accepted = try XCTUnwrap(phone.importableReadings(received, activeSensorID: "session", sensorStartDate: at(-5_000)))
+        XCTAssertEqual(accepted.readings, stored)
+        XCTAssertTrue(accepted.uploadsLateReadings)
+        pending.subtract(accepted.readings.map(\.id))
+        XCTAssertTrue(batch().isEmpty)
     }
 
     // MARK: - Both devices

@@ -91,6 +91,8 @@ extension DirectWatchAutoHandover {
     /// The mode is off and its last request is cancelled, so the Watch can no longer take the sensor.
     var onStopped: () -> Void = {}
     var battery: () -> String = { "" }
+    /// False while the Watch collects in another way.
+    var isAllowed: () -> Bool = { true }
     var sleep: (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 
     private(set) var saved: Saved?
@@ -101,6 +103,8 @@ extension DirectWatchAutoHandover {
     private var ending: Task<Void, Never>?
     private var recheck: Task<Void, Never>?
     private var loadFailed = false
+    /// The file was read but makes no sense. Only then may a new message replace it. Otherwise a later read can still work.
+    private var isDamaged = false
     private var isLinkKnown = false
     private var isSensorUnknown = false
     private var isReleasing = false
@@ -120,7 +124,7 @@ extension DirectWatchAutoHandover {
         url = directory.appendingPathComponent("direct-watch-auto-handover.json")
         self.now = now
         self.makeRadio = makeRadio
-        do { saved = try Auto.load(Saved.self, from: url) } catch { loadFailed = true }
+        do { saved = try Auto.load(Saved.self, from: url) } catch { (loadFailed, isDamaged) = (true, error is DecodingError) }
     }
 
     // MARK: - State for the collector and the screens
@@ -150,6 +154,13 @@ extension DirectWatchAutoHandover {
         case .released: return .released
         case .waiting: return .waiting
         }
+    }
+
+    /// Only when it is certain. The iPhone never accepts such a reading. The mode is still known after it was turned off.
+    func isFromEarlierSensor(_ reading: DirectWatchBgReading) -> Bool {
+        guard reading.isAutomatic == true, !loadFailed, let data = saved?.record.mode.profile,
+              let profile = try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: data) else { return false }
+        return reading.physicalSensorSessionId != profile.physicalSensorSessionId
     }
 
     // MARK: - First meeting
@@ -243,7 +254,8 @@ extension DirectWatchAutoHandover {
             return write("message ignored, another Watch collection is set up")
         }
         if saved == nil || loadFailed {
-            // The unreadable state may have been a newer "off".
+            if loadFailed, !isDamaged { return write("message ignored, the saved state can't be read yet") }
+            // The damaged state may have been a newer "off".
             if loadFailed, abs(now.timeIntervalSince(message.sentAt)) > Auto.Limits.messageIsFreshFor {
                 return write("message ignored, it is too old to replace the state that could not be read")
             }
@@ -289,11 +301,11 @@ extension DirectWatchAutoHandover {
 
     /// Reading can fail for a moment, for example before the first unlock after a restart.
     private func retryLoading() {
-        guard loadFailed, let loaded = try? Auto.load(Saved.self, from: url) else { return }
-        saved = loaded
+        guard loadFailed else { return }
+        do { saved = try Auto.load(Saved.self, from: url) } catch { return isDamaged = error is DecodingError }
         loadFailed = false
         write("the saved state can be read again")
-        startRadio()
+        launch(isAllowed: isAllowed())
         onChange()
     }
 
@@ -450,6 +462,7 @@ extension DirectWatchAutoHandover {
 
     /// Keeps the Bluetooth task open until a reading is handled or a release is confirmed, within the time watchOS allows.
     func handleWake() async {
+        retryLoading()
         guard radio != nil || ending != nil else { return }
         staysAwake = true
         var waited = 0
@@ -691,6 +704,8 @@ extension DirectWatchAutoHandover {
     }
 
     private func store(_ reading: DirectWatchBgReading, episode: UUID) {
+        var reading = reading
+        reading.isAutomatic = true
         // Without storage the Watch would only keep the sensor from the iPhone.
         if isEnabled, !deliver(reading, episode) { turnOff("a reading could not be saved") }
     }

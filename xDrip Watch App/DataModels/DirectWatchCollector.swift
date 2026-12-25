@@ -1141,6 +1141,7 @@ extension DirectWatchSingleLinkRadio {
             defer { device.isBatteryMonitoringEnabled = false }
             return device.batteryLevel < 0 ? "battery unknown" : "battery \(Int((device.batteryLevel * 100).rounded()))%"
         }
+        autoHandover.isAllowed = { [weak self] in self?.canUseAutoHandover == true }
         autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
         autoHandover.onStopped = { [weak self] in self?.sendAutoHandoverReport() }
         autoHandover.deliver = { [weak self] in self?.acceptAutoHandoverReading($0, episode: $1) ?? false }
@@ -1157,7 +1158,6 @@ extension DirectWatchSingleLinkRadio {
         guard canUseAutoHandover else { return false }
         guard storedReading(withID: incoming.id) == nil else { return true }
         var reading = incoming
-        reading.isAutomatic = true
         reading.watchAdjustment = autoHandover.saved?.adjustment?.result(for: reading)
         // The iPhone can have this history as well. It uploads what it receives from the Watch.
         let isFromBefore = reading.isWatchBackfill && autoHandover.saved?.record.uploadsSince.map { reading.timeStamp < $0 } != false
@@ -1173,7 +1173,7 @@ extension DirectWatchSingleLinkRadio {
         if let answer = DirectWatchAutoHandover.MeetingAnswer.decode(payload) { receive(answer) }
         guard let message = DirectWatchAutoHandover.PhoneMessage.decode(payload) else {
             // Any message wakes the app, so it can also find a silent link.
-            if autoHandover.isEnabled { autoHandover.check("message") }
+            autoHandover.check("message")
             return
         }
         let missedReadingReference = autoHandover.missedReadingReference
@@ -1193,7 +1193,7 @@ extension DirectWatchSingleLinkRadio {
         let sensor = DirectWatchAutoHandover.KnownSensor.load()
         autoHandover.receive(message, settings: received, knownPeripheralID: sensor?.uid == message.mode.sensorUID ? sensor?.peripheralID : nil,
                              isAllowed: canUseAutoHandover)
-        if autoHandover.isEnabled { autoHandover.check("message") }
+        autoHandover.check("message")
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }
         if isNewer { sendAutoHandoverReport() }
@@ -1887,7 +1887,7 @@ extension DirectWatchSingleLinkRadio {
         // The iPhone never accepts the automatic readings of an earlier sensor. They stay in the Watch's own history.
         let oldest = Date.now.addingTimeInterval(-ConstantsDirectWatch.localReadingRetention)
         let hopeless = readings.filter {
-            pending.contains($0.id) && $0.isAutomatic == true && $0.timeStamp < oldest && $0.physicalSensorSessionId != activePhysicalSensorSessionId
+            pending.contains($0.id) && $0.timeStamp < oldest && autoHandover.isFromEarlierSensor($0)
         }.map(\.id)
         if !hopeless.isEmpty {
             log("\(hopeless.count) readings of an earlier sensor are not sent any more")

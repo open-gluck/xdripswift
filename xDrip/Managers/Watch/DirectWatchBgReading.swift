@@ -122,7 +122,7 @@ struct DirectWatchBgReading: Codable, Equatable, Identifiable {
 extension DirectWatchBgReading {
     private enum CodingKeys: String, CodingKey {
         case id, physicalSensorSessionId, timeStamp, mgDl, overlapWindow, watchCollectedAt, watchBackfilled,
-             collectionSessionId, watchNightscoutOwned, watchDexcomShareOwned, dexcom, watchAdjustment
+             collectionSessionId, watchNightscoutOwned, watchDexcomShareOwned, dexcom, watchAdjustment, isAutomatic
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +146,7 @@ extension DirectWatchBgReading {
         watchDexcomShareOwned = try values.decodeIfPresent(Bool.self, forKey: .watchDexcomShareOwned)
         dexcom = try values.decodeIfPresent(DirectWatchReading.self, forKey: .dexcom)
         watchAdjustment = try values.decodeIfPresent(WatchReadingAdjustment.self, forKey: .watchAdjustment)
+        isAutomatic = try values.decodeIfPresent(Bool.self, forKey: .isAutomatic)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -170,5 +171,6 @@ extension DirectWatchBgReading {
         try values.encodeIfPresent(watchDexcomShareOwned, forKey: .watchDexcomShareOwned)
         try values.encodeIfPresent(dexcom, forKey: .dexcom)
         try values.encodeIfPresent(watchAdjustment, forKey: .watchAdjustment)
+        try values.encodeIfPresent(isAutomatic, forKey: .isAutomatic)
     }
 }

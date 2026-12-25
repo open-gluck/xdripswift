@@ -613,6 +613,53 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(controller.isEnabled)
     }
 
+    func testAStateThatCannotBeReadNowIsNotReplaced() throws {
+        _ = try started()
+        connect(0)
+        frame(0)
+        let saved = try savedRecord()
+        try setReadable(false, stateURL)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        XCTAssertEqual(relaunched.state, .unreadable)
+        // Also a new message has to wait.
+        receive(message(saved.mode, measuredAt: now), by: relaunched, knownPeripheralID: UUID())
+        XCTAssertFalse(relaunched.isEnabled)
+        try setReadable(true, stateURL)
+        XCTAssertEqual(try savedRecord(), saved)
+        relaunched.check("test")
+        XCTAssertTrue(relaunched.isHolding)
+        XCTAssertEqual(radios.count, 2)
+    }
+
+    func testAStateThatIsReadableAgainDoesNotCompeteWithAnotherCollection() throws {
+        _ = try started()
+        try setReadable(false, stateURL)
+        let relaunched = controller()
+        relaunched.isAllowed = { false }
+        relaunched.launch(isAllowed: false)
+        try setReadable(true, stateURL)
+        relaunched.check("test")
+        XCTAssertFalse(relaunched.isEnabled)
+        XCTAssertEqual(relaunched.state, .off)
+    }
+
+    func testOnlyReadingsThatAreCertainlyFromAnEarlierSensorAreGivenUp() throws {
+        let controller = controller()
+        func reading(_ session: String, isAutomatic: Bool? = true) -> DirectWatchBgReading {
+            .init(id: "id", physicalSensorSessionId: session, timeStamp: start, mgDl: 100, overlapWindow: 30, isAutomatic: isAutomatic)
+        }
+        XCTAssertFalse(controller.isFromEarlierSensor(reading("other")), "no sensor is known")
+        XCTAssertTrue(controller.turnOn(try record()))
+        let current = try XCTUnwrap(controller.profile?.physicalSensorSessionId)
+        for _ in 0..<2 {
+            XCTAssertFalse(controller.isFromEarlierSensor(reading(current)))
+            XCTAssertTrue(controller.isFromEarlierSensor(reading("other")))
+            XCTAssertFalse(controller.isFromEarlierSensor(reading("other", isAutomatic: nil)))
+            controller.turnOff("test")
+        }
+    }
+
     func testAStateThatIsReadableAgainContinues() throws {
         _ = try started()
         let data = try Data(contentsOf: stateURL)

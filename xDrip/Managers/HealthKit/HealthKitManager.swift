@@ -228,7 +228,9 @@ public class HealthKitManager: NSObject {
 
     /// Readings the Watch collected before the newest stored one. The normal storage continues after that one and would skip them.
     func storeLateWatchReadings(_ readings: [BgReading]) {
-        guard let latestStored = UserDefaults.standard.timeStampLatestHealthKitStoreBgReading else { return }
+        // Readings queued here while a newer one is still being saved are stored once that has succeeded.
+        let dates = [UserDefaults.standard.timeStampLatestHealthKitStoreBgReading, timeStampsOfBgReadingsCurrentlyBeingSaved.max()]
+        guard let latestStored = dates.compactMap({ $0 }).max() else { return }
         let late = readings.filter { $0.timeStamp < latestStored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
             .sorted { $0.timeStamp > $1.timeStamp }
         replaceBgReadingsInHealthKit(bgReadings: late.filter(

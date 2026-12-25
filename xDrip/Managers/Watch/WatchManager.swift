@@ -255,11 +255,11 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         autoHandover.takeBack = { [weak self] in
             guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter else { return }
             // Replacing the request takes a few seconds, and the app must not be suspended before it is done.
-            let task = UIApplication.shared.beginBackgroundTask(withName: "Libre 2 reconnect")
+            let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 reconnect")
             transmitter.takeBack()
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(6))
-                UIApplication.shared.endBackgroundTask(task)
+                time.end()
             }
         }
         autoHandover.readStockNumber = { sensorUID, unlockCode in

@@ -8,8 +8,30 @@
 
 import CoreBluetooth
 import Foundation
+import UIKit
 
 extension DirectWatchAutoHandover {
+    /// Keeps the app awake for a short time. iOS ends an app that doesn't give this time back, so it always ends:
+    /// with `end()`, or when iOS takes it back.
+    @MainActor final class BackgroundTime {
+        private var id = UIBackgroundTaskIdentifier.invalid
+
+        init(_ name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
+            id = UIApplication.shared.beginBackgroundTask(withName: name) {
+                MainActor.assumeIsolated {
+                    onExpiration()
+                    self.end()
+                }
+            }
+        }
+
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
+    }
+
     /// What the iPhone's Libre 2 transmitter did. Posted on the main queue, and only while the mode is used for its sensor.
     enum PhoneEvent {
         case bluetooth(isOn: Bool)
@@ -31,16 +53,30 @@ extension DirectWatchAutoHandover {
     @MainActor final class PhoneJournal {
         static let maximumLines = 2000
         private let url: URL
-        private var lines: [String]
+        private var lines: [String] = []
+        private var isLoaded = false
 
         init(directory: URL) {
             url = directory.appendingPathComponent("direct-watch-auto-phone.log")
-            lines = (try? String(contentsOf: url, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
+            loadIfNeeded()
+        }
+
+        /// Reading can fail for a moment. The file is only replaced once its lines are known.
+        private func loadIfNeeded() {
+            guard !isLoaded else { return }
+            do {
+                lines = String(decoding: try Data(contentsOf: url), as: UTF8.self).split(separator: "\n").map(String.init) + lines
+                isLoaded = true
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                isLoaded = true
+            } catch {}
         }
 
         func write(_ message: String, at date: Date) {
+            loadIfNeeded()
             lines.append("\(date.ISO8601Format()) iPhone auto handover: \(message)")
             if lines.count > Self.maximumLines { lines.removeFirst(lines.count - Self.maximumLines) }
+            guard isLoaded else { return }
             try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url, options: .atomic)
         }
 
@@ -105,6 +141,8 @@ extension DirectWatchAutoHandover {
     private let url: URL
     private let now: () -> Date
     private var saved = Saved()
+    /// The saved state exists but can't be read now. Nothing may change until it can.
+    private var loadFailed = false
     private var isBluetoothOn = true
     private var isConnected = false
     private var lastNewsAt: Date?
@@ -118,14 +156,34 @@ extension DirectWatchAutoHandover {
         self.numbers = numbers
         self.now = now
         journal = Auto.PhoneJournal(directory: directory)
-        do { saved = try Auto.load(Saved.self, from: url) ?? Saved() }
-        catch { write("OFF, the saved state could not be read") }
+        load()
+    }
+
+    private func load() {
+        do {
+            saved = try Auto.load(Saved.self, from: url) ?? Saved()
+            if loadFailed { write("the saved state can be read again") }
+            loadFailed = false
+        } catch is DecodingError {
+            loadFailed = false
+            write("OFF, the saved state is damaged")
+        } catch {
+            if !loadFailed { write("the saved state can't be read yet, nothing changes until then") }
+            loadFailed = true
+            return
+        }
         // Before the transmitter asks for a number. The mode still knows which sensor it was.
-        if numbers.isUnreadable, let mode = saved.mode, let profile = Self.profile(of: mode) {
+        if numbers.needsRecovery, let mode = saved.mode, let profile = Self.profile(of: mode) {
             write("the unlock numbers could not be read, continuing with the sensor's age")
             _ = numbers.turnOn(sensorUID: mode.sensorUID, unlockCode: profile.unlockCode, sensorStartDate: profile.sensorStartDate)
             if !mode.isEnabled { _ = numbers.turnOff() }
         }
+    }
+
+    /// Returns false while the saved state can't be read.
+    private func isLoaded() -> Bool {
+        if loadFailed { load() }
+        return !loadFailed
     }
 
     private static func profile(of mode: Auto.Mode?) -> DirectWatchLibre2Profile? {
@@ -162,6 +220,7 @@ extension DirectWatchAutoHandover {
     // MARK: - Mode
 
     @discardableResult func setOn(_ isOn: Bool) -> Bool {
+        guard isLoaded() else { return false }
         guard isOn != saved.isOn else { return true }
         var next = saved
         next.isOn = isOn
@@ -177,6 +236,7 @@ extension DirectWatchAutoHandover {
 
     /// Call when the sensor, its connection or any setting may have changed. Sends only what is new.
     func refresh() {
+        guard isLoaded() else { return }
         switch readSensor() {
         case _ where !saved.isOn: disable("the user turned it off")
         case _ where isManualHandoverActive(): disable("a manual handover is active")
@@ -199,7 +259,7 @@ extension DirectWatchAutoHandover {
 
     /// After a new NFC scan the Watch starts again with the sensor's data of that scan.
     func sensorWasScanned() {
-        guard isActive, case .ready(let profile) = readSensor() else { return refresh() }
+        guard isLoaded(), isActive, case .ready(let profile) = readSensor() else { return refresh() }
         enable(profile, startsAgain: true)
     }
 
@@ -253,7 +313,7 @@ extension DirectWatchAutoHandover {
 
     /// Goes with every answer to the Watch, so without the settings.
     var replyPayload: [String: Any] {
-        guard isActive || numbers.current?.awaitsWatchOff == true || watchReport?.isEnabled == true else { return [:] }
+        guard isLoaded(), isActive || numbers.current?.awaitsWatchOff == true || watchReport?.isEnabled == true else { return [:] }
         return message?.payload ?? [:]
     }
 
@@ -280,7 +340,7 @@ extension DirectWatchAutoHandover {
     }
 
     func handle(_ event: Auto.PhoneEvent) {
-        guard saved.mode != nil else { return }
+        guard isLoaded(), saved.mode != nil else { return }
         switch event {
         case .bluetooth(let isOn):
             guard isOn != isBluetoothOn else { return }
@@ -311,6 +371,7 @@ extension DirectWatchAutoHandover {
     func receive(_ report: Auto.WatchReport) {
         // The number counts for the sensor, also when the Watch still follows an older mode.
         numbers.watchUsed(report.lastNumber, sensorUID: report.sensorUID)
+        guard isLoaded() else { return }
         guard let mode = saved.mode, report.generation == mode.generation, report.sensorUID == mode.sensorUID,
               report.revision <= mode.revision else { return correct(report) }
         // During a manual handover the number is part of what both devices agreed on. A later report confirms it again.
@@ -351,7 +412,7 @@ extension DirectWatchAutoHandover {
 
     /// A connected sensor is invisible to the Watch, so the iPhone lets go for a moment.
     func receive(_ request: Auto.MeetingRequest) {
-        guard isActive, request.generation == saved.mode?.generation else { return }
+        guard isLoaded(), isActive, request.generation == saved.mode?.generation else { return }
         if request.isFinished {
             write("the Watch stopped looking for the sensor")
             return takeBack()
@@ -378,7 +439,7 @@ extension DirectWatchAutoHandover {
     /// Also accepts readings from before the mode was turned off.
     func importableReadings(_ readings: [DirectWatchBgReading], activeSensorID: String, sensorStartDate: Date) -> DirectWatchImportBatch? {
         let readings = readings.filter { $0.isAutomatic == true }
-        guard !readings.isEmpty, let profile = Self.profile(of: saved.mode), profile.binding.sensorSessionID == activeSensorID else { return nil }
+        guard !readings.isEmpty, isLoaded(), let profile = Self.profile(of: saved.mode), profile.binding.sensorSessionID == activeSensorID else { return nil }
         let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
         let accepted = readings.filter {
             $0.matchesImportSession(profile.physicalSensorSessionId, latestAllowedMeasurement: latest, earliestAllowedMeasurement: sensorStartDate)
@@ -394,6 +455,7 @@ extension DirectWatchAutoHandover {
     // MARK: - Storage
 
     private func save(_ next: Saved) -> Bool {
+        guard !loadFailed else { return false }
         do {
             try DirectWatchSettings.writeJSONAtomically(next, to: url)
             saved = next

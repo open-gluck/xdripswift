@@ -548,7 +548,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
                     try Data("broken".utf8).write(to: Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42).url)
                 }
                 let relaunched = Auto.PhoneNumbers(directory: directory)
-                XCTAssertTrue(relaunched.isUnreadable)
+                XCTAssertTrue(relaunched.needsRecovery)
                 // The saved mode still knows when the sensor started.
                 if breaksNumberFile {
                     XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 10_000, sensorStartDate: at(-5_000)))
@@ -556,6 +556,99 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
                 XCTAssertEqual(relaunched.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: at(5)), .number(breaksNumberFile ? 10_010 : 10_002))
             }
         }
+    }
+
+    /// Reading can fail for a moment. The numbers must not start again from nothing, and the good file must stay.
+    func testNumbersThatCannotBeReadNowAreNeitherReplacedNorGuessed() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            numbers.watchUsed(10_401, sensorUID: uid)
+            let state = numbers.current
+            let url = directory.appendingPathComponent("direct-watch-auto-phone-numbers.json")
+            try setReadable(false, url)
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            XCTAssertFalse(relaunched.needsRecovery)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: at(5)), .refused(.storage))
+            XCTAssertFalse(relaunched.turnOn(sensorUID: uid, unlockCode: 42))
+            XCTAssertFalse(relaunched.turnOff())
+            try setReadable(true, url)
+            XCTAssertEqual(relaunched.current, state)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: at(5)), .number(10_402))
+        }
+    }
+
+    func testLastingRefusalsAreRetriedLessOften() {
+        var pacing = Auto.RefusalPacing()
+        for _ in 0..<20 { pacing.refused(.minuteAlreadyUsed) }
+        XCTAssertEqual(pacing.startDelay, 0, "the next minute solves these")
+        for _ in 0..<5 { pacing.refused(.storage) }
+        XCTAssertEqual(pacing.startDelay, 0)
+        pacing.refused(.outOfRange)
+        XCTAssertEqual(pacing.startDelay, 300)
+        pacing.reset()
+        XCTAssertEqual(pacing.startDelay, 0)
+    }
+
+    func testEveryFieldOfTheMessagesAndStatesSurvivesEncoding() throws {
+        let anchor = Auto.Anchor(sensorMinute: 5_000, receivedAt: at(0.3))
+        let mode = Auto.Mode(generation: UUID(), revision: 1_234.567, isEnabled: true, sensorUID: uid, profile: Data([1, 2]))
+        let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: uid, measuredAt: at(1), isBluetoothOn: true,
+                                          isLinkEnabled: false, lastOwnReadingAt: at(0.7))
+        let message = Auto.PhoneMessage(mode: mode, anchor: anchor, evidence: evidence, phoneNumber: 402)
+        let request = Auto.MeetingRequest(generation: mode.generation, isFinished: true)
+        let answer = Auto.MeetingAnswer(generation: mode.generation, refusal: .glucoseIsLow)
+        let report = Auto.WatchReport(generation: mode.generation, revision: 2.5, isEnabled: true, sensorUID: uid, lastNumber: 403,
+                                      state: .holding, version: 99, needsSettings: true)
+        XCTAssertEqual(Auto.PhoneMessage.decode(message.payload), message)
+        XCTAssertEqual(Auto.MeetingRequest.decode(request.payload), request)
+        XCTAssertEqual(Auto.MeetingAnswer.decode(answer.payload), answer)
+        XCTAssertEqual(Auto.WatchReport.decode(report.payload), report)
+        try assertKeepsEveryField([mode])
+        try assertKeepsEveryField([evidence])
+        try assertKeepsEveryField([message])
+        try assertKeepsEveryField([request])
+        try assertKeepsEveryField([answer])
+        try assertKeepsEveryField([report])
+        try assertKeepsEveryField([anchor])
+        try assertKeepsEveryField([Auto.Reservation(number: 3, minute: 4)])
+        try assertKeepsEveryField([Auto.KnownSensor(uid: uid, peripheralID: UUID())])
+        try assertKeepsEveryField([Auto.PhoneNumbers.State(sensorUID: uid, unlockCode: 42, anchor: anchor, awaitsWatchOff: true, watchNumber: 5,
+                                                           phoneNumber: 6, lastReadingAt: at(2), stockFloor: 7)])
+
+        // No single moment uses every field of the Watch's record.
+        var record = record()
+        var records = [record]
+        record.apply(phoneNumber: 402)
+        XCTAssertTrue(record.apply(news(at: 1), at: at(1)))
+        for start in [2.0, 32] {
+            _ = record.connected(at: at(start))
+            records.append(record)
+            read(&record, start)
+            records.append(record)
+            record.release(at: at(start + 20))
+            records.append(record)
+            record.linkLost()
+        }
+        for _ in 0..<3 { record.connectionEndedWithoutReading(at: at(60)) }
+        records.append(record)
+        for _ in 0..<3 { _ = record.delayedRequestFailed(at: at(61)) }
+        records.append(record)
+        try assertKeepsEveryField(records)
+    }
+
+    func testEveryFieldOfAReadingSurvivesEncoding() throws {
+        let dexcom = DirectWatchReading(transmitterID: "DXCM1234", sensorStartCounter: 1, sensorStartDate: start,
+                                        transmitterSeconds: 1800, measuredAt: at(30), mgDl: 105, state: 6, family: .g7)
+        var reading = DirectWatchBgReading(id: "id", physicalSensorSessionId: "session", timeStamp: at(30), mgDl: 105, overlapWindow: 30,
+            watchCollectedAt: at(31), watchBackfilled: false, collectionSessionId: UUID(), watchNightscoutOwned: true, watchDexcomShareOwned: false,
+            dexcom: nil, watchAdjustment: .init(adjustedValue: 110, offsetInMgDl: 5), isAutomatic: true)
+        XCTAssertEqual(try JSONDecoder().decode(DirectWatchBgReading.self, from: JSONEncoder().encode(reading)), reading)
+        reading.dexcom = dexcom
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reading)) as? [String: Any]
+        for label in Mirror(reflecting: reading).children.compactMap(\.label) { XCTAssertNotNil(object?[label], label) }
+        reading.isAutomatic = nil
+        XCTAssertNil(try JSONDecoder().decode(DirectWatchBgReading.self, from: JSONEncoder().encode(reading)).isAutomatic)
     }
 
     func testHistoryFromBeforeTheTakeoverIsLeftToTheIPhoneToUpload() {
@@ -649,4 +742,21 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertFalse(Auto.permitsBackfill(measuredAt: at(5), takenOverAt: at(10), lastPhoneReadingAt: nil))
         XCTAssertTrue(Auto.permitsBackfill(measuredAt: at(11), takenOverAt: at(10), lastPhoneReadingAt: at(12)))
     }
+}
+
+/// Each value must be the same after encoding, and together they must have written every field.
+func assertKeepsEveryField<T: Codable & Equatable>(_ values: [T], file: StaticString = #filePath, line: UInt = #line) throws {
+    var missing = Set(values.flatMap { Mirror(reflecting: $0).children.compactMap(\.label) })
+    XCTAssertFalse(missing.isEmpty, file: file, line: line)
+    for value in values {
+        let data = try JSONEncoder().encode(value)
+        XCTAssertEqual(try JSONDecoder().decode(T.self, from: data), value, file: file, line: line)
+        missing.subtract(((try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]).keys)
+    }
+    XCTAssertTrue(missing.isEmpty, "\(T.self) never wrote \(missing.sorted())", file: file, line: line)
+}
+
+/// Like a file that is still protected. It can be replaced, but not read.
+func setReadable(_ isReadable: Bool, _ url: URL) throws {
+    try FileManager.default.setAttributes([.posixPermissions: isReadable ? 0o600 : 0], ofItemAtPath: url.path)
 }

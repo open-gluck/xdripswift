@@ -83,6 +83,12 @@ enum DirectWatchAutoHandover {
         static let clockTolerance: TimeInterval = 60
         /// Only a message written this recently may start the mode again after the Watch lost its saved state.
         static let messageIsFreshFor: TimeInterval = 60
+        /// After a refused unlock number the iPhone asks for the sensor again this much later.
+        static let refusedReconnectDelay: TimeInterval = 10
+        /// Refusals that a new sensor minute doesn't solve. After this many the iPhone asks with a start delay instead, so
+        /// that it can sleep in between.
+        static let maximumQuickRefusals = 6
+        static let lastingRefusalDelay: TimeInterval = 5 * 60
         /// How long the iPhone lets go of a new sensor, so that the Watch can see it once.
         static let meetingPause: TimeInterval = 90
         /// Shorter than the pause, so that the iPhone's request doesn't hide the sensor during the search.
@@ -130,6 +136,16 @@ enum DirectWatchAutoHandover {
         case storage = "the number could not be saved"
     }
 
+    /// How the iPhone goes on after refused numbers.
+    struct RefusalPacing {
+        private var lastingRefusals = 0
+
+        mutating func refused(_ refusal: NumberRefusal) { if refusal != .minuteAlreadyUsed { lastingRefusals += 1 } }
+        mutating func reset() { lastingRefusals = 0 }
+        /// Zero while the app itself waits for a short time.
+        var startDelay: TimeInterval { lastingRefusals >= Limits.maximumQuickRefusals ? Limits.lastingRefusalDelay : 0 }
+    }
+
     /// The iPhone uses even numbers and the Watch odd ones, once per sensor minute, always above every known number.
     /// Two numbers per minute stay below the 16-bit limit for 22 days.
     static func nextNumber(
@@ -159,8 +175,11 @@ enum DirectWatchAutoHandover {
             url = directory.appendingPathComponent("direct-watch-auto-number-\(sensorUID.hexEncodedString())-\(unlockCode).json")
         }
 
-        /// Nil when nothing was saved, or when it can't be read.
-        var last: Reservation? { try? DirectWatchAutoHandover.load(Reservation.self, from: url) }
+        /// Nil when nothing was saved or the file is damaged. Throws when it can't be read now.
+        func last() throws -> Reservation? {
+            do { return try DirectWatchAutoHandover.load(Reservation.self, from: url) }
+            catch is DecodingError { return nil }
+        }
 
         func reserve(otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device) -> Result<Reservation, NumberRefusal> {
             do {
@@ -212,6 +231,8 @@ enum DirectWatchAutoHandover {
         private let url: URL
         private var state: State?
         private var loadFailed = false
+        /// The file was read but makes no sense. Only then may it be replaced. Otherwise a later read can still work.
+        private var isDamaged = false
 
         init(directory: URL) {
             self.directory = directory
@@ -228,10 +249,10 @@ enum DirectWatchAutoHandover {
             }
         }
 
-        var isUnreadable: Bool {
+        var needsRecovery: Bool {
             lock.withLock {
                 reloadIfNeeded()
-                return loadFailed
+                return loadFailed && isDamaged
             }
         }
 
@@ -242,7 +263,7 @@ enum DirectWatchAutoHandover {
 
         /// Returns false when it could not be saved. The mode must then stay off.
         func turnOn(sensorUID: Data, unlockCode: UInt32, stockNumber: UInt16 = 0, sensorStartDate: Date? = nil) -> Bool {
-            change(replacesUnreadable: true) { state in
+            change(replacesDamaged: true) { state in
                 if var old = state, old.sensorUID == sensorUID, old.unlockCode == unlockCode {
                     old.watchNumber = max(old.watchNumber, old.stockFloor ?? 0)
                     old.awaitsWatchOff = false
@@ -294,6 +315,8 @@ enum DirectWatchAutoHandover {
             lock.withLock {
                 reloadIfNeeded()
                 let store = NumberStore(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
+                // Nothing is known until the file can be read. The transmitter tries again.
+                if loadFailed, !isDamaged { return .refused(.storage) }
                 // This sensor used the mode, so the Watch may be ahead of the stock numbers.
                 if state == nil, loadFailed, FileManager.default.fileExists(atPath: store.url.path) {
                     state = State(sensorUID: sensorUID, unlockCode: unlockCode, awaitsWatchOff: true)
@@ -321,7 +344,9 @@ enum DirectWatchAutoHandover {
             }
             guard let anchor = state.anchor else {
                 // Only a frame tells the age of a new sensor. The Watch can know it already, from an earlier use of the mode.
-                let known = max(state.watchNumber, store.last?.number ?? 0)
+                let last: Reservation?
+                do { last = try store.last() } catch { return .refused(.storage) }
+                let known = max(state.watchNumber, last?.number ?? 0)
                 guard known > 0 else { return .stock }
                 let above = Int(max(known, stockNumber)) + 1
                 let even = above + above % 2
@@ -340,13 +365,13 @@ enum DirectWatchAutoHandover {
             do {
                 state = try DirectWatchAutoHandover.load(State.self, from: url)
                 loadFailed = false
-            } catch {}
+            } catch { isDamaged = error is DecodingError }
         }
 
-        private func change(replacesUnreadable: Bool = false, _ body: (inout State?) -> Void) -> Bool {
+        private func change(replacesDamaged: Bool = false, _ body: (inout State?) -> Void) -> Bool {
             lock.withLock {
                 reloadIfNeeded()
-                guard !loadFailed || replacesUnreadable else { return false }
+                guard !loadFailed || (replacesDamaged && isDamaged) else { return false }
                 var next = state
                 body(&next)
                 guard next != state else { return !loadFailed }

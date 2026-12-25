@@ -237,6 +237,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     #endif
     override func centralManagerDidUpdateState(_ central: CBCentralManager) {
         #if os(iOS)
+        // Without Bluetooth the connection is gone, and no callback says so.
+        if central.state != .poweredOn { isUnlocked = false }
         DirectWatchAutoHandover.PhoneEvent.post(.bluetooth(isOn: central.state == .poweredOn))
         #endif
         super.centralManagerDidUpdateState(central)
@@ -389,6 +391,15 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             return
         }
 
+        #if os(iOS)
+        // After a relaunch iOS can report the restored connection twice. The sensor is unlocked already, and another number
+        // in the same minute would be refused.
+        if isUnlocked, DirectWatchAutoHandover.PhoneNumbers.shared.current?.sensorUID == libreSensorUID {
+            trace("automatic handover: this connection is unlocked already", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info)
+            return
+        }
+        #endif
+
         let defaults = UserDefaults.standard
         let current = defaults.libreActiveSensorUnlockCount
         guard current < UInt16.max else {
@@ -402,6 +413,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         }
 
         #if os(iOS)
+        isUnlocked = true
+        refusalPacing.reset()
         DirectWatchAutoHandover.PhoneEvent.post(.unlock(next, previous: current))
         trace("sensorid as data =  %{public}@, patchinfo = %{public}@, unlockcode = %{public}@, unlockcount = %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, libreSensorUID.hexEncodedString(), librePatchInfo.hexEncodedString(), UserDefaults.standard.libreActiveSensorUnlockCode.description, UserDefaults.standard.libreActiveSensorUnlockCount.description)
         
@@ -430,6 +443,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             trace("automatic handover: no unlock, %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, refusal.rawValue)
             DirectWatchAutoHandover.PhoneEvent.post(.refused(refusal))
             waitsBeforeReconnect = true
+            refusalPacing.refused(refusal)
             return nil
         }
         #endif
@@ -462,7 +476,9 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     private var letsGoUntil: Date?
     /// Set when no unlock number was available. Without a pause, the next connections would fail within the same minute.
     private var waitsBeforeReconnect = false
-    private static let refusedReconnectDelay: TimeInterval = 10
+    private var refusalPacing = DirectWatchAutoHandover.RefusalPacing()
+    /// An unlock number was sent on the current connection.
+    private var isUnlocked = false
     #endif
 
     // A Core Bluetooth restoration can leave notifications enabled, but the
@@ -475,6 +491,9 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     override func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard !isReleased else { return }
+        #if os(iOS)
+        isUnlocked = false
+        #endif
         if usesGen2 {
             resetGen2Connection()
         }
@@ -506,25 +525,33 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     }
 
     override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
-        let remaining = min(letsGoUntil?.timeIntervalSinceNow ?? 0, DirectWatchAutoHandover.Limits.meetingPause)
+        let remaining = max(min(letsGoUntil?.timeIntervalSinceNow ?? 0, DirectWatchAutoHandover.Limits.meetingPause), refusalPacing.startDelay)
         submitConnection(to: peripheral, using: central, startDelay: max(0, Int(remaining.rounded(.up))))
     }
 
     override func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         // The delay may be the reason. The stock class asks again after this.
         letsGoUntil = nil
+        refusalPacing.reset()
+        isUnlocked = false
         super.centralManager(central, didFailToConnect: peripheral, error: error)
     }
     #endif
 
     /// The pause runs in the app and not as a start delay, because the system can carry out a delayed request minutes late.
     private func reconnectAfterRefusal(_ central: CBCentralManager) {
+        let reconnect = { [weak self, weak central] in
+            guard let self, let central, !self.isReleased, self.getConnectionStatus() == .disconnected else { return }
+            self.reconnectAfterDisconnect(central)
+        }
         DispatchQueue.main.async { [weak self] in
-            let task = UIApplication.shared.beginBackgroundTask(withName: "Libre 2 reconnect")
-            self?.runOnCentralQueue(after: Self.refusedReconnectDelay) { [weak self, weak central] in
-                if let self, let central, !self.isReleased, self.getConnectionStatus() == .disconnected { self.reconnectAfterDisconnect(central) }
+            guard let self else { return }
+            // Without a request, nothing would wake the app again.
+            let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 reconnect") { [weak self] in self?.runOnCentralQueue(reconnect) }
+            self.runOnCentralQueue(after: DirectWatchAutoHandover.Limits.refusedReconnectDelay) {
+                reconnect()
                 // The request has to reach the system before the app is suspended.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { UIApplication.shared.endBackgroundTask(task) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { time.end() }
             }
         }
     }
@@ -532,7 +559,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     override func reconnectAfterDisconnect(_ central: CBCentralManager) {
         if waitsBeforeReconnect {
             waitsBeforeReconnect = false
-            return reconnectAfterRefusal(central)
+            // A start delay needs no waiting app.
+            if refusalPacing.startDelay == 0 { return reconnectAfterRefusal(central) }
         }
         guard gen2WaitingForCredentials else {
             super.reconnectAfterDisconnect(central)

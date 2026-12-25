@@ -129,6 +129,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     private var bgReadingsReplacementTask: Task<Void, Never>?
     private var bgReadingsReplacementTaskIdentifier: String?
     private var bgReadingsReplacementBlocksDirectLiveUpload = false
+    /// The newest reading of the last normal upload, which may still be on its way.
+    private var newestSubmittedBgReading: Date?
     private var pendingDirectBgUploadAfterReplacement = false
     private var pendingDirectBgUploadLastConnectionStatusChangeTimeStamp: Date?
     static let historicalBgQueueKey = "nightscoutHistoricalBgQueue"
@@ -485,7 +487,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
     /// Readings the Watch collected before the newest uploaded one. The normal upload continues after that one and would skip them.
     func uploadLateWatchReadings(_ readings: [BgReading]) {
-        guard let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading else { return }
+        // Readings queued here while a newer upload is on its way are sent once that has succeeded.
+        let dates = [UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, newestSubmittedBgReading]
+        guard let latestUploaded = dates.compactMap({ $0 }).max() else { return }
         let late = readings.filter { $0.timeStamp < latestUploaded }.sorted { $0.timeStamp > $1.timeStamp }
         let minutes = UserDefaults.standard.storeFrequentReadingsInNightscout
             ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes
@@ -1704,6 +1708,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             // the array is sorted oldest first at this point
             let timeStampLastReadingToUpload = bgReadingsToUpload.last?.timeStamp
             
+            newestSubmittedBgReading = timeStampLastReadingToUpload
             let destination = bgUploadDestination
             uploadData(dataToUpload: bgReadingsDictionaryRepresentation, httpMethod: nil, path: nightscoutEntriesPath, completionHandler: {
                 // change timeStampLatestNightscoutUploadedBgReading
