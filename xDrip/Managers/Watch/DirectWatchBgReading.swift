@@ -121,8 +121,9 @@ struct DirectWatchBgReading: Codable, Equatable, Identifiable {
 
 extension DirectWatchBgReading {
     private enum CodingKeys: String, CodingKey {
+        case isAutomatic
         case id, physicalSensorSessionId, timeStamp, mgDl, overlapWindow, watchCollectedAt, watchBackfilled,
-             collectionSessionId, watchNightscoutOwned, watchDexcomShareOwned, dexcom, watchAdjustment, isAutomatic
+             collectionSessionId, watchNightscoutOwned, watchDexcomShareOwned, dexcom, watchAdjustment
     }
 
     init(from decoder: Decoder) throws {

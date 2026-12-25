@@ -644,20 +644,149 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(relaunched.state, .off)
     }
 
-    func testOnlyReadingsThatAreCertainlyFromAnEarlierSensorAreGivenUp() throws {
+    // MARK: Interruptions
+
+    /// The iPhone counts in the stock way after this confirmation, so it must still be true after a relaunch.
+    func testOffIsOnlyConfirmedOnceItIsSaved() async throws {
+        let controller = try started()
+        var stops = 0
+        controller.onStopped = { stops += 1 }
+        let mode = try savedRecord().mode
+        try setWritable(false, directory)
+        receive(message(mode, revision: 9, isEnabled: false), by: controller)
+        XCTAssertFalse(controller.isEnabled)
+        for _ in 0..<100 where controller.saved?.mayHavePendingRequest == true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(controller.saved?.mayHavePendingRequest, false)
+        XCTAssertEqual(controller.report(from: try defaults())?.isEnabled, true)
+        XCTAssertEqual(stops, 0)
+        try setWritable(true, directory)
+        controller.check("test")
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(controller.report(from: try defaults())?.isEnabled, false)
+        XCTAssertEqual(controller.report(from: try defaults())?.revision, 9)
+        XCTAssertFalse(try savedRecord().mode.isEnabled)
+    }
+
+    /// The settings are written later than the files, so a relaunch can lose the last number there.
+    func testTheReportHasTheHighestNumberOfAllPlaces() async throws {
+        let controller = try started()
+        let defaults = try defaults()
+        defaults.libreSensorUID = uid
+        defaults.libreActiveSensorUnlockCount = 100
+        let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+        let manualURL = Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42)
+        try DirectWatchSettings.writeJSONAtomically(Auto.Reservation(number: 10_001, minute: 5_000), to: store.url)
+        XCTAssertEqual(controller.report(from: defaults)?.lastNumber, 10_001)
+        try DirectWatchSettings.writeJSONAtomically(UInt16(10_005), to: manualURL)
+        XCTAssertEqual(controller.report(from: defaults)?.lastNumber, 10_005)
+
+        controller.turnOff("test")
+        for _ in 0..<100 where controller.saved?.mayHavePendingRequest == true { try await Task.sleep(for: .milliseconds(10)) }
+        try setReadable(false, store.url)
+        XCTAssertEqual(controller.report(from: defaults)?.isEnabled, true, "a number that can't be read could be higher")
+        try setReadable(true, store.url)
+        XCTAssertEqual(controller.report(from: defaults)?.isEnabled, false)
+        // A damaged file must not block the iPhone for good.
+        try Data("broken".utf8).write(to: store.url)
+        now = at(20)
+        XCTAssertEqual(controller.report(from: defaults)?.isEnabled, false)
+        XCTAssertEqual(controller.report(from: defaults)?.lastNumber, 10_041)
+    }
+
+    func testALinkFromBeforeARelaunchIsOnlyTrustedOnceItSends() async throws {
+        for sends in [false, true] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            _ = try started()
+            connect(0)
+            frame(0)
+            now = at(0.2)
+            let relaunched = controller()
+            relaunched.sleep = { [unowned self] in self.now += $0 }
+            relaunched.launch(isAllowed: true)
+            send(.requestNeeded(.connected), 0.2)
+            send(.stillStreaming, 0.2)
+            if sends { frame(0.3) }
+            await relaunched.handleWake()
+            XCTAssertEqual(radio.disconnects, sends ? 0 : 1)
+        }
+    }
+
+    func testALinkThatWasSilentWhileTheAppWasNotRunningIsClosedAtOnce() throws {
+        _ = try started()
+        connect(0)
+        frame(0)
+        now = at(6)
+        controller().launch(isAllowed: true)
+        send(.stillStreaming, 6)
+        XCTAssertEqual(radio.disconnects, 1)
+        drop(6)
+        XCTAssertEqual(radio.requests, [0])
+    }
+
+    /// The user opens the app for a moment just after a relaunch, between two readings.
+    func testAGoodLinkSurvivesAShortLookAtTheApp() throws {
+        for (minutes, disconnects) in [(0.5, 0), (1.5, 1)] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            _ = try started()
+            connect(0)
+            frame(0)
+            now = at(minutes)
+            let relaunched = controller()
+            relaunched.launch(isAllowed: true)
+            send(.stillStreaming, minutes)
+            relaunched.foreground()
+            relaunched.background()
+            XCTAssertEqual(radio.disconnects, disconnects)
+        }
+    }
+
+    /// Off and relaunched, and the storage fails just then.
+    func testTheRequestIsStillCancelledWhenTheStorageWorksAgain() async throws {
+        let first = try started()
+        try setWritable(false, directory)
+        first.turnOff("test")
+        try setWritable(true, directory)
+        first.check("test")
+        try setWritable(false, directory)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        XCTAssertEqual(relaunched.report(from: try defaults())?.isEnabled, true)
+        try setWritable(true, directory)
+        relaunched.check("test")
+        send(.requestNeeded(.disconnected), 0)
+        for _ in 0..<100 where relaunched.saved?.mayHavePendingRequest == true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(relaunched.report(from: try defaults())?.isEnabled, false)
+    }
+
+    func testWithoutTheSensorsAgeTheWatchIsNotReady() throws {
+        let mode = try record().mode
         let controller = controller()
-        func reading(_ session: String, isAutomatic: Bool? = true) -> DirectWatchBgReading {
-            .init(id: "id", physicalSensorSessionId: session, timeStamp: start, mgDl: 100, overlapWindow: 30, isAutomatic: isAutomatic)
-        }
-        XCTAssertFalse(controller.isFromEarlierSensor(reading("other")), "no sensor is known")
-        XCTAssertTrue(controller.turnOn(try record()))
-        let current = try XCTUnwrap(controller.profile?.physicalSensorSessionId)
-        for _ in 0..<2 {
-            XCTAssertFalse(controller.isFromEarlierSensor(reading(current)))
-            XCTAssertTrue(controller.isFromEarlierSensor(reading("other")))
-            XCTAssertFalse(controller.isFromEarlierSensor(reading("other", isAutomatic: nil)))
-            controller.turnOff("test")
-        }
+        controller.receive(.init(mode: mode, anchor: nil, evidence: message(mode).evidence), settings: nil, knownPeripheralID: UUID(), isAllowed: true)
+        XCTAssertEqual(controller.state, .ageUnknown)
+        XCTAssertNil(controller.sensorToMeet)
+        XCTAssertTrue(radios.isEmpty)
+        receive(message(mode), by: controller)
+        XCTAssertEqual(controller.state, .waiting)
+        XCTAssertEqual(radios.count, 1)
+    }
+
+    func testTheAlertsComeWithTheModeAndTheNewestOnesStay() throws {
+        func alerts(_ isMgDl: Bool) -> DirectWatchAutoHandoverController.Alerts { .init(isMgDl: isMgDl, urgentLowSchedule: nil, lowSchedule: nil) }
+        let controller = controller()
+        let mode = try record().mode
+        now = at(10)
+        receive(message(mode, measuredAt: at(9)), by: controller, settings: .init(alerts: alerts(true), isComplete: false), knownPeripheralID: UUID())
+        XCTAssertEqual(controller.alerts, alerts(true))
+        XCTAssertEqual(controller.report()?.needsSettings, true, "the upload settings are still missing")
+        // The complete settings were written before, and arrive later.
+        receive(message(mode, measuredAt: at(8)), by: controller, settings: .init(alerts: alerts(false), uploadRevision: 7))
+        XCTAssertEqual(controller.alerts, alerts(true))
+        XCTAssertEqual(controller.saved?.uploadRevision, 7)
+        XCTAssertNil(controller.report()?.needsSettings)
+        XCTAssertFalse(controller.acceptsSettings(of: message(mode, measuredAt: at(8.5)), isComplete: false))
+        controller.uploadsForbidden()
+        XCTAssertNil(controller.saved?.uploadRevision)
+        XCTAssertEqual(controller.alerts, alerts(true))
     }
 
     func testAStateThatIsReadableAgainContinues() throws {
@@ -840,7 +969,19 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         }
         private func ask() { onEvent?(.requestNeeded(state)) }
         func begin(anchor: Auto.Anchor, phoneNumber: UInt16, mayUnlock: Bool) {
-            later(0) { [self] in onEvent?(.bluetooth(isOn: true)); ask() }
+            later(0) { [self] in
+                onEvent?(.bluetooth(isOn: true))
+                ask()
+                if state == .connected { onEvent?(.stillStreaming) }
+            }
+            if isSending { later(1) { [self] in if isSending { sendFrame() } } }
+        }
+        /// The app ended. The link and the request stay, but the sensor can stop sending unnoticed.
+        func appEnded(sensorStops: Bool) {
+            onEvent = nil
+            queue = []
+            if state == .disconnecting { (state, isSending) = (.disconnected, false) }
+            if sensorStops { isSending = false }
         }
         func update(anchor: Auto.Anchor, phoneNumber: UInt16) {}
         func stopUnlocking() {}
@@ -893,19 +1034,30 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
                 radio.refusesDelays = refusesDelays
                 var hasFaults = true
                 radio.nextFault = { hasFaults && Int.random(in: 0..<3, using: &random) == 0 ? .allCases.randomElement(using: &random)! : .none }
-                let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { _, _, _ in radio }
-                controllers.append(controller)
-                controller.deliver = { [unowned self] in self.stored.append(($0, $1)); return true }
-                controller.sleep = { [unowned self] in
-                    self.now += $0
-                    radio.run()
+                func makeController() -> DirectWatchAutoHandoverController {
+                    let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { _, _, _ in radio }
+                    controllers.append(controller)
+                    controller.deliver = { [unowned self] in self.stored.append(($0, $1)); return true }
+                    controller.sleep = { [unowned self] in
+                        self.now += $0
+                        radio.run()
+                    }
+                    return controller
                 }
+                var controller = makeController()
                 XCTAssertTrue(controller.turnOn(try record()))
                 await controller.handleWake()
                 var nextFrame = now
                 var longestGap: TimeInterval = 0
                 while now < at(3 * 24 * 60) {
                     if now > at(2 * 24 * 60) { hasFaults = false }
+                    if hasFaults, Int.random(in: 0..<60, using: &random) == 0 {
+                        // This wake is the only one that a silent link gets.
+                        radio.appEnded(sensorStops: Bool.random(using: &random))
+                        controller = makeController()
+                        controller.launch(isAllowed: true)
+                        await controller.handleWake()
+                    }
                     if let callback = radio.nextCallback {
                         now = max(now, callback)
                         radio.run()

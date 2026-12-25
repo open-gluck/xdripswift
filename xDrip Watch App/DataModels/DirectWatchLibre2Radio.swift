@@ -128,8 +128,8 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     }
 
     nonisolated fileprivate static func counterURL(for profile: DirectWatchLibre2Profile) -> URL {
-        let name = "direct-watch-libre2-counter-\(profile.sensorUID.hexEncodedString())-\(profile.unlockCode).json"
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+        DirectWatchAutoHandover.manualNumberURL(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
+                                                sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
     }
 
     nonisolated private static func reservedCounter(for profile: DirectWatchLibre2Profile) -> UInt16? {

@@ -1,3 +1,4 @@
+import CoreData
 import XCTest
 @testable import xdrip
 
@@ -281,6 +282,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.latestReading = { glucose }
         phone.lowLimit = { 70 }
         phone.setOn(true)
+        numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
         let generation = try message().mode.generation
         let ask = Auto.MeetingRequest(generation: generation, isFinished: false)
         XCTAssertEqual(Auto.MeetingRequest.decode(ask.payload), ask)
@@ -574,6 +576,117 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(batch().isEmpty)
     }
 
+    // MARK: - Earlier sensors
+
+    func testTheLastReadingsOfAnEarlierSensorAreStillAccepted() throws {
+        let first = phone()
+        first.setOn(true)
+        let old = profile()
+        let otherUID = Data(repeating: 9, count: 8)
+        sensor = .ready(profile(uid: otherUID, session: "next"))
+        first.refresh()
+        let phone = phone()
+        func reading(_ prefix: String, _ session: String, minute: Int = 5_003, mgDl: Double = 100, isAutomatic: Bool? = true) -> DirectWatchBgReading {
+            .init(id: prefix + "\(minute)", physicalSensorSessionId: session, timeStamp: at(-3), mgDl: mgDl, overlapWindow: 30,
+                  watchCollectedAt: at(-3), isAutomatic: isAutomatic)
+        }
+        let good = reading(old.readingIDPrefix, old.physicalSensorSessionId)
+        let bad = reading(old.readingIDPrefix, old.physicalSensorSessionId, minute: 5_004, mgDl: -1)
+        let unknown = reading("libre2:00:", "libre2:00:other")
+        let manual = reading("libre2:01:", "libre2:01:other", isAutomatic: nil)
+        let all = [good, bad, unknown, manual]
+        XCTAssertNil(phone.importableReadings(all, activeSensorID: "next", sensorStartDate: at(-60)))
+        let earlier = phone.earlierReadings(all, activeSensorID: "next")
+        XCTAssertEqual(earlier.map(\.sensorID), ["session"])
+        XCTAssertEqual(earlier.first?.readings, [good])
+        XCTAssertEqual(phone.refusedReadings(all), [bad.id, unknown.id])
+        XCTAssertTrue(phone.earlierReadings(all, activeSensorID: "session").isEmpty)
+        // A reading that is only too new can still be right.
+        XCTAssertTrue(phone.refusedReadings([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
+                                                   timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)]).isEmpty)
+        phone.sensorIsGone("session")
+        XCTAssertEqual(phone.refusedReadings([good]), [good.id])
+
+        for index in 0..<5 {
+            sensor = .ready(profile(uid: otherUID, session: "session \(index)"))
+            phone.refresh()
+        }
+        let last = profile(uid: otherUID, session: "session 1")
+        XCTAssertEqual(phone.earlierReadings([reading(last.readingIDPrefix, last.physicalSensorSessionId)], activeSensorID: "session 4").count, 1)
+    }
+
+    func testReadingsOfAnEarlierSensorAreStoredOnceWithTheirOwnSensor() throws {
+        let model = try XCTUnwrap(NSManagedObjectModel.mergedModel(from: [Bundle(for: BgReading.self)]))
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        try coordinator.addPersistentStore(ofType: NSInMemoryStoreType, configurationName: nil, at: nil, options: nil)
+        let context = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        let old = Sensor(startDate: at(-5_000), nsManagedObjectContext: context)
+        old.endDate = at(-1)
+        _ = Sensor(startDate: at(-1), nsManagedObjectContext: context)
+        try context.save()
+        var readings = (0..<3).map {
+            DirectWatchBgReading(id: "\($0)", physicalSensorSessionId: "session", timeStamp: at(Double($0) - 10), mgDl: 100 + Double($0), overlapWindow: 30,
+                                 watchCollectedAt: at(Double($0) - 10), isAutomatic: true)
+        }
+        func insert() throws -> (confirmed: [String], inserted: [BgReading], rows: [BgReading])? {
+            try RootApplicationCoordinator.insertEarlierWatchReadings(readings, sensorID: old.id, deviceName: "device", receivedAt: now, context: context)
+        }
+        let result = try XCTUnwrap(insert())
+        XCTAssertEqual(result.confirmed, ["0", "1", "2"])
+        XCTAssertEqual(result.inserted.map(\.calculatedValue), [100, 101, 102])
+        XCTAssertTrue(result.inserted.allSatisfy { $0.sensor == old && $0.valueIsFromWatch })
+        try context.save()
+        // The same batch again is confirmed, but adds nothing.
+        readings[0].watchNightscoutOwned = true
+        let again = try XCTUnwrap(insert())
+        XCTAssertEqual(again.confirmed, ["0", "1", "2"])
+        XCTAssertTrue(again.inserted.isEmpty)
+        XCTAssertTrue(again.rows[0].watchNightscoutOwned)
+        context.delete(old)
+        try context.save()
+        XCTAssertNil(try RootApplicationCoordinator.insertEarlierWatchReadings(readings, sensorID: "gone", deviceName: "device", receivedAt: now, context: context))
+    }
+
+    func testRowsThatWereNotHandedToTheUploadsAreRemembered() {
+        let key = "directWatchLateReadings"
+        let before = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+        let date = Date(timeIntervalSinceReferenceDate: (Date().timeIntervalSinceReferenceDate * 1000).rounded() / 1000)
+        RootApplicationCoordinator.rememberLateWatchReadings([date, date.addingTimeInterval(-30 * 24 * 60 * 60)])
+        RootApplicationCoordinator.rememberLateWatchReadings([date])
+        XCTAssertEqual(RootApplicationCoordinator.unfinishedLateWatchReadings, [date])
+    }
+
+    func testAReplyThatStartsTheModeHasTheAlerts() throws {
+        let essentials = Auto.EssentialSettings(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), adjustment: nil)
+        let phone = phone()
+        phone.readEssentials = { essentials }
+        phone.setOn(true)
+        XCTAssertEqual(Auto.EssentialSettings.decode(phone.replyPayload), essentials)
+        XCTAssertNil(Auto.EssentialSettings.decode(try XCTUnwrap(sent.last)), "all settings are in this one")
+        phone.receive(report(try message().mode, isEnabled: true))
+        XCTAssertNil(Auto.EssentialSettings.decode(phone.replyPayload))
+        phone.setOn(false)
+        XCTAssertNil(Auto.EssentialSettings.decode(phone.replyPayload))
+    }
+
+    func testWithoutTheSensorsAgeThereIsNoMeeting() throws {
+        let phone = phone()
+        phone.setOn(true)
+        phone.latestReading = { (120, self.now) }
+        phone.lowLimit = { 80 }
+        var pauses = 0
+        phone.letGo = { _ in pauses += 1; return true }
+        let request = Auto.MeetingRequest(generation: try message().mode.generation, isFinished: false)
+        phone.receive(request)
+        XCTAssertEqual(pauses, 0)
+        numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: now)
+        phone.receive(request)
+        XCTAssertEqual(pauses, 1)
+    }
+
     // MARK: - Both devices
 
     @MainActor private final class SimulatedRadio: DirectWatchAutoHandoverRadio {
@@ -611,6 +724,8 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
             var highest = stockNumber
             var highestMinute = -1
             var known = (phone: UInt16(0), watch: UInt16(0))
+            var lostStockNumber: UInt16?
+            var lostWatchNumber: (uid: Data, number: UInt16)?
             var unlocks = (phone: 0, watch: 0)
             sensor = .ready(profile(uid: currentUID))
             var radio: SimulatedRadio?
@@ -651,6 +766,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
                     }
                     // Ended after the number was saved in the mode, before the transmitter saved it.
                     if choice != .stock, chance(10) { break }
+                    lostStockNumber = choice == .stock ? nil : stockNumber
                     stockNumber = number
                     if chance(10) { break }
                     use(number, by: .phone)
@@ -665,6 +781,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
                     let store = Auto.NumberStore(directory: watchDirectory, sensorUID: mode.sensorUID, unlockCode: 42)
                     guard case .success(let next) = store.reserve(otherKnownNumber: max(current, radio.phoneNumber), anchor: radio.anchor, at: now, device: .watch),
                           !chance(10) else { break }
+                    lostWatchNumber = watchDefaults.libreSensorUID == mode.sensorUID ? (mode.sensorUID, watchDefaults.libreActiveSensorUnlockCount) : nil
                     watchDefaults.libreSensorUID = mode.sensorUID
                     watchDefaults.libreActiveSensorUnlockCount = next.number
                     if mode.sensorUID == currentUID { use(next.number, by: .watch) }
@@ -687,6 +804,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
                         currentUID = Data((0..<8).map { _ in UInt8.random(in: 0...255, using: &random) })
                         sensorStart = now
                         (highest, highestMinute, stockNumber, known) = (0, -1, 0, (0, 0))
+                        lostStockNumber = nil
                         sensor = .ready(profile(uid: currentUID, session: UUID().uuidString))
                         phone.sensorWasScanned()
                     } else if chance(30) {
@@ -696,10 +814,15 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
                     }
                 }
                 if chance(30) {
+                    // Settings that were not written yet are lost. Stock numbers have no other place, so those are kept.
+                    if let lost = lostStockNumber, chance(50) { stockNumber = lost }
                     numbers = Auto.PhoneNumbers(directory: directory)
                     phone = self.phone()
                 }
-                if chance(30) { watch = makeWatch() }
+                if chance(30) {
+                    if watchDefaults.libreSensorUID == lostWatchNumber?.uid, let lost = lostWatchNumber, chance(50) { watchDefaults.libreActiveSensorUnlockCount = lost.number }
+                    watch = makeWatch()
+                }
             }
             XCTAssertGreaterThan(unlocks.phone, 50)
             XCTAssertGreaterThan(unlocks.watch, 5)

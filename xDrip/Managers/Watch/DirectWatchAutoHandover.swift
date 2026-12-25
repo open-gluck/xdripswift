@@ -12,7 +12,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 6
+    static let version = 7
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -151,7 +151,15 @@ enum DirectWatchAutoHandover {
     static func nextNumber(
         after last: Reservation?, otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device
     ) -> Result<Reservation, NumberRefusal> {
-        guard let minute = anchor?.minute(at: now) else { return .failure(.ageUnknown) }
+        guard let anchor else { return .failure(.ageUnknown) }
+        guard let minute = anchor.minute(at: now) else {
+            // Impossible age: the clock was changed. Count on from the highest known number. The next frame corrects the age.
+            let above = Int(max(last?.number ?? 0, otherKnownNumber)) + 1
+            let number = above + (above % 2 == Int(device.rawValue) ? 0 : 1)
+            guard above > 1 else { return .failure(.ageUnknown) }
+            guard number < Int(UInt16.max) else { return .failure(.outOfRange) }
+            return .success(.init(number: UInt16(number), minute: UInt16(number / 2)))
+        }
         // A second number in the same minute could overtake the one the other device uses in the next minute.
         guard last?.minute != minute else { return .failure(.minuteAlreadyUsed) }
         let highest = Int(max(last?.number ?? 0, otherKnownNumber))
@@ -165,6 +173,11 @@ enum DirectWatchAutoHandover {
         }
         guard number < Int(UInt16.max) else { return .failure(.outOfRange) }
         return .success(.init(number: UInt16(number), minute: minute))
+    }
+
+    /// Where a manual collection of the Watch keeps its last number.
+    static func manualNumberURL(directory: URL, sensorUID: Data, unlockCode: UInt32) -> URL {
+        directory.appendingPathComponent("direct-watch-libre2-counter-\(sensorUID.hexEncodedString())-\(unlockCode).json")
     }
 
     /// Keeps the last number of one sensor. It is saved before use, so a crash can skip a number but never repeat one.
@@ -230,6 +243,8 @@ enum DirectWatchAutoHandover {
         private let directory: URL
         private let url: URL
         private var state: State?
+        /// Also kept while the mode is off, so that it can start with the sensor's age.
+        private var latestFrame: (sensorUID: Data, anchor: Anchor)?
         private var loadFailed = false
         /// The file was read but makes no sense. Only then may it be replaced. Otherwise a later read can still work.
         private var isDamaged = false
@@ -274,6 +289,7 @@ enum DirectWatchAutoHandover {
                     // The lost numbers followed the sensor's age. Its start date gives that age until the next frame.
                     if loadFailed { state?.anchor = sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) } }
                 }
+                if let latestFrame, latestFrame.sensorUID == sensorUID { state?.anchor = latestFrame.anchor }
                 if stockNumber > state?.phoneNumber ?? 0 { state?.phoneNumber = stockNumber }
             }
         }
@@ -301,9 +317,9 @@ enum DirectWatchAutoHandover {
         }
 
         func frameReceived(sensorMinute: UInt16, sensorUID: Data, at date: Date) {
-            _ = change {
-                if $0?.sensorUID == sensorUID, $0?.stockFloor == nil { $0?.anchor = Anchor(sensorMinute: sensorMinute, receivedAt: date) }
-            }
+            let anchor = Anchor(sensorMinute: sensorMinute, receivedAt: date)
+            lock.withLock { latestFrame = (sensorUID, anchor) }
+            _ = change { if $0?.sensorUID == sensorUID, $0?.stockFloor == nil { $0?.anchor = anchor } }
         }
 
         /// Separate from the frame, which can hold values that are not usable.
@@ -329,8 +345,10 @@ enum DirectWatchAutoHandover {
                 case .number(let number): next.phoneNumber = number
                 case .refused: return choice
                 }
-                // The transmitter saves the number as well, so a failure here only delays the news for the Watch.
-                try? DirectWatchSettings.writeJSONAtomically(next, to: url)
+                do { try DirectWatchSettings.writeJSONAtomically(next, to: url) } catch {
+                    // Only the store protects a number against a second use. Without it, this file has to.
+                    if choice != .stock, next.anchor == nil || next.stockFloor != nil { return .refused(.storage) }
+                }
                 state = next
                 return choice
             }
@@ -346,8 +364,9 @@ enum DirectWatchAutoHandover {
                 // Only a frame tells the age of a new sensor. The Watch can know it already, from an earlier use of the mode.
                 let last: Reservation?
                 do { last = try store.last() } catch { return .refused(.storage) }
-                let known = max(state.watchNumber, last?.number ?? 0)
-                guard known > 0 else { return .stock }
+                let known = max(state.highestNumber, last?.number ?? 0)
+                // The Watch never used this sensor, and the stock number is the latest one.
+                if state.watchNumber == 0, last == nil, stockNumber >= known { return .stock }
                 let above = Int(max(known, stockNumber)) + 1
                 let even = above + above % 2
                 return even < Int(UInt16.max) ? .number(UInt16(even)) : .refused(.outOfRange)
@@ -436,6 +455,23 @@ enum DirectWatchAutoHandover {
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
     }
 
+    /// What the Watch needs before it collects. It has no secrets, so it can go with every message that can start the mode.
+    struct EssentialSettings: Codable, Equatable {
+        static let key = "directWatchAutoEssentials"
+
+        let alerts: DirectWatchMessages.GrantRequest.Settings.Alerts
+        let adjustment: WatchCollectionAdjustment?
+
+        var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key, limit: 24_576) }
+        static func decode(_ payload: [String: Any]) -> Self? {
+            let settings: Self? = DirectWatchAutoHandover.decode(payload, key: key, limit: 24_576)
+            return settings.flatMap { $0.alerts.isValid && $0.adjustment?.isValid != false ? $0 : nil }
+        }
+    }
+
+    /// The IDs of readings that the iPhone will never accept, so that the Watch stops sending them.
+    static let refusedReadingsKey = "directWatchAutoRefusedReadings"
+
     /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.
     struct MeetingRequest: Codable, Equatable {
         static let key = "directWatchAutoMeeting"
@@ -468,6 +504,8 @@ enum DirectWatchAutoHandover {
 
     enum WatchState: String, Codable {
         case off, unreadable, waiting, holding, released
+        /// The Watch needs the sensor's age from the iPhone before it can connect.
+        case ageUnknown
         /// The Watch doesn't know the Bluetooth identifier of this sensor.
         case notMet
     }
@@ -492,13 +530,13 @@ enum DirectWatchAutoHandover {
 
     private static let maximumMessageBytes = 8192
 
-    private static func payload(_ value: some Encodable, key: String) -> [String: Any] {
-        guard let data = try? JSONEncoder().encode(value), data.count <= maximumMessageBytes else { return [:] }
+    private static func payload(_ value: some Encodable, key: String, limit: Int = maximumMessageBytes) -> [String: Any] {
+        guard let data = try? JSONEncoder().encode(value), data.count <= limit else { return [:] }
         return [key: data]
     }
 
-    private static func decode<T: Decodable>(_ payload: [String: Any], key: String) -> T? {
-        guard let data = payload[key] as? Data, data.count <= maximumMessageBytes else { return nil }
+    private static func decode<T: Decodable>(_ payload: [String: Any], key: String, limit: Int = maximumMessageBytes) -> T? {
+        guard let data = payload[key] as? Data, data.count <= limit else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 

@@ -329,6 +329,7 @@ enum DirectWatchUploadRouting {
 
 enum DirectWatchUploadSettings {
     static let enabledKey = "directWatch.cloudUploadEnabled"
+    static let allowedKey = "directWatchCloudUploadAllowed"
     static let enabledSinceKey = "directWatch.cloudUploadEnabledSince"
     static let changed = Notification.Name("DirectWatchCloudUploadSettingsChanged")
     static let statusKey = "directWatchUploadStatus"

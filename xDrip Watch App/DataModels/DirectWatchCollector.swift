@@ -339,6 +339,8 @@ extension DirectWatchSingleLinkRadio {
         var settings: Settings? = nil
         var watchCollectionAdjustment: WatchCollectionAdjustment? = nil
         var stalledReconnectAttemptedForReadingID: String? = nil
+        /// Set until the radio has started once. Before that it must start after a relaunch, and not resume.
+        var awaitsStart: Bool? = nil
     }
     private struct LiveSingleLinkGrant {
         var restart: SingleLinkRestart
@@ -470,6 +472,7 @@ extension DirectWatchSingleLinkRadio {
             self.uploadCoordinator.restoreSingleLinkUploads(revision: revision)
         }
         autoHandover.launch(isAllowed: canUseAutoHandover)
+        if let grant = activeSingleLink, grant.restart.awaitsStart == true { startAfterAutoHandover(grant.radio, for: grant.id) }
         if returnedUploadGrantID != nil { self.uploadCoordinator.retryPendingUploads() }
         // Old automatic high and sensor alerts are no longer part of the Watch alert settings.
         clearNotifications(collectionIsEnabled && !storageFailed
@@ -710,7 +713,8 @@ extension DirectWatchSingleLinkRadio {
               let radio = prepareSingleLinkRadio(for: id, adoption: restart.adoption) else { return }
         let startedAt = collectionSessions.last(where: { $0.id == id.generation })?.startedAt ?? restart.collectionStartedAt ?? .now
         radio.setBackfillStart(startedAt)
-        guard radio.resume(peripheralID: restart.peripheralID) else { return }
+        // The app ended while the automatic radio was stopping. `launch` stops that one first.
+        guard restart.awaitsStart == true || radio.resume(peripheralID: restart.peripheralID) else { return }
         liveSingleLinkGrant = LiveSingleLinkGrant(restart: restart, radio: radio, collectionStartedAt: startedAt)
         scheduleStalledReconnectCheck()
         guard let settings = activeSingleLink?.settings, let alerts = settings.alerts,
@@ -793,7 +797,7 @@ extension DirectWatchSingleLinkRadio {
             guard activeSingleLink?.id != id || activeSingleLink?.restart.watchCollectionAdjustment == adjustment else { return nil }
             let startedAt = Date.now
             let restart = SingleLinkRestart(id: id, adoption: profile, collectionStartedAt: startedAt,
-                                            watchCollectionAdjustment: adjustment)
+                                            watchCollectionAdjustment: adjustment, awaitsStart: autoHandover.isEnabled || autoHandover.isStopping ? true : nil)
             let radioIsLive = activeSingleLink?.id == id && activeSingleLink?.restart.adoption == profile
                 && singleLinkRadioFactory.isValidAdoption(profile, for: id.standby.binding)
             let receipt = DirectWatchSingleLinkPolicy.receiveStart(
@@ -1007,9 +1011,12 @@ extension DirectWatchSingleLinkRadio {
         let nightscout = !isReturnedSetup || hasReturnedSettings ? receivedNightscout : nil
         // Without a Dexcom setup, the general message says that uploads are off. The automatic mode has its own settings.
         if !autoHandover.isEnabled, autoHandover.saved?.uploadRevision != nil, !uploadCoordinator.hasPendingUploads { autoHandover.uploadsFinished() }
-        let keepsAutoUploads = enabled != true && autoHandover.saved?.uploadRevision != nil
+        let isForbidden = payload[DirectWatchUploadSettings.allowedKey] as? Bool == false
+            && revision >= autoHandover.saved?.uploadRevision ?? 0
+        let keepsAutoUploads = enabled != true && !isForbidden && autoHandover.saved?.uploadRevision != nil
         let applyUploadSettings = { [self] in
             guard !keepsAutoUploads else { return }
+            if isForbidden { autoHandover.uploadsForbidden() }
             uploadCoordinator.receiveConfiguration(payload, nightscout: nightscout, forReturnedGrant: isReturnedSetup)
         }
         let unavailableStatus = (payload["directWatchUnavailableReason"] as? String)
@@ -1119,11 +1126,20 @@ extension DirectWatchSingleLinkRadio {
 
     /// Two radios of this Watch must not use the same sensor at once.
     private func startAfterAutoHandover(_ radio: any DirectWatchSingleLinkRadio, for id: DirectWatchPolicyControls.Grant.ID) {
-        guard autoHandover.isStopping else { return radio.start() }
+        let start = { [self] in
+            radio.start()
+            guard var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart == true else { return }
+            restart.awaitsStart = nil
+            // If this fails, a relaunch starts it again, which does no harm.
+            if saveSingleLinkRestart(restart) { liveSingleLinkGrant?.restart = restart }
+        }
+        guard autoHandover.isStopping else { return start() }
         Task { [weak self] in
             await self?.autoHandover.waitUntilStopped()
-            guard let self, !self.retiringSingleLinkGrant, let grant = self.activeSingleLink, grant.id == id, grant.radio === radio else { return }
-            radio.start()
+            // A return that comes first either ends this grant or fails, and then the radio is still needed.
+            while self?.retiringSingleLinkGrant == true { try? await Task.sleep(for: .milliseconds(200)) }
+            guard let self, let grant = self.liveSingleLinkGrant, grant.id == id, grant.radio === radio else { return }
+            start()
         }
     }
 
@@ -1182,6 +1198,7 @@ extension DirectWatchSingleLinkRadio {
             if autoHandover.missedReadingReference != missedReadingReference { updateMissedReadingNotification() }
         }
         let isNewer = message.mode.revision > autoHandover.saved?.record.mode.revision ?? 0
+        let missedAge = autoHandover.state == .ageUnknown
         var received: DirectWatchAutoHandoverController.Settings?
         if canUseAutoHandover, autoHandover.acceptsSettings(of: message),
            let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
@@ -1189,6 +1206,8 @@ extension DirectWatchSingleLinkRadio {
            settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0 {
             uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
             received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment, uploadRevision: settings.nightscout.revision)
+        } else if let essentials = DirectWatchAutoHandover.EssentialSettings.decode(payload) {
+            received = .init(alerts: essentials.alerts, adjustment: essentials.adjustment, isComplete: false)
         }
         let sensor = DirectWatchAutoHandover.KnownSensor.load()
         autoHandover.receive(message, settings: received, knownPeripheralID: sensor?.uid == message.mode.sensorUID ? sensor?.peripheralID : nil,
@@ -1196,7 +1215,8 @@ extension DirectWatchSingleLinkRadio {
         autoHandover.check("message")
         if received != nil { uploadCoordinator.retryPendingUploads() }
         if autoHandover.isEnabled { requestNotificationAuthorization() }
-        if isNewer { sendAutoHandoverReport() }
+        // The iPhone repeats "off" until it is confirmed, and its news until the Watch knows the age.
+        if isNewer || !message.mode.isEnabled || (missedAge && autoHandover.state != .ageUnknown) { sendAutoHandoverReport() }
         meetSensorIfNeeded()
     }
 
@@ -1319,6 +1339,11 @@ extension DirectWatchSingleLinkRadio {
     @MainActor func handleBluetoothBackground() async {
         defer { flushJournal() }
         log("Bluetooth background task started")
+        if activeSingleLink?.restart.awaitsStart == true {
+            // Without its request nothing would wake the app again.
+            await autoHandover.waitUntilStopped()
+            try? await Task.sleep(for: .milliseconds(500))
+        }
         if !retiringSingleLinkGrant, let grant = activeSingleLink {
             func isCurrent() -> Bool {
                 !Task.isCancelled && singleLinkReset == nil && !retiringSingleLinkGrant && activeSingleLink?.id == grant.id
@@ -1883,18 +1908,7 @@ extension DirectWatchSingleLinkRadio {
 
     /// An unanswered or rejected row stays pending. Give other readings a turn before retrying it.
     func deferUnacknowledgedReadings(_ ids: [String]) {
-        var pending = pendingIDs.intersection(ids)
-        // The iPhone never accepts the automatic readings of an earlier sensor. They stay in the Watch's own history.
-        let oldest = Date.now.addingTimeInterval(-ConstantsDirectWatch.localReadingRetention)
-        let hopeless = readings.filter {
-            pending.contains($0.id) && $0.timeStamp < oldest && autoHandover.isFromEarlierSensor($0)
-        }.map(\.id)
-        if !hopeless.isEmpty {
-            log("\(hopeless.count) readings of an earlier sensor are not sent any more")
-            pendingIDs.subtract(hopeless)
-            pending.subtract(hopeless)
-            save()
-        }
+        let pending = pendingIDs.intersection(ids)
         guard !pending.isEmpty else { return }
         let retryAt = Date.now.addingTimeInterval(60)
         for id in pending { deferredSyncReadingIDs[id] = retryAt }
@@ -1964,6 +1978,15 @@ extension DirectWatchSingleLinkRadio {
             log("Phone acknowledged \(ids.count) readings, pending=\(pendingCount)")
             if pendingCount > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self.sync() } }
         } else { pendingIDs = previous }
+    }
+
+    /// The iPhone will never accept these. They stay in the Watch's own history.
+    func dropRefusedReadings(_ ids: [String]) {
+        let refused = pendingIDs.intersection(readings.lazy.filter { $0.isAutomatic == true }.map(\.id)).intersection(ids)
+        guard !refused.isEmpty else { return }
+        pendingIDs.subtract(refused)
+        if save() { log("The iPhone refused \(refused.count) readings for good, they are not sent any more") }
+        else { pendingIDs.formUnion(refused) }
     }
 
     func reportLogReply(requestID: String, offset: Int) -> [String: Any] {

@@ -234,6 +234,10 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
             return self.singleLink.automaticHandoverSettings(for: profile.binding)
         }
+        autoHandover.readEssentials = { [weak self] in
+            guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
+            return self.singleLink.automaticHandoverEssentials(for: profile.binding)
+        }
         autoHandover.latestReading = { [weak self] in
             guard let self, let sensor = self.sensorsAccessor.fetchActiveSensor() else { return nil }
             return self.bgReadingsAccessor.last(forSensor: sensor, includingSuppressed: true).map { ($0.finalValue, $0.timeStamp) }
@@ -473,6 +477,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         let cloudUploadRequested = defaults.bool(forKey: DirectWatchUploadSettings.enabledKey)
         let cloudUploadEnabled = (isConfigured || returnedGrant != nil) && cloudUploadRequested
         payload[DirectWatchUploadSettings.enabledKey] = cloudUploadEnabled
+        // The value above is also false when only the setup is missing. This one is the user's choice.
+        payload[DirectWatchUploadSettings.allowedKey] = cloudUploadRequested
 
         let (nightscout, credentials) = DirectWatchPhoneSettings.nightscoutConfiguration(
             defaults, cloudUploadEnabled: cloudUploadEnabled, returnedGrantID: returnedGrant?.id
@@ -564,8 +570,10 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                           readings.filter(\.isWatchBackfill).count.description, blocked.description,
                           max(0, readings.count - blocked - acknowledged.count).description)
                 }
+                let refused = DirectWatchSettings.readingImportBlocked ? [] : self.autoHandover.refusedReadings(admitted)
                 let response = DirectWatchCompatibility.outgoing(feedback.merging(DirectWatchSettings.collectionControl?.payload ?? [:], uniquingKeysWith: { _, new in new }))
                     .merging(self.autoHandover.replyPayload, uniquingKeysWith: { _, new in new })
+                    .merging(refused.isEmpty ? [:] : [DirectWatchAutoHandover.refusedReadingsKey: refused], uniquingKeysWith: { _, new in new })
                 if let reply { reply(response) }
                 else if !acknowledged.isEmpty || wantsBatchFeedback { self.session.transferUserInfo(response) }
                 trace("Direct to Watch batch received: %{public}@ readings, %{public}@ acknowledged", log: self.log, category: ConstantsLog.categoryWatchManager, type: .info, readings.count.description, acknowledged.count.description)

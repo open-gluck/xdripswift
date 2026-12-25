@@ -1124,7 +1124,117 @@ import AppIntents
     }
     
     /// Imports readings through the normal glucose path and acknowledges only saved samples.
-    private func importDirectWatchReadings(_ readings: [DirectWatchBgReading]) -> [String] {
+    private func importDirectWatchReadings(_ incoming: [DirectWatchBgReading]) -> [String] {
+        let earlier = importEarlierSensorReadings(incoming)
+        let readings = incoming.filter { !earlier.handled.contains($0.id) }
+        guard !readings.isEmpty || incoming.isEmpty else { return earlier.saved }
+        return earlier.saved + importActiveSensorReadings(readings)
+    }
+
+    /// The Watch can deliver the last readings of a sensor after the next one was started. They complete the history, without alerts.
+    private func importEarlierSensorReadings(_ readings: [DirectWatchBgReading]) -> (handled: Set<String>, saved: [String]) {
+        guard UserDefaults.standard.isMaster, let sensor = activeSensor, let coreDataManager, let autoHandover = watchManager?.autoHandover else { return ([], []) }
+        var handled = Set<String>()
+        var saved = [String]()
+        for group in autoHandover.earlierReadings(readings, activeSensorID: sensor.id) {
+            handled.formUnion(group.readings.map(\.id))
+            do {
+                let context = coreDataManager.mainManagedObjectContext
+                guard let result = try Self.insertEarlierWatchReadings(group.readings, sensorID: group.sensorID, deviceName: group.deviceName,
+                                                                       receivedAt: Date(), context: context) else {
+                    autoHandover.sensorIsGone(group.sensorID)
+                    continue
+                }
+                let dates = result.inserted.map(\.timeStamp)
+                Self.rememberLateWatchReadings(dates)
+                guard coreDataManager.saveChangesSynchronously() else { continue }
+                saved += result.confirmed
+                uploadLateWatchReadings(result.rows.filter { Self.unfinishedLateWatchReadings.contains($0.timeStamp) })
+                guard !result.inserted.isEmpty else { continue }
+                statisticsManager?.invalidate()
+                rootHomeStateModel.invalidateCharts()
+                trace("Direct to Watch import added %{public}@ readings of an earlier sensor", log: log, category: ConstantsLog.categoryRootView,
+                      type: .info, result.inserted.count.description)
+            } catch {
+                trace("Direct to Watch import of an earlier sensor failed: %{public}@", log: log, category: ConstantsLog.categoryRootView,
+                      type: .error, error.localizedDescription)
+            }
+        }
+        return (handled, saved)
+    }
+
+    /// Nil when the sensor no longer exists.
+    static func insertEarlierWatchReadings(
+        _ readings: [DirectWatchBgReading], sensorID: String, deviceName: String, receivedAt: Date, context: NSManagedObjectContext
+    ) throws -> (confirmed: [String], inserted: [BgReading], rows: [BgReading])? {
+        let sensorRequest: NSFetchRequest<Sensor> = Sensor.fetchRequest()
+        sensorRequest.predicate = NSPredicate(format: "id == %@", sensorID)
+        sensorRequest.fetchLimit = 1
+        guard let sensor = try context.fetch(sensorRequest).first else { return nil }
+        let entries = readings.compactMap { reading in reading.overlapBounds.map { (reading: reading, bounds: $0) } }
+            .sorted { $0.reading.timeStamp < $1.reading.timeStamp }
+        guard let first = entries.map(\.bounds.lowerBound).min(), let last = entries.map(\.bounds.upperBound).max() else { return ([], [], []) }
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        // A little earlier, for the slope of the first one.
+        request.predicate = NSPredicate(format: "sensor == %@ AND timeStamp >= %@ AND timeStamp <= %@", sensor,
+                                        first.addingTimeInterval(-15 * 60) as NSDate, last as NSDate)
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: true)]
+        var existing = try context.fetch(request)
+        var calibrations = [Calibration]()
+        var inserted = [BgReading]()
+        var rows = [BgReading]()
+        for (reading, bounds) in entries {
+            if let row = existing.first(where: { bounds.contains($0.timeStamp) }) {
+                if reading.watchNightscoutOwned == true { row.watchNightscoutOwned = true }
+                if reading.watchDexcomShareOwned == true { row.watchDexcomShareOwned = true }
+                rows.append(row)
+                continue
+            }
+            var previous = Array(existing.filter { $0.timeStamp < reading.timeStamp }.suffix(3).reversed())
+            let row = NoCalibrator().createNewBgReading(rawData: reading.mgDl, timeStamp: reading.timeStamp, sensor: sensor, last3Readings: &previous,
+                lastCalibrationsForActiveSensorInLastXDays: &calibrations, firstCalibration: nil, lastCalibration: nil, deviceName: deviceName,
+                nsManagedObjectContext: context)
+            row.valueIsFromWatch = true
+            row.watchReceivedAt = receivedAt
+            row.watchCollectedAt = reading.watchCollectedAt
+            row.watchNightscoutOwned = reading.watchNightscoutOwned == true
+            row.watchDexcomShareOwned = reading.watchDexcomShareOwned == true
+            if let adjustment = reading.watchAdjustment { row.recordWatchAdjustment(adjustment) }
+            row.phoneCollectedLive = false
+            row.watchCollectedLive = NSNumber(value: !reading.isWatchBackfill)
+            if reading.isWatchBackfill { row.backfilledAt = reading.watchCollectedAt }
+            sensor.noiseHistoryIsComplete = false
+            inserted.append(row)
+            rows.append(row)
+            existing.insert(row, at: existing.firstIndex { $0.timeStamp > row.timeStamp } ?? existing.endIndex)
+        }
+        return (entries.map(\.reading.id), inserted, rows)
+    }
+
+    private static let lateWatchReadingsKey = "directWatchLateReadings"
+
+    /// Rows that are saved, or about to be, but not yet handed to the uploads. The app can end in between, and the Watch then
+    /// sends the same readings again.
+    static var unfinishedLateWatchReadings: Set<Date> {
+        Set((UserDefaults.standard.array(forKey: lateWatchReadingsKey) as? [Double] ?? []).map(Date.init(timeIntervalSinceReferenceDate:)))
+    }
+
+    static func rememberLateWatchReadings(_ dates: [Date]) {
+        guard !dates.isEmpty else { return }
+        let oldest = Date().addingTimeInterval(-14 * 24 * 60 * 60)
+        let all = unfinishedLateWatchReadings.union(dates).filter { $0 > oldest }
+        UserDefaults.standard.set(all.map(\.timeIntervalSinceReferenceDate), forKey: lateWatchReadingsKey)
+    }
+
+    private func uploadLateWatchReadings(_ rows: [BgReading]) {
+        guard !rows.isEmpty else { return }
+        nightscoutSyncManager?.uploadLateWatchReadings(rows)
+        healthKitManager?.storeLateWatchReadings(rows)
+        let left = Self.unfinishedLateWatchReadings.subtracting(rows.map(\.timeStamp))
+        UserDefaults.standard.set(left.map(\.timeIntervalSinceReferenceDate), forKey: Self.lateWatchReadingsKey)
+    }
+
+    private func importActiveSensorReadings(_ readings: [DirectWatchBgReading]) -> [String] {
         guard UserDefaults.standard.isMaster, let sensor = activeSensor, let coreDataManager, let bgReadingsAccessor else {
             if !readings.isEmpty {
                 trace("Direct to Watch import unavailable: phone collection mode, active sensor or glucose store unavailable",
@@ -1193,6 +1303,16 @@ import AppIntents
             return (reading, glucose, bounds)
         }
         guard let overlap = WatchImportOverlap(ranges: prepared.map({ ($0.glucose, $0.bounds) })) else { return [] }
+        // Only new or changed rows need an upload. The Watch can send the same reading more than once.
+        if batch.uploadsLateReadings {
+            let rows = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound,
+                on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true).filter { $0.sensor == sensor }
+            Self.rememberLateWatchReadings(prepared.compactMap { entry in
+                guard let row = rows.first(where: { overlap.matches($0.timeStamp, for: entry.glucose) }) else { return entry.reading.timeStamp }
+                // A live Watch reading replaces a copy that the iPhone recovered.
+                return row.valueIsFromWatch || row.phoneCollectedLive?.boolValue != false || entry.reading.isWatchBackfill ? nil : row.timeStamp
+            })
+        }
         var data = prepared.map(\.glucose).sorted { $0.timeStamp > $1.timeStamp }
         let live = !batch.historyOnly && prepared.contains {
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
@@ -1214,11 +1334,8 @@ import AppIntents
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
         }
         if batch.uploadsLateReadings, !confirmed.isEmpty {
-            let late = stored.filter { row in
-                row.valueIsFromWatch && prepared.contains { overlap.matches(row.timeStamp, for: $0.glucose) }
-            }
-            nightscoutSyncManager?.uploadLateWatchReadings(late)
-            healthKitManager?.storeLateWatchReadings(late)
+            let unfinished = Self.unfinishedLateWatchReadings
+            uploadLateWatchReadings(stored.filter { $0.valueIsFromWatch && unfinished.contains($0.timeStamp) })
         }
         if batch.historyOnly { return confirmed.map(\.id) }
         // Trio checks source communication separately from glucose freshness. Watch imports

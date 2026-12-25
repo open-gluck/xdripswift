@@ -578,6 +578,55 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    func testANumberFromBeforeTheFirstFrameIsNeverUsedTwice() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 3))
+            numbers.watchUsed(10_001, sensorUID: uid)
+            XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_002))
+            // The app ends before its settings are written.
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_004))
+            try setWritable(false, directory)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
+            try setWritable(true, directory)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_006))
+        }
+    }
+
+    func testAStockNumberThatWasLostIsNotRepeated() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 20))
+            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertEqual(numbers.next(after: 21, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(24))
+        }
+    }
+
+    func testTheModeStartsWithTheAgeOfTheLatestFrame() throws {
+        try withNumbers { _, numbers in
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            XCTAssertNil(numbers.current)
+            XCTAssertTrue(numbers.turnOn(sensorUID: Data([9]), unlockCode: 42))
+            XCTAssertNil(numbers.current?.anchor, "another sensor")
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            XCTAssertEqual(numbers.current?.anchor, .init(sensorMinute: 5_000, receivedAt: start))
+        }
+    }
+
+    /// The clock was set back by more than the sensor's age.
+    func testAnImpossibleAgeCountsOnFromTheHighestNumber() throws {
+        let anchor = Auto.Anchor(sensorMinute: 90, receivedAt: start)
+        func next(_ last: UInt16, _ device: Auto.Device) -> Result<Auto.Reservation, Auto.NumberRefusal> {
+            Auto.nextNumber(after: nil, otherKnownNumber: last, anchor: anchor, at: at(-120), device: device)
+        }
+        XCTAssertEqual(try next(180, .phone).get().number, 182)
+        XCTAssertEqual(try next(181, .phone).get().number, 182)
+        XCTAssertEqual(try next(180, .watch).get().number, 181)
+        XCTAssertEqual(try next(181, .watch).get().number, 183)
+        XCTAssertEqual(next(0, .phone), .failure(.ageUnknown))
+        XCTAssertEqual(next(.max - 1, .phone), .failure(.outOfRange))
+    }
+
     func testLastingRefusalsAreRetriedLessOften() {
         var pacing = Auto.RefusalPacing()
         for _ in 0..<20 { pacing.refused(.minuteAlreadyUsed) }
@@ -604,6 +653,9 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(Auto.MeetingRequest.decode(request.payload), request)
         XCTAssertEqual(Auto.MeetingAnswer.decode(answer.payload), answer)
         XCTAssertEqual(Auto.WatchReport.decode(report.payload), report)
+        let essentials = Auto.EssentialSettings(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), adjustment: .init(adjustments: []))
+        XCTAssertEqual(Auto.EssentialSettings.decode(essentials.payload), essentials)
+        try assertKeepsEveryField([essentials])
         try assertKeepsEveryField([mode])
         try assertKeepsEveryField([evidence])
         try assertKeepsEveryField([message])
@@ -759,4 +811,9 @@ func assertKeepsEveryField<T: Codable & Equatable>(_ values: [T], file: StaticSt
 /// Like a file that is still protected. It can be replaced, but not read.
 func setReadable(_ isReadable: Bool, _ url: URL) throws {
     try FileManager.default.setAttributes([.posixPermissions: isReadable ? 0o600 : 0], ofItemAtPath: url.path)
+}
+
+/// Files in this folder can be read, but not changed.
+func setWritable(_ isWritable: Bool, _ directory: URL) throws {
+    try FileManager.default.setAttributes([.posixPermissions: isWritable ? 0o700 : 0o500], ofItemAtPath: directory.path)
 }

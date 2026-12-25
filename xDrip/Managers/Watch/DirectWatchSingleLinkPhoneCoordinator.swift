@@ -921,6 +921,11 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
         return try? DirectWatchConfigurationSender.encoder().encode(settings)
     }
 
+    @MainActor func automaticHandoverEssentials(for binding: DirectWatchPolicyControls.Binding) -> DirectWatchAutoHandover.EssentialSettings {
+        .init(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
+              adjustment: readWatchCollectionAdjustment?(binding))
+    }
+
     /// One place for manual and automatic handovers, so that both upload to the same services.
     @MainActor static func makeSettings(alerts: DirectWatchMessages.GrantRequest.Settings.Alerts, defaults: UserDefaults = .standard,
                                         phoneSyncDisabled: Bool,

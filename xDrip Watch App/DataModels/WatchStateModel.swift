@@ -885,6 +885,7 @@ private struct WatchAGPProfilePoint {
             applyConfiguration: processDirectWatchConfiguration
         )
         directWatchCollector.receiveAutoHandover(dictionary)
+        if let ids = dictionary[DirectWatchAutoHandover.refusedReadingsKey] as? [String] { directWatchCollector.dropRefusedReadings(ids) }
         if let ids = dictionary["directWatchUnacknowledged"] as? [String] {
             directWatchCollector.deferUnacknowledgedReadings(ids)
         }
