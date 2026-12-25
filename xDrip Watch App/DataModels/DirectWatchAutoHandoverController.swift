@@ -117,7 +117,7 @@ extension DirectWatchAutoHandover {
     private var isLinkKnown = false
     private var isSensorUnknown = false
     private var isReleasing = false
-    /// Waiting without a request, because delayed requests don't work. Only while the app is awake.
+    /// Waiting without a request. Only while the app is awake.
     private var isPaused = false
     private var isInForeground = false
     private var staysAwake = false
@@ -253,7 +253,7 @@ extension DirectWatchAutoHandover {
 
     /// `knownPeripheralID` must belong to the sensor of the message. `isAllowed` is as above.
     func receive(_ message: Auto.PhoneMessage, settings: Settings?, knownPeripheralID: UUID?, isAllowed: Bool?) {
-        guard let isAllowed else { return write("message ignored, the saved readings can't be read yet") }
+        guard let isAllowed else { return write("message ignored, the storage of the readings doesn't work now") }
         retryLoading()
         let now = now()
         let mode = message.mode
@@ -669,13 +669,13 @@ extension DirectWatchAutoHandover {
                 radio?.requestConnection(startDelay: seconds)
             case .notBefore(let date):
                 guard staysAwake else {
-                    write("request submitted, because delayed requests don't work and the app can be suspended\(reason)")
+                    write("request submitted without a delay, because the app can be suspended\(reason)")
                     radio?.requestConnection(startDelay: 0)
                     return
                 }
                 isPaused = true
                 let seconds = max(1, date.timeIntervalSince(now))
-                write("NO REQUEST for \(Int(seconds)) s, because delayed requests don't work\(reason)")
+                write("NO REQUEST for \(Int(seconds)) s\(reason)")
                 // Before the app is suspended, the request is submitted anyway.
                 recheck?.cancel()
                 recheck = Task { [weak self] in
@@ -758,8 +758,10 @@ extension DirectWatchAutoHandover {
     private func store(_ reading: DirectWatchBgReading, episode: UUID) {
         var reading = reading
         reading.isAutomatic = true
-        // Without storage the Watch would only keep the sensor from the iPhone.
-        if isEnabled, !deliver(reading, episode) { turnOff("a reading could not be saved") }
+        guard isEnabled, !deliver(reading, episode) else { return }
+        // Without storage the Watch would only keep the sensor from the iPhone. It tries again after the usual delay.
+        write("a reading could not be saved")
+        release()
     }
 
     private func decide(gap: TimeInterval) {
@@ -772,12 +774,15 @@ extension DirectWatchAutoHandover {
         let decision = record.releaseDecision(at: now, gap: gap)
         if decision.releases || decision.reason != lastReason { write(decision.summary) }
         lastReason = decision.reason
-        guard decision.releases, var next = saved else { return }
+        if decision.releases { release() }
+    }
+
+    private func release() {
+        guard isHolding, !isReleasing, var record = saved?.record else { return }
         let episode = record.episode
-        record.release(at: now)
-        next.record = record
-        // Without the saved delay, a relaunch would take the sensor back at once.
-        guard save(next) else { return write("NOT RELEASED: the state could not be saved") }
+        record.release(at: now())
+        // Also when this can't be saved. Only a relaunch before the next save would then take the sensor back at once.
+        update(record)
         isReleasing = true
         write("RELEASE, \(battery())")
         radio?.disconnect()
@@ -790,7 +795,6 @@ extension DirectWatchAutoHandover {
     private func update(_ record: Auto.WatchRecord) {
         guard var next = saved, next.record != record else { return }
         next.record = record
-        // Continue with the new state in memory. Only a release depends on the saved copy.
         keep(next)
     }
 

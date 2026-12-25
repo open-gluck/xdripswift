@@ -32,6 +32,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
     /// Returns only identities confirmed in the phone's persistent glucose store.
     var importDirectWatchReadings: (([DirectWatchBgReading]) -> [String])?
     private var directWatchObservers: [NSObjectProtocol] = []
+    /// Runs while the iPhone lets go of the sensor for the Watch.
+    @MainActor private var meetingPause: Task<Void, Never>?
     private var lastWatchUploadStatus: [DirectWatchUploadService: DirectWatchUploadServiceStatus] = [:]
     private static let directWatchUploadSettingsKeys: [UserDefaults.Key] = [
         .nightscoutUrl, .nightscoutPort, .nightscoutAPIKey, .nightscoutToken, .nightscoutUseSchedule, .nightscoutSchedule,
@@ -259,10 +261,22 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         autoHandover.letGo = { [weak self] duration in
             guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter,
                   transmitter.getConnectionStatus() == .connected else { return false }
+            // Otherwise iOS could suspend the app at once, and carry out the delayed request minutes late.
+            let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 pause")
             transmitter.letGo(for: duration)
+            let start = Date()
+            self?.meetingPause = Task { @MainActor in
+                while !Task.isCancelled, !DirectWatchAutoHandover.endsMeeting(startedAt: start, now: Date(),
+                                                                              backgroundTime: UIApplication.shared.backgroundTimeRemaining) {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                if !Task.isCancelled { self?.autoHandover.takeBack() }
+                time.end()
+            }
             return true
         }
         autoHandover.takeBack = { [weak self] in
+            self?.meetingPause?.cancel()
             guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter else { return }
             // Replacing the request takes a few seconds, and the app must not be suspended before it is done.
             let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 reconnect")

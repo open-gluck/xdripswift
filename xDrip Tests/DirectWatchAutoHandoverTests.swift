@@ -370,7 +370,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
     func testARefusedNumberWaitsForTheNextMinute() {
         var record = record()
         record.numberRefused(.minuteAlreadyUsed, at: start.addingTimeInterval(10))
-        XCTAssertEqual(record.nextRequest(at: start.addingTimeInterval(10)), .delayed(20))
+        XCTAssertEqual(record.nextRequest(at: start.addingTimeInterval(10)), .notBefore(at(0.5)), "watchOS is minutes late with a delay")
         record.numberRefused(.outOfRange, at: at(1))
         XCTAssertEqual(record.nextRequest(at: at(1)), .delayed(600))
     }
@@ -677,6 +677,17 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             try setWritable(true, directory)
             XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .stock)
         }
+    }
+
+    func testThePauseForTheWatchEndsBeforeTheAppIsSuspended() {
+        func ends(_ seconds: Double, _ backgroundTime: TimeInterval) -> Bool {
+            Auto.endsMeeting(startedAt: start, now: start.addingTimeInterval(seconds), backgroundTime: backgroundTime)
+        }
+        XCTAssertFalse(ends(89, .greatestFiniteMagnitude))
+        XCTAssertTrue(ends(90, .greatestFiniteMagnitude))
+        XCTAssertFalse(ends(5, 25))
+        XCTAssertTrue(ends(20, 10))
+        XCTAssertTrue(ends(-100, 25), "the clock was set back")
     }
 
     func testLastingRefusalsAreRetriedLessOften() {

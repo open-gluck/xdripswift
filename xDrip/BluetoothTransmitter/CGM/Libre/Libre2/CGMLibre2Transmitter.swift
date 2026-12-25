@@ -502,13 +502,13 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     #if os(iOS)
     /// Lets the Watch see the sensor. The next request is submitted at once with a start delay, so iOS carries it out even
-    /// when the app is suspended. Nothing is saved: after a relaunch the iPhone connects without a delay.
+    /// when the app is suspended. The caller ends the pause with `takeBack`. Nothing is saved: after a relaunch the iPhone
+    /// connects without a delay.
     func letGo(for duration: TimeInterval) {
         runOnCentralQueue { [weak self] in
             guard let self, self.getConnectionStatus() == .connected else { return }
             self.letsGoUntil = Date().addingTimeInterval(duration)
             self.disconnect()
-            self.runOnCentralQueue(after: duration) { [weak self] in self?.takeBack() }
         }
     }
 

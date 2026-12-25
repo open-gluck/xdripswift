@@ -18,7 +18,7 @@ import Foundation
     private var timeout: Task<Void, Never>?
     private var onEnd: ((UUID?) -> Void)?
 
-    /// The time starts when Bluetooth is on, with `onStart`. `onEnd` is called once, with nil when the sensor was not found in time.
+    /// The time starts when Bluetooth is on, with `onStart`, and again with `startTime`. `onEnd` is called once, with nil when the sensor was not found in time.
     init(name: String, duration: TimeInterval, onStart: @escaping () -> Void, onEnd: @escaping (UUID?) -> Void) {
         self.name = name
         self.duration = duration
@@ -29,6 +29,14 @@ import Foundation
     }
 
     func stop() { end(nil) }
+
+    func startTime() {
+        timeout?.cancel()
+        timeout = Task { [weak self, duration] in
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            self?.end(nil)
+        }
+    }
 
     private func end(_ id: UUID?) {
         guard let onEnd else { return }
@@ -45,10 +53,7 @@ import Foundation
         central.scanForPeripherals(withServices: [CBUUID(string: "FDE3")])
         guard !isSearching else { return }
         isSearching = true
-        timeout = Task { [weak self, duration] in
-            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
-            self?.end(nil)
-        }
+        startTime()
         onStart()
     }
 

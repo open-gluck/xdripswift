@@ -12,7 +12,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 8
+    static let version = 9
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -93,6 +93,8 @@ enum DirectWatchAutoHandover {
         static let lastingRefusalDelay: TimeInterval = 5 * 60
         /// How long the iPhone lets go of a new sensor, so that the Watch can see it once.
         static let meetingPause: TimeInterval = 90
+        /// Asking for the sensor again takes a few seconds. The pause ends early while iOS still allows that much time.
+        static let reconnectTime: TimeInterval = 10
         /// Shorter than the pause, so that the iPhone's request doesn't hide the sensor during the search.
         static let meetingSearch: TimeInterval = 75
         static let meetingInterval: TimeInterval = 10 * 60
@@ -555,6 +557,11 @@ enum DirectWatchAutoHandover {
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
     }
 
+    /// Whether the iPhone must ask for the sensor again now. In the background, iOS suspends the app long before the pause ends.
+    static func endsMeeting(startedAt: Date, now: Date, backgroundTime: TimeInterval) -> Bool {
+        abs(now.timeIntervalSince(startedAt)) >= Limits.meetingPause || backgroundTime <= Limits.reconnectTime
+    }
+
     enum MeetingRefusal: String, Codable {
         case notConnected = "the iPhone isn't connected to it"
         case tooSoon = "it was asked a short time ago"
@@ -646,7 +653,8 @@ enum DirectWatchAutoHandover {
         case now
         /// Submit the request with this start delay, in whole seconds.
         case delayed(Int)
-        /// Only while delayed requests don't work: submit nothing before this date, and check again on each wake.
+        /// Submit nothing before this date while the app is awake, and a request without a delay before it is suspended.
+        /// For when delayed requests don't work, or a wait so short that watchOS would carry them out much too late.
         case notBefore(Date)
     }
 
@@ -903,8 +911,8 @@ enum DirectWatchAutoHandover {
 
         mutating func connected(at now: Date) -> ConnectionTiming {
             connectedAt = now
-            // Without working delays, a request is submitted early on purpose.
-            guard let notBefore, !delayIsUnavailable(at: now) else { return .expected }
+            // Without a delay, a request is submitted early on purpose.
+            guard let notBefore, usesStartDelay(at: now) else { return .expected }
             guard notBefore.timeIntervalSince(now) > Limits.earlyConnectionTolerance else {
                 earlyConnections = 0
                 return .expected
@@ -964,6 +972,9 @@ enum DirectWatchAutoHandover {
             return remaining > 0 && remaining <= Limits.delayRetryAfter + Limits.clockTolerance
         }
 
+        /// The wait for the next sensor minute lasts at most a minute. In tests watchOS connected about 5 minutes after a delay.
+        private func usesStartDelay(at now: Date) -> Bool { !delayIsUnavailable(at: now) && delayReason != .minuteUsed }
+
         /// Returns true once, when delays may be tried again, so that the change can be logged.
         mutating func resumeDelaysIfDue(at now: Date) -> Bool {
             guard delayUnavailableUntil != nil, !delayIsUnavailable(at: now) else { return false }
@@ -976,7 +987,7 @@ enum DirectWatchAutoHandover {
             // A clock that was set back must not keep the Watch away for longer than the longest delay.
             guard let notBefore, case let remaining = min(notBefore.timeIntervalSince(now), Limits.pauseWithoutReading),
                   remaining > 0 else { return .now }
-            return delayIsUnavailable(at: now) ? .notBefore(now.addingTimeInterval(remaining)) : .delayed(Int(remaining.rounded(.up)))
+            return usesStartDelay(at: now) ? .delayed(Int(remaining.rounded(.up))) : .notBefore(now.addingTimeInterval(remaining))
         }
 
         private mutating func delay(until date: Date, _ reason: DelayReason) {

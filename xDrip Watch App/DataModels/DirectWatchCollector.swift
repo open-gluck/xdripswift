@@ -1180,8 +1180,8 @@ extension DirectWatchSingleLinkRadio {
             && DirectWatchSingleLinkPolicy.pendingWatchReturnID(for: watchGrant) == nil
     }
 
-    /// Nil while the saved state can't be read. That is not another collection, so it must not turn the mode off.
-    private var autoHandoverPermission: Bool? { archive.isRead ? canUseAutoHandover : nil }
+    /// Nil while the storage fails. That is not another collection, so it must not turn the mode off.
+    private var autoHandoverPermission: Bool? { storageFailed ? nil : canUseAutoHandover }
 
     private func connectAutoHandover() {
         autoHandover.log = { [weak self] in self?.log($0) }
@@ -1205,6 +1205,7 @@ extension DirectWatchSingleLinkRadio {
 
     /// Returns false only when the reading could not be saved.
     private func acceptAutoHandoverReading(_ incoming: DirectWatchBgReading, episode: UUID) -> Bool {
+        openArchive()
         guard canUseAutoHandover else { return false }
         guard storedReading(withID: incoming.id) == nil else { return true }
         var reading = incoming
@@ -1309,6 +1310,8 @@ extension DirectWatchSingleLinkRadio {
     private func askPhoneToLetGo() {
         guard !hasAskedPhoneToLetGo, sendMeetingRequest(isFinished: false) else { return }
         hasAskedPhoneToLetGo = true
+        // The search can have run for a while, but the pause of the iPhone starts now.
+        sensorFinder?.startTime()
         log("Auto handover: asked the iPhone to let go of the sensor")
     }
 

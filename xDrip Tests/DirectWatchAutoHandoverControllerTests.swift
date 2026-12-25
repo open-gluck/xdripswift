@@ -364,12 +364,19 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     }
 
     func testARefusedNumberWaitsForTheNextMinuteAndIsNotAFailure() throws {
-        _ = try started()
-        send(.connected, 1)
-        send(.numberRefused(.minuteAlreadyUsed, previous: 10_003), 1)
-        drop(1)
-        XCTAssertEqual(radio.requests, [0, 30])
+        let controller = try started()
+        // Several in a row must not look like delays that don't work.
+        for number in 1...4 {
+            controller.foreground()
+            send(.connected, Double(number))
+            send(.numberRefused(.minuteAlreadyUsed, previous: 10_003), Double(number))
+            drop(Double(number))
+            XCTAssertEqual(radio.requests.count, number, "awake, so it waits")
+            controller.background()
+            XCTAssertEqual(radio.requests, Array(repeating: 0, count: number + 1), "without a delay before the app is suspended")
+        }
         XCTAssertEqual(try savedRecord().connectionsWithoutReading, 0)
+        XCTAssertNil(try savedRecord().delayUnavailableUntil)
         XCTAssertTrue(logged("NO UNLOCK"))
     }
 
@@ -495,28 +502,38 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(lines.filter { $0.contains("keep:") }.count, 1)
     }
 
-    func testAReleaseThatCannotBeSavedIsNotCarriedOut() throws {
+    /// Keeping the sensor would not help, because the Watch could not store readings either.
+    func testAReleaseIsCarriedOutAlsoWhenItCannotBeSaved() throws {
         let controller = try started()
         connect(0)
         for minute in stride(from: 0.0, through: 16, by: 4) { frame(minute) }
-        // A folder in place of the file makes every write fail.
-        try FileManager.default.removeItem(at: stateURL)
-        try FileManager.default.createDirectory(at: stateURL.appendingPathComponent("x"), withIntermediateDirectories: true)
+        try setWritable(false, directory)
         frame(20)
-        XCTAssertEqual(radio.disconnects, 0)
-        XCTAssertTrue(controller.isHolding)
-        XCTAssertTrue(logged("NOT RELEASED"))
+        XCTAssertEqual(radio.disconnects, 1)
+        XCTAssertFalse(controller.isHolding)
+        drop(20)
+        XCTAssertEqual(radio.requests, [0, 135])
+        try setWritable(true, directory)
+        controller.check("test")
+        XCTAssertEqual(try savedRecord().phase, .released)
     }
 
-    func testAReadingThatCannotBeStoredTurnsTheModeOff() async throws {
+    func testAReadingThatCannotBeStoredReleasesTheSensorAndKeepsTheMode() throws {
         let controller = try started()
         canStore = false
         connect(0)
         frame(0)
-        XCTAssertFalse(controller.isEnabled)
-        await Task.yield()
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(radio.ends, 1)
+        XCTAssertTrue(controller.isEnabled)
+        XCTAssertFalse(controller.isHolding)
+        XCTAssertEqual(radio.disconnects, 1)
+        XCTAssertEqual(ended.count, 1)
+        drop(0)
+        XCTAssertEqual(radio.requests, [0, 135])
+        canStore = true
+        connect(7)
+        frame(7)
+        XCTAssertTrue(controller.isHolding)
+        XCTAssertEqual(radio.disconnects, 1)
     }
 
     func testTurningOffCancelsTheRequest() async throws {
