@@ -238,7 +238,8 @@ extension DirectWatchSingleLinkRadio {
         }
     }
 
-    var showsCollectionView: Bool { hasConfiguredRadio || showsLibreConnection }
+    var showsCollectionView: Bool { hasConfiguredRadio || showsLibreConnection || showsAutoHandover }
+    var showsAutoHandover: Bool { autoHandover.isEnabled || autoHandover.state == .unreadable }
 
     func readingStatus(at now: Date) -> DirectWatchReadingStatus {
         if let singleLink = singleLinkConnectionStatus(at: now) { return singleLink.readingStatus(at: now) }
@@ -410,11 +411,6 @@ extension DirectWatchSingleLinkRadio {
         }
         super.init()
         configuredRadio.attach(to: self)
-        HandoverSpikeWaiter.shared.journal = { [weak self] in self?.log($0) }
-        HandoverSpikeWaiter.shared.isCollecting = { [weak self] in
-            guard let self else { return false }
-            return self.activeSingleLink != nil || self.collectionIsEnabled || self.autoHandover.isEnabled
-        }
         connectAutoHandover()
         // Pausing collection holds both queues. A request already sent can still finish.
         self.uploadCoordinator.nightscoutUploader.collectionAllowsUpload = { [weak self] in
@@ -451,7 +447,7 @@ extension DirectWatchSingleLinkRadio {
         configuredRadio.applyConfiguration()
         if configuration == nil && isConfigured { status = TextsDirectWatch.suspendedCheckPhone }
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
-        log("Direct to Watch collector 11 launched, app build=\(build), pending=\(pendingCount), \(configuredRadio.recoveryDiagnostics)")
+        log("Direct to Watch collector 11 launched, app build=\(build), handover version \(DirectWatchAutoHandover.version), pending=\(pendingCount), \(configuredRadio.recoveryDiagnostics)")
         if isPaused {
             status = TextsDirectWatch.paused
             configuredRadio.restoreInactiveConnection()
@@ -1154,7 +1150,6 @@ extension DirectWatchSingleLinkRadio {
     func receiveAutoHandover(_ payload: [String: Any]) {
         guard let message = DirectWatchAutoHandover.PhoneMessage.decode(payload) else { return }
         let isNewer = message.mode.revision > autoHandover.saved?.record.mode.revision ?? 0
-        if isNewer, message.mode.isEnabled, canUseAutoHandover { HandoverSpikeWaiter.shared.disarm("Automatic handover turned on") }
         var received: DirectWatchAutoHandoverController.Settings?
         if canUseAutoHandover, message.mode.isEnabled,
            let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
@@ -1163,8 +1158,7 @@ extension DirectWatchSingleLinkRadio {
             uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
             received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment, uploadRevision: settings.nightscout.revision)
         }
-        // The identifier is only known for a sensor this Watch already met, by a manual handover or on the test screen.
-        let sensor = HandoverSpike.sensor
+        let sensor = DirectWatchAutoHandover.KnownSensor.load()
         autoHandover.receive(message, settings: received, knownPeripheralID: sensor?.uid == message.mode.sensorUID ? sensor?.peripheralID : nil,
                              isAllowed: canUseAutoHandover)
         if received != nil { uploadCoordinator.retryPendingUploads() }
@@ -1184,29 +1178,6 @@ extension DirectWatchSingleLinkRadio {
         if session.isReachable { session.sendMessage(payload, replyHandler: nil, errorHandler: nil) }
         else { session.transferUserInfo(payload) }
     }
-
-    #if DEBUG
-    /// Device test only: uses what an earlier manual handover left on the Watch. Returns the reason when that is not possible.
-    func turnOnAutoHandoverForTest() -> String? {
-        guard canUseAutoHandover else { return "Return collection to the iPhone first" }
-        guard let restart = try? readSingleLinkRestart(),
-              let profile = DirectWatchLibre2Profile.decode(restart.adoption, for: restart.id.standby.binding),
-              let sensor = HandoverSpike.sensor, sensor.uid == profile.sensorUID,
-              let minute = UInt16(exactly: sensor.age(at: .now)) else {
-            return "Collect one reading on the Watch with a manual handover first"
-        }
-        HandoverSpikeWaiter.shared.disarm("Automatic handover turned on")
-        let mode = DirectWatchAutoHandover.Mode(generation: UUID(), revision: Date().timeIntervalSince1970, isEnabled: true,
-                                                sensorUID: profile.sensorUID, profile: restart.adoption)
-        let anchor = DirectWatchAutoHandover.Anchor(sensorMinute: minute, receivedAt: sensor.startDate.addingTimeInterval(Double(minute) * 60))
-        let record = DirectWatchAutoHandover.WatchRecord(mode: mode, peripheralID: sensor.peripheralID, anchor: anchor)
-        guard autoHandover.turnOn(record, alerts: restart.settings?.alerts, adjustment: restart.watchCollectionAdjustment) else {
-            return "The state could not be saved"
-        }
-        requestNotificationAuthorization()
-        return nil
-    }
-    #endif
 
     // MARK: - App lifecycle
 

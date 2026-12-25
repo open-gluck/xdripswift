@@ -122,15 +122,16 @@ extension DirectWatchAutoHandover {
         return try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: data)
     }
 
-    /// Nil when the mode is off.
-    var status: String? {
-        if loadFailed { return "Automatic handover: off, its saved state could not be read" }
-        guard isEnabled, let record = saved?.record else { return nil }
-        guard record.canConnect, !isSensorUnknown else { return "Automatic handover: the Watch has not met this sensor yet" }
+    /// Nil when the mode was never used.
+    var state: Auto.WatchState? {
+        if loadFailed { return .unreadable }
+        guard let record = saved?.record else { return nil }
+        guard isEnabled else { return .off }
+        guard record.peripheralID != nil, !isSensorUnknown else { return .notMet }
         switch record.phase {
-        case .holding: return "Automatic handover: the Watch is collecting"
-        case .released: return "Automatic handover: released, the iPhone goes first"
-        case .waiting: return "Automatic handover: waiting for the sensor"
+        case .holding: return .holding
+        case .released: return .released
+        case .waiting: return .waiting
         }
     }
 
@@ -242,7 +243,7 @@ extension DirectWatchAutoHandover {
         // A request that is still being cancelled could connect once more.
         let isStopped = !isEnabled && saved?.mayHavePendingRequest != true
         return Auto.WatchReport(generation: mode.generation, revision: mode.revision, isEnabled: !isStopped,
-                                sensorUID: mode.sensorUID, lastNumber: lastNumber, status: status ?? "Automatic handover: off")
+                                sensorUID: mode.sensorUID, lastNumber: lastNumber, state: state ?? .off)
     }
 
     /// Keeps the revision of uploads that may still have to be delivered after the mode was turned off.

@@ -47,7 +47,7 @@ extension DirectWatchAutoHandover {
         func appended(to watchLog: Data) -> Data {
             guard !lines.isEmpty else { return watchLog }
             let watchLines = String(decoding: watchLog, as: UTF8.self).split(separator: "\n").map(String.init)
-            return DirectWatchLogReply.snapshot(lines: watchLines + ["--- iPhone side of the automatic handover ---"] + lines)
+            return DirectWatchLogReply.snapshot(lines: watchLines + ["--- iPhone side of the automatic handover, \(DirectWatchAutoHandover.build) ---"] + lines)
         }
     }
 }
@@ -61,6 +61,10 @@ extension DirectWatchAutoHandover {
         case unknown
         /// No Libre 2 sensor, or one that this mode cannot use.
         case unavailable
+    }
+
+    enum Status {
+        case manual, noSensor, notStarted, noAnswer, watchStopped, otherVersion, notMet, phoneHasSensor, watchHasSensor, searching, turningOff
     }
 
     private struct Saved: Codable, Equatable {
@@ -108,6 +112,29 @@ extension DirectWatchAutoHandover {
     var isActive: Bool { saved.mode?.isEnabled == true }
     var watchReport: Auto.WatchReport? { saved.watchReport.flatMap { $0.generation == saved.mode?.generation ? $0 : nil } }
 
+    /// The switch is only shown for a sensor that can use it, or to turn it off.
+    var isAvailable: Bool {
+        if isOn { return true }
+        if case .ready = readSensor() { return true }
+        return false
+    }
+
+    /// Nil when it is off and nothing is left to do.
+    var status: Status? {
+        guard isOn else { return numbers.current?.awaitsWatchOff == true ? .turningOff : nil }
+        guard let mode = saved.mode, mode.isEnabled else {
+            if isManualHandoverActive() { return .manual }
+            if case .ready = readSensor() { return .notStarted }
+            return .noSensor
+        }
+        guard let report = watchReport, report.revision == mode.revision else { return .noAnswer }
+        if report.version != Auto.version { return .otherVersion }
+        guard report.isEnabled else { return .watchStopped }
+        if report.state == .notMet { return .notMet }
+        if isConnected { return .phoneHasSensor }
+        return report.state == .holding ? .watchHasSensor : .searching
+    }
+
     // MARK: - Mode
 
     @discardableResult func setOn(_ isOn: Bool) -> Bool {
@@ -115,7 +142,7 @@ extension DirectWatchAutoHandover {
         var next = saved
         next.isOn = isOn
         guard save(next) else { return false }
-        write(isOn ? "turned on by the user" : "turned off by the user")
+        write(isOn ? "turned on by the user, \(Auto.build)" : "turned off by the user")
         refresh()
         return true
     }
@@ -229,13 +256,14 @@ extension DirectWatchAutoHandover {
             return
         }
         numbers.watchUsed(report.lastNumber, sensorUID: report.sensorUID)
-        if report.revision == mode.revision, !report.isEnabled, !mode.isEnabled,
+        // During a manual handover the number is part of what both devices agreed on. A later report confirms it again.
+        if report.revision == mode.revision, !report.isEnabled, !mode.isEnabled, !isManualHandoverActive(),
            let floor = numbers.watchIsOff(sensorUID: report.sensorUID, lastNumber: report.lastNumber) {
             raiseStockNumber(floor)
             write("the Watch confirmed that it stopped, stock unlock numbers continue above \(floor)")
         }
-        if report.status != saved.watchReport?.status || report.isEnabled != saved.watchReport?.isEnabled {
-            write("Watch says: \(report.status), last number \(report.lastNumber)")
+        if report.state != saved.watchReport?.state || report.version != saved.watchReport?.version {
+            write("Watch says: \(report.state.rawValue), last number \(report.lastNumber), handover version \(report.version)")
         }
         var next = saved
         next.watchReport = report

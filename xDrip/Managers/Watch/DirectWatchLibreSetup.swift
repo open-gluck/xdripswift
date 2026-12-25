@@ -51,7 +51,8 @@ enum DirectWatchLibreSetup {
                                 },
                                 syncOverride: { watchManager.singleLink.singleLinkSyncOverride(for: peripheralID) },
                                 setSyncBlocked: { watchManager.singleLink.setSingleLinkSyncBlocked($0, for: peripheralID) },
-                                cancelQueuedHandoff: { watchManager.singleLink.cancelQueuedHandoff(for: peripheralID) })
+                                cancelQueuedHandoff: { watchManager.singleLink.cancelQueuedHandoff(for: peripheralID) },
+                                autoHandover: isLibre3 ? nil : watchManager.autoHandover)
         ), readingStatus: .init(isEnabled: { readingStatus(.now) != .off }, at: readingStatus))
     }
 

@@ -215,7 +215,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertNil(controller.saved?.record.peripheralID)
         XCTAssertEqual(ended.count, 1)
         XCTAssertNil(radio.onEvent)
-        XCTAssertEqual(controller.status, "Automatic handover: the Watch has not met this sensor yet")
+        XCTAssertEqual(controller.state, .notMet)
     }
 
     func testUploadsKeepTheirSettingsAfterTheModeIsOffUntilTheyAreDone() throws {
@@ -531,7 +531,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         let controller = controller()
         XCTAssertTrue(controller.turnOn(try record(peripheralID: nil)))
         XCTAssertTrue(radios.isEmpty)
-        XCTAssertTrue(try XCTUnwrap(controller.status).contains("not met"))
+        XCTAssertEqual(controller.state, .notMet)
         XCTAssertTrue(logged("NOT MET"))
     }
 
@@ -542,7 +542,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         controller.launch(isAllowed: true)
         XCTAssertFalse(controller.isEnabled)
         XCTAssertTrue(radios.isEmpty)
-        XCTAssertNotNil(controller.status)
+        XCTAssertEqual(controller.state, .unreadable)
         XCTAssertTrue(logged("could not be read"))
     }
 }

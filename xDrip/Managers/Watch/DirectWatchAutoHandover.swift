@@ -11,6 +11,41 @@ import Foundation
 enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
+    /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
+    static let version = 5
+
+    static var build: String {
+        let info = Bundle.main.infoDictionary
+        return "handover version \(version), app \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    static func describe(_ error: Error?) -> String {
+        (error as NSError?).map { ", error \($0.domain)/\($0.code)" } ?? ""
+    }
+
+    /// The last Libre 2 sensor this Watch met. Each device has its own Bluetooth identifier for a sensor.
+    struct KnownSensor: Codable, Equatable {
+        private static let key = "directWatchAutoKnownSensor"
+        /// Where the test version kept it, with more fields.
+        private static let oldKey = "handoverSpike.sensor"
+
+        let uid: Data
+        let peripheralID: UUID
+
+        static func load(from defaults: UserDefaults = .standard) -> Self? {
+            if let data = defaults.data(forKey: key), let sensor = try? JSONDecoder().decode(Self.self, from: data) { return sensor }
+            guard let data = defaults.data(forKey: oldKey), let sensor = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+            sensor.save(to: defaults)
+            defaults.removeObject(forKey: oldKey)
+            return sensor
+        }
+
+        func save(to defaults: UserDefaults = .standard) {
+            guard let data = try? JSONEncoder().encode(self) else { return }
+            defaults.set(data, forKey: Self.key)
+        }
+    }
+
     /// All timings in one place. They are starting values, to be adjusted with real logs.
     enum Limits {
         /// How long the Watch keeps the sensor before a try, by number of failed tries, with recent news from the iPhone.
@@ -269,6 +304,12 @@ enum DirectWatchAutoHandover {
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
     }
 
+    enum WatchState: String, Codable {
+        case off, unreadable, waiting, holding, released
+        /// The Watch doesn't know the Bluetooth identifier of this sensor.
+        case notMet
+    }
+
     /// From the Watch, so that the iPhone knows whether the mode really runs there, or has really stopped.
     struct WatchReport: Codable, Equatable {
         static let key = "directWatchAutoReport"
@@ -278,7 +319,8 @@ enum DirectWatchAutoHandover {
         let isEnabled: Bool
         let sensorUID: Data
         let lastNumber: UInt16
-        let status: String
+        let state: WatchState
+        var version = DirectWatchAutoHandover.version
 
         var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key) }
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }

@@ -50,9 +50,10 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         try XCTUnwrap(Auto.PhoneMessage.decode(try XCTUnwrap(index.map { sent[$0] } ?? sent.last)))
     }
 
-    private func report(_ mode: Auto.Mode, isEnabled: Bool, number: UInt16 = 10_001, revision: Double? = nil) -> Auto.WatchReport {
+    private func report(_ mode: Auto.Mode, isEnabled: Bool, number: UInt16 = 10_001, revision: Double? = nil,
+                        state: Auto.WatchState? = nil, version: Int = Auto.version) -> Auto.WatchReport {
         .init(generation: mode.generation, revision: revision ?? mode.revision, isEnabled: isEnabled, sensorUID: mode.sensorUID,
-              lastNumber: number, status: "test")
+              lastNumber: number, state: state ?? (isEnabled ? .waiting : .off), version: version)
     }
 
     private func log() -> String { String(decoding: { phone().journal.appended(to: Data("watch\n".utf8)) }(), as: UTF8.self) }
@@ -204,13 +205,99 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertNil(phone.importableReadings([good], activeSensorID: "next", sensorStartDate: start))
     }
 
+    func testAManualHandoverStartsAboveEveryNumberAndTheIPhoneContinuesAboveIt() throws {
+        for returnsToAutomatic in [true, false] {
+            now = start
+            try? FileManager.default.removeItem(at: directory)
+            numbers = Auto.PhoneNumbers(directory: directory)
+            sent = []
+            stockNumber = 0
+            isManual = false
+            let phone = phone()
+            phone.setOn(true)
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            let mode = try message().mode
+            guard case .number(let first) = numbers.next(after: 300, sensorUID: uid, unlockCode: 42, at: at(1)) else { return XCTFail() }
+            // The Watch takes over and uses a higher number than the iPhone, which hasn't heard of it.
+            let watch = Auto.NumberStore(directory: directory.appendingPathComponent("watch"), sensorUID: uid, unlockCode: 42)
+            let anchor = Auto.Anchor(sensorMinute: 5_000, receivedAt: start)
+            let odd = try watch.reserve(anchor: anchor, at: at(20), device: .watch).get().number
+            XCTAssertGreaterThan(odd, first)
+
+            // The manual handover carries the iPhone's own count.
+            isManual = true
+            phone.refresh()
+            var profile = profile()
+            profile.unlockCounter = first
+            XCTAssertEqual(profile.startingCounter(reserved: odd), odd)
+            XCTAssertEqual(profile.startingCounter(reserved: nil), first)
+
+            // The report that automatic handover stopped must not change the count while it is being handed over.
+            let off = try message().mode
+            phone.receive(report(off, isEnabled: false, number: odd))
+            XCTAssertEqual(stockNumber, 0)
+            XCTAssertEqual(numbers.current?.awaitsWatchOff, true)
+
+            // The Watch counts on, and the return gives the iPhone that number.
+            let returned = odd + 5
+            isManual = false
+            now = at(21)
+            if returnsToAutomatic {
+                phone.refresh()
+                guard case .number(let next) = numbers.next(after: returned, sensorUID: uid, unlockCode: 42, at: now) else { return XCTFail() }
+                XCTAssertGreaterThan(next, returned)
+                XCTAssertEqual(next % 2, 0)
+            } else {
+                phone.setOn(false)
+                phone.receive(report(mode, isEnabled: false, number: returned, revision: off.revision))
+                XCTAssertNil(numbers.current)
+                XCTAssertEqual(stockNumber, returned)
+            }
+        }
+    }
+
+    func testTheStatusSaysWhoHasTheSensorAndWhatIsWrong() throws {
+        let phone = phone()
+        XCTAssertTrue(phone.isAvailable)
+        XCTAssertNil(phone.status)
+        phone.setOn(true)
+        let mode = try message().mode
+        XCTAssertEqual(phone.status, .noAnswer)
+        phone.receive(report(mode, isEnabled: true, state: .notMet))
+        XCTAssertEqual(phone.status, .notMet)
+        phone.receive(report(mode, isEnabled: true))
+        XCTAssertEqual(phone.status, .searching)
+        phone.handle(.frame(sensorMinute: 5_000))
+        XCTAssertEqual(phone.status, .phoneHasSensor)
+        phone.handle(.disconnected(""))
+        phone.receive(report(mode, isEnabled: true, state: .holding))
+        XCTAssertEqual(phone.status, .watchHasSensor)
+        phone.receive(report(mode, isEnabled: true, version: Auto.version - 1))
+        XCTAssertEqual(phone.status, .otherVersion)
+        phone.receive(report(mode, isEnabled: false))
+        XCTAssertEqual(phone.status, .watchStopped)
+        isManual = true
+        phone.refresh()
+        XCTAssertEqual(phone.status, .manual)
+        isManual = false
+        sensor = .unavailable
+        phone.refresh()
+        XCTAssertEqual(phone.status, .noSensor)
+        XCTAssertTrue(phone.isAvailable)
+        phone.setOn(false)
+        XCTAssertEqual(phone.status, .turningOff)
+        XCTAssertFalse(phone.isAvailable)
+        phone.receive(report(mode, isEnabled: false, revision: try message().mode.revision))
+        XCTAssertNil(phone.status)
+    }
+
     func testTheExportedLogShowsBothSidesWithTheIPhonesNumbers() {
         let phone = phone()
         phone.setOn(true)
         phone.handle(.unlock(10_002, previous: 10_000))
         phone.handle(.frame(sensorMinute: 5_001))
         let text = log()
-        XCTAssertTrue(text.hasPrefix("watch\n--- iPhone side of the automatic handover ---\n"))
+        XCTAssertTrue(text.hasPrefix("watch\n--- iPhone side of the automatic handover, handover version \(Auto.version), app "))
         XCTAssertTrue(text.contains("sending unlock number 10002 (previous 10000)"))
         XCTAssertTrue(text.contains("the iPhone has the sensor, sensor minute 5001"))
     }

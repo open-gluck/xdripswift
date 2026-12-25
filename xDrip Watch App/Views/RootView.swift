@@ -12,7 +12,6 @@ import Combine
 struct RootView: View {
     var onCollectedReadings: () -> Void = {}
     var onAlerts: () -> Void = {}
-    var onHandoverSpike: () -> Void = {}
     @EnvironmentObject var watchState: WatchStateModel
     @Environment(\.scenePhase) private var scenePhase
 
@@ -44,8 +43,7 @@ struct RootView: View {
                 .tag(WatchAppPage.bigNumber.rawValue)
 
             if watchState.watchCollectionViewAvailable {
-                DirectWatchCollectionView(collector: watchState.directWatchCollector, onCollectedReadings: onCollectedReadings, onAlerts: onAlerts,
-                                          onHandoverSpike: onHandoverSpike)
+                DirectWatchCollectionView(collector: watchState.directWatchCollector, onCollectedReadings: onCollectedReadings, onAlerts: onAlerts)
                     .tag(WatchAppPage.directWatch.rawValue)
             }
         }

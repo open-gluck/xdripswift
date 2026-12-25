@@ -30,7 +30,6 @@ struct DirectWatchCollectionView: View {
     // destinations: lazy page recreation would pop the child or hide its destination.
     let onCollectedReadings: () -> Void
     let onAlerts: () -> Void
-    let onHandoverSpike: () -> Void
     @State private var showsResetConfirmation = false
     @State private var resetTarget = ResetTarget.dualLink
     @State private var waitingForReset = false
@@ -38,13 +37,11 @@ struct DirectWatchCollectionView: View {
     @State private var logFeedback: Bool?
     @State private var resetFeedback: Bool?
 
-    init(collector: DirectWatchCollector, onCollectedReadings: @escaping () -> Void, onAlerts: @escaping () -> Void,
-         onHandoverSpike: @escaping () -> Void = {}) {
+    init(collector: DirectWatchCollector, onCollectedReadings: @escaping () -> Void, onAlerts: @escaping () -> Void) {
         self.collector = collector
         uploadCoordinator = collector.uploadCoordinator
         self.onCollectedReadings = onCollectedReadings
         self.onAlerts = onAlerts
-        self.onHandoverSpike = onHandoverSpike
     }
 
     private var availableReset: (target: ResetTarget, enabled: Bool)? {
@@ -149,7 +146,7 @@ struct DirectWatchCollectionView: View {
                                                                     isPaused: collector.isPaused),
                             sensorDetails: collector.connectionDetails
                         ))
-                    } else {
+                    } else if !collector.showsAutoHandover {
                         DirectWatchStatusBanner(isConfigured: collector.isConfigured,
                                                 isSuspended: collector.isConfigured, isPaused: collector.isPaused,
                                                 latestReadingAt: nil, lastConnectedAt: collector.lastConnectedAt,
@@ -166,8 +163,8 @@ struct DirectWatchCollectionView: View {
                             .foregroundStyle(.secondary)
                             .padding(.top, 6)
                     }
-                    if let status = collector.autoHandover.status {
-                        Text(status).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                    if let state = collector.autoHandover.state, state != .off {
+                        Text(TextsDirectWatch.autoHandoverOnWatch(state)).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
                     }
                     Divider().padding(.vertical, 9)
                     Button(action: onAlerts) {
@@ -178,11 +175,6 @@ struct DirectWatchCollectionView: View {
                     sectionHeader(TextsDirectWatch.diagnosis)
                     Button(action: onCollectedReadings) {
                         actionLabel(TextsDirectWatch.collectedReadings)
-                    }
-                    .buttonStyle(DirectWatchButtonStyle())
-                    .padding(.bottom, 6)
-                    Button(action: onHandoverSpike) {
-                        actionLabel("Handover spike")
                     }
                     .buttonStyle(DirectWatchButtonStyle())
                     .padding(.bottom, 6)

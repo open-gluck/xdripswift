@@ -512,9 +512,22 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
                                           isLinkEnabled: true, lastOwnReadingAt: start)
         let message = Auto.PhoneMessage(mode: mode(), anchor: anchor, evidence: evidence)
         XCTAssertEqual(Auto.PhoneMessage.decode(message.payload), message)
-        let report = Auto.WatchReport(generation: generation, revision: 2, isEnabled: false, sensorUID: uid, lastNumber: 10_001, status: "off")
+        let report = Auto.WatchReport(generation: generation, revision: 2, isEnabled: false, sensorUID: uid, lastNumber: 10_001, state: .off)
         XCTAssertEqual(Auto.WatchReport.decode(report.payload), report)
         XCTAssertNil(Auto.WatchReport.decode(message.payload))
+    }
+
+    func testTheSensorOfTheTestVersionStaysKnown() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertNil(Auto.KnownSensor.load(from: defaults))
+        struct Old: Encodable { let uid: Data; let peripheralID: UUID; let name: String?; let startDate: Date }
+        let id = UUID()
+        defaults.set(try JSONEncoder().encode(Old(uid: uid, peripheralID: id, name: "test", startDate: start)), forKey: "handoverSpike.sensor")
+        XCTAssertEqual(Auto.KnownSensor.load(from: defaults), .init(uid: uid, peripheralID: id))
+        XCTAssertNil(defaults.data(forKey: "handoverSpike.sensor"))
+        XCTAssertEqual(Auto.KnownSensor.load(from: defaults), .init(uid: uid, peripheralID: id))
     }
 
     // MARK: - Mode and storage

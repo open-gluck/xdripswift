@@ -235,7 +235,6 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     #endif
     override func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        HandoverSpike.bluetoothChanged(isOn: central.state == .poweredOn)
         #if os(iOS)
         DirectWatchAutoHandover.PhoneEvent.post(.bluetooth(isOn: central.state == .poweredOn))
         #endif
@@ -400,7 +399,6 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             disconnect()
             return
         }
-        HandoverSpike.unlockSent(next, previous: current, by: self)
 
         #if os(iOS)
         DirectWatchAutoHandover.PhoneEvent.post(.unlock(next, previous: current))
@@ -433,7 +431,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             return nil
         }
         #endif
-        return HandoverSpike.nextCounter(after: current, sensorUID: sensorUID)
+        return current + 1
     }
 
     func reserveNextUnlockCounter(_ counter: UInt16) -> Bool {
@@ -470,8 +468,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         if usesGen2 {
             resetGen2Connection()
         }
-        HandoverSpike.disconnected(error: error)
-        DirectWatchAutoHandover.PhoneEvent.post(.disconnected(error.map { ": \(($0 as NSError).domain)/\(($0 as NSError).code)" } ?? ""))
+        DirectWatchAutoHandover.PhoneEvent.post(.disconnected(DirectWatchAutoHandover.describe(error)))
         super.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
 
@@ -717,9 +714,12 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         do {
             let decryptedFrame = Data(try Libre2BLEUtilities.decryptBLE(sensorUID: sensorUID, data: encryptedFrame))
             if decryptedFrame.count > 41 {
-                HandoverSpike.frameReceived(sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID,
-                                            address: deviceAddress, name: deviceName, at: frameArrivalDate, by: self)
-                #if os(iOS)
+                #if os(watchOS)
+                if let id = deviceAddress.flatMap(UUID.init(uuidString:)) {
+                    let sensor = DirectWatchAutoHandover.KnownSensor(uid: sensorUID, peripheralID: id)
+                    if DirectWatchAutoHandover.KnownSensor.load() != sensor { sensor.save() }
+                }
+                #else
                 DirectWatchAutoHandover.PhoneNumbers.shared.frameReceived(
                     sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID, at: frameArrivalDate)
                 DirectWatchAutoHandover.PhoneEvent.post(.frame(sensorMinute: UInt16(decryptedFrame[40...41])))

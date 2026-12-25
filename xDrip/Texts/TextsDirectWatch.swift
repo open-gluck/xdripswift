@@ -273,6 +273,39 @@ enum TextsDirectWatch {
     static var readingReceived: String { text("directWatchReadingReceived", "Watch reading received") }
     static var noRecentReading: String { String(format: text("directWatchNoRecentReading", "%@: no recent reading"), title) }
     static var checkConnection: String { String(format: text("directWatchCheckConnection", "Open %@ on your Watch to check the connection."), title) }
+    static var autoHandover: String { text("directWatchAutoHandover", "Automatic Handover") }
+    static var autoHandoverAdvice: String { text("directWatchAutoHandoverAdvice", "The iPhone collects the readings. If it loses the sensor, the Watch takes over within minutes, and gives the sensor back when the iPhone can collect again.") }
+    static var autoHandoverNotSaved: String { text("directWatchAutoHandoverNotSaved", "The change could not be saved. Please try again.") }
+
+    static func autoHandoverOnWatch(_ state: DirectWatchAutoHandover.WatchState) -> String {
+        switch state {
+        case .off: text("directWatchAutoOff", "Automatic handover is off.")
+        case .unreadable: text("directWatchAutoUnreadable", "Automatic handover stopped, because its saved state could not be read. Turn it off and on again on the iPhone.")
+        case .notMet: text("directWatchAutoNotMet", "The Watch doesn't know this sensor yet. Switch to the Watch and back once by hand.")
+        case .waiting: text("directWatchAutoWaiting", "Automatic handover: ready to take over from the iPhone.")
+        case .holding: text("directWatchAutoHolding", "Automatic handover: the Watch is collecting.")
+        case .released: text("directWatchAutoReleased", "Automatic handover: waiting for the iPhone to take the sensor back.")
+        }
+    }
+
+    #if os(iOS)
+    static func autoHandoverOnPhone(_ status: DirectWatchAutoHandoverPhone.Status) -> String {
+        switch status {
+        case .manual: text("directWatchAutoPaused", "Paused until the iPhone has the sensor back from the manual switch.")
+        case .noSensor: text("directWatchAutoNoSensor", "Waiting for a usable Libre 2 sensor.")
+        case .notStarted: text("directWatchAutoNotStarted", "Automatic handover could not start. Turn it off and on again.")
+        case .noAnswer: text("directWatchAutoNoAnswer", "Waiting for the Watch. Open xDrip on it once.")
+        case .watchStopped: text("directWatchAutoWatchStopped", "The Watch stopped the automatic handover. Turn it off and on again.")
+        case .otherVersion: text("directWatchAutoOtherVersion", "The Watch app is a different version. Install it again from the iPhone.")
+        case .notMet: autoHandoverOnWatch(.notMet)
+        case .phoneHasSensor: text("directWatchAutoPhoneHas", "The iPhone has the sensor. The Watch is ready to take over.")
+        case .watchHasSensor: text("directWatchAutoWatchHas", "The Watch has the sensor.")
+        case .searching: text("directWatchAutoSearching", "Waiting for the sensor.")
+        case .turningOff: text("directWatchAutoTurningOff", "Off. Waiting for the Watch to confirm.")
+        }
+    }
+    #endif
+
     static var lowGlucose: String { String(format: text("directWatchLowGlucose", "%@: low glucose"), title) }
     static var urgentLowGlucose: String { String(format: text("directWatchUrgentLowGlucose", "%@: urgent low glucose"), title) }
     static var exportFailedFormat: String { text("directWatchExportFailedFormat", "Cannot export Watch log: %@") }

@@ -483,7 +483,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         enqueueBgReadingReplacements(bgReadingsToReplace, deletions: bgReadingTimeStampsToDelete, blocksDirectLiveUpload: blocksDirectLiveUpload)
     }
 
-    /// Recovered sensor readings can arrive after the normal upload cursor has passed them.
     /// Readings the Watch collected before the newest uploaded one. The normal upload continues after that one and would skip them.
     func uploadLateWatchReadings(_ readings: [BgReading]) {
         guard let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading else { return }
@@ -496,6 +495,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             timeStampLastProcessedBgReading: oldest.timeStamp.addingTimeInterval(-minutes * 60)))
     }
 
+    /// Recovered sensor readings can arrive after the normal upload cursor has passed them.
     func uploadRecoveredDexcomReadings(_ readings: [BgReading]) {
         guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil,
               UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil,

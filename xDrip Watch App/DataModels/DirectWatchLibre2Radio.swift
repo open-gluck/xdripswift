@@ -94,7 +94,7 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
         defaults.librePatchInfo = profile.patchInfo
         defaults.libreActiveSensorUnlockCode = profile.unlockCode
         // Keep the reservation if watchOS interrupted the same sensor's previous grant.
-        defaults.libreActiveSensorUnlockCount = max(profile.unlockCounter, Self.reservedCounter(for: profile) ?? 0)
+        defaults.libreActiveSensorUnlockCount = profile.startingCounter(reserved: Self.reservedCounter(for: profile))
         defaults.libre1DerivedAlgorithmParameters = profile.parameters
         startTransmitter(peripheralID: nil)
     }
@@ -143,7 +143,6 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
 
     private func startTransmitter(peripheralID: UUID?) {
         hasLoggedDecodedCallback = false
-        HandoverSpikeWaiter.shared.disarm("Watch collection started")
         if let automaticAnchor {
             transmitter = DirectWatchAutoHandoverTransmitter(peripheralID: peripheralID, profile: profile, anchor: automaticAnchor, radio: self, log: log)
             return
@@ -577,7 +576,7 @@ extension DirectWatchLibre2Radio: DirectWatchAutoHandoverRadio {
         defaults.libreSensorUID = profile.sensorUID
         defaults.librePatchInfo = profile.patchInfo
         defaults.libreActiveSensorUnlockCode = profile.unlockCode
-        defaults.libreActiveSensorUnlockCount = max(current, profile.unlockCounter, Self.reservedCounter(for: profile) ?? 0)
+        defaults.libreActiveSensorUnlockCount = max(current, profile.startingCounter(reserved: Self.reservedCounter(for: profile)))
         defaults.libre1DerivedAlgorithmParameters = profile.parameters
     }
 
@@ -668,14 +667,14 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
     }
 
     override func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        report(.failed(HandoverSpike.describe(error)))
+        report(.failed(DirectWatchAutoHandover.describe(error)))
         super.centralManager(central, didFailToConnect: peripheral, error: error)
     }
 
     override func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         hasFoundCharacteristics = false
         // Before the stock class asks for a new connection, which is reported after this.
-        report(.disconnected(HandoverSpike.describe(error)))
+        report(.disconnected(DirectWatchAutoHandover.describe(error)))
         super.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
     }
 
