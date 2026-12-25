@@ -915,8 +915,9 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
     /// The same settings for the automatic handover. The revision stays, so equal data means that nothing changed.
     @MainActor func automaticHandoverSettings(for binding: DirectWatchPolicyControls.Binding) -> Data? {
         if UserDefaults.standard.double(forKey: DirectWatchSettings.revisionKey) <= 0 { DirectWatchSettings.advanceRevision() }
-        let settings = Self.makeSettings(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
+        var settings = Self.makeSettings(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
                                          phoneSyncDisabled: false, watchCollectionAdjustment: readWatchCollectionAdjustment?(binding))
+        settings.uploadSpacing = Self.uploadSpacing()
         guard settings.isValid else { return nil }
         return try? DirectWatchConfigurationSender.encoder().encode(settings)
     }
@@ -924,6 +925,13 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
     @MainActor func automaticHandoverEssentials(for binding: DirectWatchPolicyControls.Binding) -> DirectWatchAutoHandover.EssentialSettings {
         .init(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
               adjustment: readWatchCollectionAdjustment?(binding))
+    }
+
+    static func uploadSpacing(_ defaults: UserDefaults = .standard) -> DirectWatchUploadSpacing {
+        .init(nightscoutMinutes: defaults.storeFrequentReadingsInNightscout && !defaults.useFiveMinuteReadings
+                ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes,
+              dexcomShareMinutes: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes,
+              phoneChooses: defaults.useFiveMinuteReadings)
     }
 
     /// One place for manual and automatic handovers, so that both upload to the same services.

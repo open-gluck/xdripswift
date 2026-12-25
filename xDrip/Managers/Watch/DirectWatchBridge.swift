@@ -303,6 +303,28 @@ enum DirectWatchUploadService: String, Codable, CaseIterable {
     case dexcomShare
 }
 
+/// How a service copes with two devices that can both have the same reading during an automatic handover. Only a live reading
+/// has the same time on both. History doesn't, so only the iPhone uploads it.
+enum DirectWatchUploadRule {
+    /// The service keeps one copy of the same time. The Watch gives back what it could not send, and the iPhone sends it,
+    /// also when an answer was lost.
+    case bothMaySend
+    /// The Watch keeps a reading once it has queued it, however long it takes.
+    case exactlyOneSends
+
+    /// Nightscout replaces an entry with the same time and type. Dexcom Share reports the same second as a duplicate, which
+    /// nobody has tested with two devices.
+    static let standard: [DirectWatchUploadService: Self] = [.nightscout: .bothMaySend, .dexcomShare: .bothMaySend]
+}
+
+/// Which readings of an automatic handover are uploaded. The iPhone decides it, and the Watch follows it.
+struct DirectWatchUploadSpacing: Codable, Equatable {
+    let nightscoutMinutes: Double
+    let dexcomShareMinutes: Double
+    /// With five-minute readings, the iPhone uploads the ones it shows, so it needs all others back.
+    let phoneChooses: Bool
+}
+
 struct DirectWatchUploadRow: Identifiable {
     enum Status {
         case enabled, paused, disabled

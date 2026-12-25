@@ -62,6 +62,7 @@ extension DirectWatchAutoHandover {
         var adjustment: WatchCollectionAdjustment?
         /// Names the upload settings that belong to this mode. The settings themselves are kept by the uploaders.
         var uploadRevision: Double?
+        var uploadSpacing: DirectWatchUploadSpacing?
         /// When the iPhone wrote the alerts and the adjustment. They can arrive without the upload settings.
         var alertsAt: Date?
         /// When the iPhone wrote all settings. Nil while this sensor has none of its own.
@@ -73,6 +74,7 @@ extension DirectWatchAutoHandover {
         var alerts: Alerts?
         var adjustment: WatchCollectionAdjustment?
         var uploadRevision: Double?
+        var uploadSpacing: DirectWatchUploadSpacing?
         /// False for only the alerts and the adjustment.
         var isComplete = true
     }
@@ -225,6 +227,8 @@ extension DirectWatchAutoHandover {
         // Also when the link was lost, because its period is still open.
         let episode = next.record.episode
         next.record.turnOff()
+        // The readings that wait are given back to the iPhone.
+        next.uploadRevision = nil
         // Stop also when this cannot be saved. The next launch then starts again.
         keep(next)
         recheck?.cancel()
@@ -339,6 +343,7 @@ extension DirectWatchAutoHandover {
             next.alertsAt = message.sentAt
         }
         next.uploadRevision = settings.uploadRevision ?? next.uploadRevision
+        next.uploadSpacing = settings.uploadSpacing ?? next.uploadSpacing
         if settings.isComplete { next.settingsAt = message.sentAt }
         return next
     }
@@ -389,13 +394,6 @@ extension DirectWatchAutoHandover {
         guard var next = saved, next.uploadRevision != nil else { return }
         next.uploadRevision = nil
         keep(next)
-    }
-
-    /// Keeps the revision of uploads that may still have to be delivered after the mode was turned off.
-    func uploadsFinished() {
-        guard !isEnabled, var next = saved, next.uploadRevision != nil else { return }
-        next.uploadRevision = nil
-        _ = save(next)
     }
 
     private func startRadio() {

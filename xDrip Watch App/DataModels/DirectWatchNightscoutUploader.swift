@@ -238,6 +238,19 @@ import Security
         if !isUploading { scheduleRetry() }
     }
 
+    /// The iPhone has saved these readings and uploads the ones that were not sent. A request that is running may still finish.
+    func giveBack(_ ids: Set<String>) {
+        let waiting = ids.filter { store.deliveries[$0].map { $0.uploadedAt == nil } == true }
+        guard !waiting.isEmpty else { return }
+        for id in waiting { store.deliveries.removeValue(forKey: id) }
+        if store.deliveries.values.allSatisfy({ $0.error == nil || $0.uploadedAt != nil }) { store.lastError = nil }
+        _ = save()
+        publish()
+    }
+
+    /// Not before `date`, because the iPhone may take over the reading at once.
+    func holdDelivery(_ id: String, until date: Date) { store.deliveries[id]?.retryAt = date }
+
     func readingStatus(forId id: String) -> DirectWatchServiceReadingStatus {
         guard let delivery = store.deliveries[id] else { return isReady ? .notTracked : .disabled }
         if delivery.uploadedAt != nil { return .uploaded }

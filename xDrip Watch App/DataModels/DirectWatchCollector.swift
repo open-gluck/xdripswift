@@ -188,7 +188,6 @@ extension DirectWatchSingleLinkRadio {
                   let revision = activeSingleLink.settings?.revision else { return [] }
             return activeSingleLink.radio.uploadServices.intersection(uploadCoordinator.singleLinkReadyServices(revision: revision))
         }
-        // Also after the mode was turned off, for readings the iPhone leaves to the Watch.
         if canUseAutoHandover, let revision = autoHandover.saved?.uploadRevision {
             guard uploadCoordinator.cloudUploadEnabled else { return [] }
             return DirectWatchLibre2Profile.uploadServices.intersection(uploadCoordinator.singleLinkReadyServices(revision: revision))
@@ -1041,7 +1040,6 @@ extension DirectWatchSingleLinkRadio {
             && receivedNightscout?.revision == revision
         let nightscout = !isReturnedSetup || hasReturnedSettings ? receivedNightscout : nil
         // Without a Dexcom setup, the general message says that uploads are off. The automatic mode has its own settings.
-        if !autoHandover.isEnabled, autoHandover.saved?.uploadRevision != nil, !uploadCoordinator.hasPendingUploads { autoHandover.uploadsFinished() }
         let uploadSettings = DirectWatchAutoHandover.GeneralUploadSettings(
             isEnabled: enabled, isAllowed: payload[DirectWatchUploadSettings.allowedKey] as? Bool,
             isForReturnedGrant: hasReturnedSettings && !autoHandover.isEnabled, revision: revision,
@@ -1238,10 +1236,7 @@ extension DirectWatchSingleLinkRadio {
         guard storedReading(withID: incoming.id) == nil else { return true }
         var reading = incoming
         reading.watchAdjustment = autoHandover.saved?.adjustment?.result(for: reading)
-        // The iPhone can have this history as well. It uploads what it receives from the Watch.
-        let isFromBefore = reading.isWatchBackfill && autoHandover.saved?.record.uploadsSince.map { reading.timeStamp < $0 } != false
-        return storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false,
-                               services: isFromBefore ? [] : nil) { [self] in
+        return storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false) { [self] in
             DirectWatchCollectionSession.updateSingleLink(&collectionSessions, grantGeneration: episode, collecting: true, now: .now)
             trimCollectionSessions()
         }
@@ -1272,7 +1267,8 @@ extension DirectWatchSingleLinkRadio {
             let isComplete = settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0
             if isComplete { uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true) }
             received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment,
-                             uploadRevision: isComplete ? settings.nightscout.revision : nil, isComplete: isComplete)
+                             uploadRevision: isComplete ? settings.nightscout.revision : nil,
+                             uploadSpacing: settings.uploadSpacing, isComplete: isComplete)
         } else if let essentials = DirectWatchAutoHandover.EssentialSettings.decode(payload) {
             received = .init(alerts: essentials.alerts, adjustment: essentials.adjustment, isComplete: false)
         }
@@ -1281,7 +1277,8 @@ extension DirectWatchSingleLinkRadio {
                              isAllowed: autoHandoverPermission)
         autoHandover.check("message")
         if received != nil { uploadCoordinator.retryPendingUploads() }
-        if autoHandover.isEnabled { requestNotificationAuthorization() }
+        // Without the mode, the Watch has no permission of its own to upload. The readings still reach the iPhone.
+        if autoHandover.isEnabled { requestNotificationAuthorization() } else { giveBackUploads() }
         if DirectWatchAutoHandover.answersWithReport(isNewer: isNewer, isEnabled: message.mode.isEnabled, from: previousState, to: autoHandover.state) {
             sendAutoHandoverReport()
         }
@@ -1747,26 +1744,32 @@ extension DirectWatchSingleLinkRadio {
 
     @discardableResult private func storeAndDeliver(_ incoming: DirectWatchBgReading, collectionSessionId: UUID?,
                                                     alerts: GrantSettings.Alerts?, phoneSyncDisabled: Bool,
-                                                    services: Set<DirectWatchUploadService>? = nil,
                                                     updateSession: () -> Void) -> Bool {
         var reading = incoming
         reading.collectionSessionId = collectionSessionId
         let phoneReachable = WCSession.default.activationState == .activated && WCSession.default.isReachable
-        let ownership = uploadCoordinator.stageReading(reading, alongside: readings,
-            phoneReachable: phoneReachable, phoneSyncDisabled: phoneSyncDisabled, services: services ?? stagingUploadServices)
+        let isAutomatic = reading.isAutomatic == true
+        let ownership = isAutomatic
+            ? uploadCoordinator.stageAutomaticReading(reading, alongside: readings, phoneReachable: phoneReachable,
+                                                      services: stagingUploadServices, spacing: autoHandover.saved?.uploadSpacing)
+            : uploadCoordinator.stageReading(reading, alongside: readings,
+                phoneReachable: phoneReachable, phoneSyncDisabled: phoneSyncDisabled, services: stagingUploadServices)
         reading.watchNightscoutOwned = ownership.nightscout
         reading.watchDexcomShareOwned = ownership.dexcomShare
         guard commit(reading, updateSession: updateSession) else {
             clearNotifications(ConstantsDirectWatch.notificationIDs)
             return false
         }
-        if ownership.nightscout || ownership.dexcomShare {
+        if isAutomatic || ownership.nightscout || ownership.dexcomShare {
             uploadCoordinator.reconcileStagedReadings(in: [reading])
             uploadCoordinator.retryPendingUploads()
         }
         let nightscout = uploadCoordinator.nightscoutUploader
         let share = uploadCoordinator.dexcomShareUploader
-        log("Cloud upload route: measuredAt=\(reading.timeStamp.ISO8601Format()), iPhoneReachable=\(phoneReachable), phoneSyncDisabled=\(phoneSyncDisabled), enabled=\(uploadCoordinator.cloudUploadEnabled), Nightscout(queued=\(ownership.nightscout), ready=\(nightscout.isReady), scheduleActive=\(nightscout.scheduleIsActive), pending=\(nightscout.pendingCount)), DexcomShare(queued=\(ownership.dexcomShare), ready=\(share.isReady), scheduleActive=\(share.scheduleIsActive), pending=\(share.pendingCount))")
+        // For an automatic reading, the ownership only says that it is left out.
+        let queued = isAutomatic ? DirectWatchUploadOwnership(nightscout: nightscout.readingStatus(forId: reading.id) == .pending,
+                                                              dexcomShare: share.readingStatus(forId: reading.id) == .pending) : ownership
+        log("Cloud upload route: measuredAt=\(reading.timeStamp.ISO8601Format()), iPhoneReachable=\(phoneReachable), phoneSyncDisabled=\(phoneSyncDisabled), enabled=\(uploadCoordinator.cloudUploadEnabled), Nightscout(queued=\(queued.nightscout), ready=\(nightscout.isReady), scheduleActive=\(nightscout.scheduleIsActive), pending=\(nightscout.pendingCount)), DexcomShare(queued=\(queued.dexcomShare), ready=\(share.isReady), scheduleActive=\(share.scheduleIsActive), pending=\(share.pendingCount))")
         reportStoredReading(reading)
         updateMissedReadingNotification()
         let now = Date()
@@ -1811,7 +1814,7 @@ extension DirectWatchSingleLinkRadio {
         pendingIDs.insert(reading.id)
         readings.removeAll { $0.timeStamp < Date().addingTimeInterval(-ConstantsDirectWatch.localReadingRetention) && !pendingIDs.contains($0.id) }
         guard save() else {
-            if reading.watchNightscoutOwned == true || reading.watchDexcomShareOwned == true {
+            if reading.isAutomatic == true || reading.watchNightscoutOwned == true || reading.watchDexcomShareOwned == true {
                 uploadCoordinator.reconcileStagedReadings(in: [])
             }
             readings = previousReadings
@@ -1929,7 +1932,7 @@ extension DirectWatchSingleLinkRadio {
         // Select the latest in this collection scope before checking whether it is still pending.
         let latest = currentReadings().first { grantGeneration == nil || $0.collectionSessionId == grantGeneration }
         guard let reading = latest, pendingIDs.contains(reading.id), reading.id != lastReadingContextSubmissionID,
-              let data = DirectWatchBgReading.encodeSyncBatch([reading]) else { return }
+              let data = encodeForPhone([reading]) else { return }
         let readingID = reading.id
         readingContextInFlight = true
         let complete: @MainActor @Sendable (Bool) -> Void = { [weak self] submitted in
@@ -2016,10 +2019,14 @@ extension DirectWatchSingleLinkRadio {
         let batch = DirectWatchSingleLinkPolicy.pendingSyncBatch(
             readings, pendingIDs: pendingIDs, deferredIDs: Set(deferredSyncReadingIDs.keys), preferredSensorID: sensorID, now: now
         )
-        guard !batch.isEmpty, let data = DirectWatchBgReading.encodeSyncBatch(batch) else { return nil }
+        guard !batch.isEmpty, let data = encodeForPhone(batch) else { return nil }
         let payload: [String: Any] = ["directWatchReadings": data, "directWatchWantsBatchFeedback": true]
         return (batch.count, payload.merging(connectionEventPayload, uniquingKeysWith: { _, new in new })
             .merging(autoHandoverReport, uniquingKeysWith: { _, new in new }))
+    }
+
+    private func encodeForPhone(_ readings: some Sequence<DirectWatchBgReading>) -> Data? {
+        DirectWatchBgReading.encodeSyncBatch(readings.map { uploadCoordinator.forPhone($0, spacing: autoHandover.saved?.uploadSpacing) })
     }
 
     private func queuePendingBatch() {
@@ -2047,10 +2054,15 @@ extension DirectWatchSingleLinkRadio {
         pendingIDs.subtract(ids)
         guard pendingIDs != previous else { return }
         if save() {
+            giveBackUploads(previous.subtracting(pendingIDs))
             scheduleDeferredSyncRetry()
             log("Phone acknowledged \(ids.count) readings, pending=\(pendingCount)")
             if pendingCount > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 6) { self.sync() } }
         } else { pendingIDs = previous }
+    }
+
+    private func giveBackUploads(_ ids: Set<String>? = nil) {
+        uploadCoordinator.giveBack(Set(readings.lazy.filter { $0.isAutomatic == true && ids?.contains($0.id) != false }.map(\.id)))
     }
 
     /// The iPhone will never accept these. They stay in the Watch's own history.

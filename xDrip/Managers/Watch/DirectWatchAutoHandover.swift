@@ -852,11 +852,6 @@ enum DirectWatchAutoHandover {
             }
         }
 
-        /// Readings from before this can also be on the iPhone, which then uploads them.
-        var uploadsSince: Date? {
-            holdStartedAt.map { max($0, connectedAt ?? $0) }
-        }
-
         /// The last reading of this Watch, until the iPhone reports a newer one of its own. A release or a lost link
         /// doesn't change it, because the iPhone may not have the sensor yet.
         var lastReadingWithoutSuccessor: Date? {

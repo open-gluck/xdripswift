@@ -950,17 +950,6 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(DirectWatchBgReading.self, from: JSONEncoder().encode(reading)).isAutomatic)
     }
 
-    func testHistoryFromBeforeTheTakeoverIsLeftToTheIPhoneToUpload() {
-        var record = record()
-        _ = record.connected(at: at(10))
-        read(&record, 10)
-        XCTAssertEqual(record.uploadsSince, at(10))
-        record.linkLost()
-        XCTAssertEqual(record.connected(at: at(14)), .expected)
-        read(&record, 14)
-        XCTAssertEqual(record.uploadsSince, at(14), "the iPhone may have collected during the drop")
-    }
-
     func testMessagesSurviveTheTrip() throws {
         let evidence = Auto.PhoneEvidence(generation: generation, sensorUID: uid, measuredAt: start, isBluetoothOn: true,
                                           isLinkEnabled: true, lastOwnReadingAt: start)

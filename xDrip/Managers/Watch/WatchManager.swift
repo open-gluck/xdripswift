@@ -41,6 +41,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         .uploadReadingstoDexcomShare, .dexcomShareAccountName, .dexcomSharePassword, .dexcomShareUploadSerialNumber,
         .useUSDexcomShareurl, .dexcomShareUploadUseSchedule, .dexcomShareUploadSchedule, .isMaster, .bloodGlucoseUnitIsMgDl
     ]
+    /// They change how often the Watch uploads during an automatic handover.
+    private static let uploadSpacingKeys: [UserDefaults.Key] = [.storeFrequentReadingsInNightscout, .useFiveMinuteReadings]
     private var directWatchConfigurationSendScheduled = false
     private var directWatchConfigurationHasPublished = false
     @MainActor private var lastPublishedLibreStandbyGeneration: String?
@@ -166,7 +168,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         // add observer to sync to the watch once the device status was updated
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.nightscoutDeviceStatusWasUpdated.rawValue, options: .new, context: nil)
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.activeSensorTransmitterId.rawValue, options: .new, context: nil)
-        for key in Self.directWatchUploadSettingsKeys {
+        for key in Self.directWatchUploadSettingsKeys + Self.uploadSpacingKeys {
             UserDefaults.standard.addObserver(self, forKeyPath: key.rawValue, options: .new, context: nil)
         }
 
@@ -1009,7 +1011,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
 
     deinit {
         directWatchObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        for key in Self.directWatchUploadSettingsKeys {
+        for key in Self.directWatchUploadSettingsKeys + Self.uploadSpacingKeys {
             UserDefaults.standard.removeObserver(self, forKeyPath: key.rawValue)
         }
         UserDefaults.standard.removeObserver(self, forKeyPath: UserDefaults.Key.nightscoutDeviceStatusWasUpdated.rawValue)

@@ -24,10 +24,13 @@ import Foundation
 
     let nightscoutUploader: DirectWatchNightscoutUploader
     let dexcomShareUploader: DirectWatchDexcomShareUploader
+    private let rules: [DirectWatchUploadService: DirectWatchUploadRule]
     @Published private(set) var cloudUploadEnabled = false
 
     init(nightscoutUploader: DirectWatchNightscoutUploader? = nil,
-         dexcomShareUploader: DirectWatchDexcomShareUploader? = nil) {
+         dexcomShareUploader: DirectWatchDexcomShareUploader? = nil,
+         rules: [DirectWatchUploadService: DirectWatchUploadRule] = DirectWatchUploadRule.standard) {
+        self.rules = rules
         let nightscoutUploader = nightscoutUploader ?? DirectWatchNightscoutUploader()
         let dexcomShareUploader = dexcomShareUploader ?? DirectWatchDexcomShareUploader()
         self.nightscoutUploader = nightscoutUploader
@@ -43,12 +46,6 @@ import Foundation
     var statusPayload: [String: Any] {
         [DirectWatchUploadSettings.statusKey: nightscoutUploader.statusPayload
             .merging(dexcomShareUploader.statusPayload, uniquingKeysWith: { _, new in new })]
-    }
-
-    /// Read from the status, so that it covers every service that reports one.
-    var hasPendingUploads: Bool {
-        let services = statusPayload[DirectWatchUploadSettings.statusKey] as? [String: Any] ?? [:]
-        return services.values.contains { (($0 as? [String: Any])?["pending"] as? Int ?? 0) > 0 }
     }
 
     func setupRows(for services: [DirectWatchUploadService], collectionAllowsUpload: Bool, isPaused: Bool) -> [DirectWatchUploadRow] {
@@ -172,10 +169,69 @@ import Foundation
         return DirectWatchUploadOwnership(nightscout: nightscout, dexcomShare: dexcomShare)
     }
 
-    // Only the matching ownership flag can confirm a staged upload after a restart.
+    // Only the matching ownership flag can confirm a staged upload after a restart. An automatic reading has none.
     func reconcileStagedReadings(in readings: [DirectWatchBgReading]) {
-        nightscoutUploader.reconcileStagedReadings(committedIDs: Set(readings.lazy.filter { $0.watchNightscoutOwned == true }.map(\.id)))
-        dexcomShareUploader.reconcileStagedReadings(committedIDs: Set(readings.lazy.filter { $0.watchDexcomShareOwned == true }.map(\.id)))
+        nightscoutUploader.reconcileStagedReadings(committedIDs: Set(readings.lazy.filter { $0.watchNightscoutOwned == true || $0.isAutomatic == true }.map(\.id)))
+        dexcomShareUploader.reconcileStagedReadings(committedIDs: Set(readings.lazy.filter { $0.watchDexcomShareOwned == true || $0.isAutomatic == true }.map(\.id)))
+    }
+
+    // MARK: - Automatic handover
+
+    /// Queues a live reading, until the iPhone confirms that it has it. The result marks the services for which the reading is
+    /// left out, because it is too close to another one. While the iPhone answers, it is faster than `phoneAnswerTime`.
+    func stageAutomaticReading(_ reading: DirectWatchBgReading, alongside readings: [DirectWatchBgReading], phoneReachable: Bool,
+                               services: Set<DirectWatchUploadService>, spacing: DirectWatchUploadSpacing?, now: Date = .now) -> DirectWatchUploadOwnership {
+        func isLeftOut(_ flag: KeyPath<DirectWatchBgReading, Bool?>, _ minutes: Double?) -> Bool {
+            guard let minutes else { return false }
+            return readings.contains {
+                $0.isAutomatic == true && $0[keyPath: flag] != true && $0.physicalSensorSessionId == reading.physicalSensorSessionId
+                    && abs($0.timeStamp.timeIntervalSince(reading.timeStamp)) < minutes * 60
+            }
+        }
+        let leftOut = DirectWatchUploadOwnership(nightscout: isLeftOut(\.watchNightscoutOwned, spacing?.nightscoutMinutes),
+                                                 dexcomShare: isLeftOut(\.watchDexcomShareOwned, spacing?.dexcomShareMinutes))
+        // The iPhone can have the same history with other times.
+        guard !reading.isWatchBackfill else { return leftOut }
+        let collectedAt = reading.watchCollectedAt ?? .distantPast
+        let previous: () -> DirectWatchBgReading? = {
+            readings.first { $0.timeStamp < reading.timeStamp && $0.physicalSensorSessionId == reading.physicalSensorSessionId }
+        }
+        func mayQueue(_ service: DirectWatchUploadService) -> Bool {
+            services.contains(service) && (rules[service] == .bothMaySend || !phoneReachable)
+        }
+        let answerBy = phoneReachable ? now.addingTimeInterval(Self.phoneAnswerTime) : nil
+        if !leftOut.nightscout, mayQueue(.nightscout),
+           nightscoutUploader.shouldOwnNewReading(collectedAt: collectedAt, phoneReachable: false, phoneSyncDisabled: false),
+           nightscoutUploader.stageReading(reading, previous: previous), let answerBy {
+            nightscoutUploader.holdDelivery(reading.id, until: answerBy)
+        }
+        if !leftOut.dexcomShare, mayQueue(.dexcomShare),
+           dexcomShareUploader.shouldOwnNewReading(collectedAt: collectedAt, phoneReachable: false, phoneSyncDisabled: false),
+           dexcomShareUploader.stageReading(reading, previous: previous), let answerBy {
+            dexcomShareUploader.holdDelivery(reading.id, until: answerBy)
+        }
+        return leftOut
+    }
+
+    private static let phoneAnswerTime: TimeInterval = 45
+
+    /// The reading as the iPhone gets it. For each service it says whether the iPhone has nothing more to do.
+    func forPhone(_ reading: DirectWatchBgReading, spacing: DirectWatchUploadSpacing?) -> DirectWatchBgReading {
+        guard reading.isAutomatic == true else { return reading }
+        func isDone(_ service: DirectWatchUploadService, _ status: DirectWatchServiceReadingStatus, _ isLeftOut: Bool?) -> Bool {
+            if isLeftOut == true { return spacing?.phoneChooses != true }
+            return status == .uploaded || (rules[service] == .exactlyOneSends && [.pending, .error].contains(status))
+        }
+        var reading = reading
+        reading.watchNightscoutOwned = isDone(.nightscout, nightscoutUploader.readingStatus(forId: reading.id), reading.watchNightscoutOwned)
+        reading.watchDexcomShareOwned = isDone(.dexcomShare, dexcomShareUploader.readingStatus(forId: reading.id), reading.watchDexcomShareOwned)
+        return reading
+    }
+
+    /// The iPhone has saved these automatic readings, so it uploads what was not sent.
+    func giveBack(_ ids: Set<String>) {
+        if rules[.nightscout] == .bothMaySend { nightscoutUploader.giveBack(ids) }
+        if rules[.dexcomShare] == .bothMaySend { dexcomShareUploader.giveBack(ids) }
     }
 
     func retryPendingUploads() {
