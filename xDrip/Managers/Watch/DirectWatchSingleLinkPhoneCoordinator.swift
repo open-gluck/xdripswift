@@ -908,25 +908,28 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
     @MainActor private func makeSingleLinkGrantSettings(for id: DirectWatchPolicyControls.Grant.ID,
                                                         watchCollectionAdjustment: WatchCollectionAdjustment? = nil) -> DirectWatchMessages.GrantRequest.Settings {
         DirectWatchSettings.advanceRevision()
-        return makeSettings(phoneSyncDisabled: singleLinkSyncBlockedGrant == id, watchCollectionAdjustment: watchCollectionAdjustment)
+        return Self.makeSettings(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
+                                 phoneSyncDisabled: singleLinkSyncBlockedGrant == id, watchCollectionAdjustment: watchCollectionAdjustment)
     }
 
     /// The same settings for the automatic handover. The revision stays, so equal data means that nothing changed.
     @MainActor func automaticHandoverSettings(for binding: DirectWatchPolicyControls.Binding) -> Data? {
         if UserDefaults.standard.double(forKey: DirectWatchSettings.revisionKey) <= 0 { DirectWatchSettings.advanceRevision() }
-        let settings = makeSettings(phoneSyncDisabled: false, watchCollectionAdjustment: readWatchCollectionAdjustment?(binding))
+        let settings = Self.makeSettings(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
+                                         phoneSyncDisabled: false, watchCollectionAdjustment: readWatchCollectionAdjustment?(binding))
         guard settings.isValid else { return nil }
         return try? DirectWatchConfigurationSender.encoder().encode(settings)
     }
 
-    @MainActor private func makeSettings(phoneSyncDisabled: Bool,
-                                         watchCollectionAdjustment: WatchCollectionAdjustment?) -> DirectWatchMessages.GrantRequest.Settings {
-        let defaults = UserDefaults.standard
+    /// One place for manual and automatic handovers, so that both upload to the same services.
+    @MainActor static func makeSettings(alerts: DirectWatchMessages.GrantRequest.Settings.Alerts, defaults: UserDefaults = .standard,
+                                        phoneSyncDisabled: Bool,
+                                        watchCollectionAdjustment: WatchCollectionAdjustment?) -> DirectWatchMessages.GrantRequest.Settings {
         let cloudUploadEnabled = defaults.bool(forKey: DirectWatchUploadSettings.enabledKey)
         let (nightscout, credentials) = DirectWatchPhoneSettings.nightscoutConfiguration(defaults, cloudUploadEnabled: cloudUploadEnabled)
         let (share, shareCredentials) = DirectWatchPhoneSettings.dexcomShareConfiguration(defaults, cloudUploadEnabled: cloudUploadEnabled)
         return .init(
-            alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
+            alerts: alerts,
             nightscout: nightscout, credentials: nightscout.enabled ? credentials : nil,
             phoneSyncDisabled: phoneSyncDisabled,
             dexcomShare: share, dexcomShareCredentials: shareCredentials,
