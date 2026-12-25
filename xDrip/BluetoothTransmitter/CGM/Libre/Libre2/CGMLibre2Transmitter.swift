@@ -417,7 +417,18 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     
     /// Returns nil when no safe number is known. The connection is then closed without an unlock.
     func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? {
-        HandoverSpike.nextCounter(after: current, sensorUID: sensorUID)
+        #if os(iOS)
+        switch DirectWatchAutoHandover.PhoneNumbers.shared.next(
+            after: current, sensorUID: sensorUID, unlockCode: UserDefaults.standard.libreActiveSensorUnlockCode
+        ) {
+        case .stock: break
+        case .number(let number): return number
+        case .refused(let refusal):
+            trace("automatic handover: no unlock, %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info, refusal.rawValue)
+            return nil
+        }
+        #endif
+        return HandoverSpike.nextCounter(after: current, sensorUID: sensorUID)
     }
 
     func reserveNextUnlockCounter(_ counter: UInt16) -> Bool {
@@ -702,6 +713,10 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             if decryptedFrame.count > 41 {
                 HandoverSpike.frameReceived(sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID,
                                             address: deviceAddress, name: deviceName, at: frameArrivalDate, by: self)
+                #if os(iOS)
+                DirectWatchAutoHandover.PhoneNumbers.shared.frameReceived(
+                    sensorMinute: UInt16(decryptedFrame[40...41]), sensorUID: sensorUID, at: frameArrivalDate)
+                #endif
             }
 
             // Keep parser history and its downstream delegates on the main queue. Capturing the

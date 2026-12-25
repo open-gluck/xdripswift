@@ -447,6 +447,76 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertTrue(releases(record, 20))
     }
 
+    // MARK: - Numbers on the iPhone
+
+    private func withNumbers(_ body: (URL, Auto.PhoneNumbers) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try body(directory, Auto.PhoneNumbers(directory: directory))
+    }
+
+    func testTheIPhoneKeepsItsStockNumbersWhenTheModeWasNeverOn() throws {
+        try withNumbers { directory, numbers in
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            XCTAssertEqual(numbers.next(after: 7, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        }
+    }
+
+    func testTheIPhoneUsesEvenNumbersOnlyForTheSensorOfTheMode() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            // A new sensor's age is unknown until its first frame.
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            XCTAssertEqual(numbers.next(after: 1, sensorUID: uid, unlockCode: 42, at: at(1)), .number(10_002))
+            XCTAssertEqual(numbers.next(after: 10_002, sensorUID: uid, unlockCode: 42, at: at(1)), .refused(.minuteAlreadyUsed))
+            // A new scan resets the stock number to 0.
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            XCTAssertEqual(relaunched.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(2)), .number(10_004))
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: Data([9]), unlockCode: 42, at: at(3)), .stock)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 43, at: at(3)), .stock)
+        }
+    }
+
+    func testStockNumbersReturnOnlyAfterTheWatchConfirmedThatItStopped() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            // A report from before the mode was turned off proves nothing.
+            XCTAssertNil(numbers.watchIsOff(sensorUID: uid, lastNumber: 9_001))
+            XCTAssertTrue(numbers.turnOff())
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            XCTAssertEqual(relaunched.next(after: 1, sensorUID: uid, unlockCode: 42, at: at(180)), .number(10_360))
+            relaunched.watchUsed(10_401, sensorUID: uid)
+            XCTAssertNil(relaunched.watchIsOff(sensorUID: Data([9]), lastNumber: 1))
+            XCTAssertEqual(relaunched.watchIsOff(sensorUID: uid, lastNumber: 10_399), 10_401)
+            XCTAssertEqual(relaunched.next(after: 10_401, sensorUID: uid, unlockCode: 42, at: at(181)), .stock)
+        }
+    }
+
+    func testAnUnreadableNumberStateLeavesTheIPhoneWithStockNumbers() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone-numbers.json"))
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            XCTAssertEqual(relaunched.next(after: 7, sensorUID: uid, unlockCode: 42, at: start), .stock)
+            XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42))
+            XCTAssertNotNil(Auto.PhoneNumbers(directory: directory).current)
+        }
+    }
+
+    func testMessagesSurviveTheTrip() throws {
+        let evidence = Auto.PhoneEvidence(generation: generation, sensorUID: uid, measuredAt: start, isBluetoothOn: true,
+                                          isLinkEnabled: true, lastOwnReadingAt: start)
+        let message = Auto.PhoneMessage(mode: mode(), anchor: anchor, evidence: evidence)
+        XCTAssertEqual(Auto.PhoneMessage.decode(message.payload), message)
+        let report = Auto.WatchReport(generation: generation, revision: 2, isEnabled: false, sensorUID: uid, lastNumber: 10_001, status: "off")
+        XCTAssertEqual(Auto.WatchReport.decode(report.payload), report)
+        XCTAssertNil(Auto.WatchReport.decode(message.payload))
+    }
+
     // MARK: - Mode and storage
 
     func testConnectingNeedsTheModeTheSensorAgeAndAKnownSensor() {

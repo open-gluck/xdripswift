@@ -118,6 +118,104 @@ enum DirectWatchAutoHandover {
         }
     }
 
+    /// The iPhone's side of the numbers. The transmitter asks on its Bluetooth queue, the settings change on the main queue.
+    final class PhoneNumbers: @unchecked Sendable {
+        static let shared = PhoneNumbers(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+
+        struct State: Codable, Equatable {
+            let sensorUID: Data
+            let unlockCode: UInt32
+            /// Unknown until the first frame of a new sensor.
+            var anchor: Anchor?
+            /// After the mode is turned off, the Watch may not have heard of it and can still use higher numbers.
+            var awaitsWatchOff = false
+            /// The highest number the Watch reported.
+            var watchNumber: UInt16 = 0
+        }
+
+        enum Choice: Equatable {
+            /// The mode is not used for this sensor: number as without it.
+            case stock
+            case number(UInt16)
+            case refused(NumberRefusal)
+        }
+
+        private let lock = NSLock()
+        private let directory: URL
+        private let url: URL
+        private var state: State?
+        private var loadFailed = false
+
+        init(directory: URL) {
+            self.directory = directory
+            url = directory.appendingPathComponent("direct-watch-auto-phone-numbers.json")
+            do { state = try DirectWatchAutoHandover.load(State.self, from: url) } catch { loadFailed = true }
+        }
+
+        var current: State? { lock.withLock { state } }
+
+        /// Returns false when it could not be saved. The mode must then stay off.
+        func turnOn(sensorUID: Data, unlockCode: UInt32) -> Bool {
+            change { state in
+                if state?.sensorUID == sensorUID, state?.unlockCode == unlockCode { state?.awaitsWatchOff = false }
+                else { state = State(sensorUID: sensorUID, unlockCode: unlockCode) }
+            }
+        }
+
+        func turnOff() -> Bool { change { $0?.awaitsWatchOff = true } }
+
+        /// The Watch no longer competes, so the stock numbers can go on. Returns the number they must stay above.
+        func watchIsOff(sensorUID: Data, lastNumber: UInt16) -> UInt16? {
+            var floor: UInt16?
+            let saved = change { state in
+                guard let old = state, old.awaitsWatchOff, old.sensorUID == sensorUID else { return }
+                floor = max(old.watchNumber, lastNumber)
+                state = nil
+            }
+            return saved ? floor : nil
+        }
+
+        func watchUsed(_ number: UInt16, sensorUID: Data) {
+            _ = change { state in
+                guard let old = state, old.sensorUID == sensorUID, number > old.watchNumber else { return }
+                state?.watchNumber = number
+            }
+        }
+
+        func frameReceived(sensorMinute: UInt16, sensorUID: Data, at date: Date) {
+            _ = change { if $0?.sensorUID == sensorUID { $0?.anchor = Anchor(sensorMinute: sensorMinute, receivedAt: date) } }
+        }
+
+        func next(after stockNumber: UInt16, sensorUID: Data, unlockCode: UInt32, at now: Date = Date()) -> Choice {
+            lock.withLock {
+                // Also when the saved state could not be read: the mode is then off, and the iPhone must not lose its sensor.
+                guard let state, state.sensorUID == sensorUID, state.unlockCode == unlockCode else { return .stock }
+                // Only a frame tells the age of a new sensor, and the Watch cannot use this sensor without it either.
+                guard let anchor = state.anchor else { return .stock }
+                let store = NumberStore(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode)
+                switch store.reserve(otherKnownNumber: max(stockNumber, state.watchNumber), anchor: anchor, at: now, device: .phone) {
+                case .success(let reservation): return .number(reservation.number)
+                case .failure(let refusal): return .refused(refusal)
+                }
+            }
+        }
+
+        private func change(_ body: (inout State?) -> Void) -> Bool {
+            lock.withLock {
+                var next = state
+                body(&next)
+                guard next != state || loadFailed else { return true }
+                do {
+                    if let next { try DirectWatchSettings.writeJSONAtomically(next, to: url) }
+                    else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                } catch { return false }
+                state = next
+                loadFailed = false
+                return true
+            }
+        }
+    }
+
     /// Returns nil only when nothing was saved. An unreadable file is an error, never an empty state.
     static func load<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         let data: Data
@@ -154,6 +252,48 @@ enum DirectWatchAutoHandover {
         static func lastOwnReading(in readings: [(measuredAt: Date, isFromWatch: Bool, isBackfill: Bool)]) -> Date? {
             readings.lazy.filter { !$0.isFromWatch && !$0.isBackfill }.map { $0.measuredAt }.max()
         }
+    }
+
+    // MARK: - Messages
+
+    /// From the iPhone. Alert and upload settings travel next to it, because they contain credentials.
+    struct PhoneMessage: Codable, Equatable {
+        static let key = "directWatchAuto"
+        static let settingsKey = "directWatchAutoSettings"
+
+        let mode: Mode
+        let anchor: Anchor?
+        let evidence: PhoneEvidence
+
+        var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key) }
+        static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
+    }
+
+    /// From the Watch, so that the iPhone knows whether the mode really runs there, or has really stopped.
+    struct WatchReport: Codable, Equatable {
+        static let key = "directWatchAutoReport"
+
+        let generation: UUID
+        let revision: Double
+        let isEnabled: Bool
+        let sensorUID: Data
+        let lastNumber: UInt16
+        let status: String
+
+        var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key) }
+        static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }
+    }
+
+    private static let maximumMessageBytes = 8192
+
+    private static func payload(_ value: some Encodable, key: String) -> [String: Any] {
+        guard let data = try? JSONEncoder().encode(value), data.count <= maximumMessageBytes else { return [:] }
+        return [key: data]
+    }
+
+    private static func decode<T: Decodable>(_ payload: [String: Any], key: String) -> T? {
+        guard let data = payload[key] as? Data, data.count <= maximumMessageBytes else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
     enum PhoneNews: String { case ready = "iPhone ready", unable = "iPhone cannot collect", none = "no recent news" }
