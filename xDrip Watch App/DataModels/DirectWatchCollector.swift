@@ -462,9 +462,14 @@ extension DirectWatchSingleLinkRadio {
         storageFailed = false
     }
 
-    /// Returns false while the saved state can't be read. Until then nothing is known about it, so nothing is changed.
+    /// Tries again when the storage failed. Returns false while the saved state can't be read. Until then nothing is known
+    /// about it, so nothing is changed.
     @discardableResult func openArchive() -> Bool {
-        guard !archive.isRead else { return true }
+        if archive.isRead {
+            // After a failed save, the state in memory is still complete.
+            if storageFailed, save() { updateMissedReadingNotification() }
+            return true
+        }
         guard (try? readArchive()) != nil else { return false }
         status = TextsDirectWatch.collectionOff
         log("The saved state can be read again\(archive.wasDamaged ? ", but it was damaged" : "")")
@@ -548,6 +553,7 @@ extension DirectWatchSingleLinkRadio {
     @discardableResult func save() -> Bool {
         do {
             try archive.write(storedState)
+            storageFailed = false
             pendingCount = pendingIDs.count
             return true
         } catch {
