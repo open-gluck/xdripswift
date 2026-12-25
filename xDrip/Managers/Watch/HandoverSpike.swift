@@ -18,7 +18,9 @@ enum HandoverSpike {
         let name: String?
         let startDate: Date
 
-        func age(at date: Date) -> Int { Int(date.timeIntervalSince(startDate) / 60) }
+        /// Rounded to the nearest minute. Connections happen close to the second on which a sensor minute starts,
+        /// so rounding down could give the same minute twice and let one device send a lower number than the other.
+        func age(at date: Date) -> Int { Int((date.timeIntervalSince(startDate) / 60).rounded()) }
     }
 
     static let changed = Notification.Name("HandoverSpikeChanged")
@@ -37,7 +39,7 @@ enum HandoverSpike {
     }
 
     /// Shown on both screens and in the log, because the iPhone can reinstall an older Watch app.
-    static let version = 3
+    static let version = 4
 
     // MARK: - Unlock numbers
 

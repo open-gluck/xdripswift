@@ -27,6 +27,27 @@ final class HandoverSpikeTests: XCTestCase {
         XCTAssertNil(HandoverSpike.ageBasedCounter(after: 0, sensorAge: -1, device: .phone))
     }
 
+    func testSensorAgeIsStableAroundTheUsualConnectionTime() {
+        let frame = Date(timeIntervalSince1970: 1_700_000_000)
+        let sensor = HandoverSpike.Sensor(uid: Data([1]), peripheralID: UUID(), name: nil,
+                                          startDate: frame.addingTimeInterval(-2_689 * 60))
+        XCTAssertEqual(sensor.age(at: frame.addingTimeInterval(-2)), 2_689)
+        XCTAssertEqual(sensor.age(at: frame.addingTimeInterval(2)), 2_689)
+        // Seen on a real sensor: 59 seconds after a frame, the next sensor minute had started.
+        XCTAssertEqual(sensor.age(at: frame.addingTimeInterval(59)), 2_690)
+        XCTAssertEqual(sensor.age(at: frame.addingTimeInterval(61)), 2_690)
+    }
+
+    func testTheOtherDeviceCannotGetALowerNumberOneMinuteLater() throws {
+        let frame = Date(timeIntervalSince1970: 1_700_000_000)
+        let sensor = HandoverSpike.Sensor(uid: Data([1]), peripheralID: UUID(), name: nil,
+                                          startDate: frame.addingTimeInterval(-2_689 * 60))
+        let watch = try XCTUnwrap(HandoverSpike.ageBasedCounter(after: 0, sensorAge: sensor.age(at: frame), device: .watch))
+        let phone = try XCTUnwrap(HandoverSpike.ageBasedCounter(
+            after: 0, sensorAge: sensor.age(at: frame.addingTimeInterval(59)), device: .phone))
+        XCTAssertGreaterThan(phone, watch)
+    }
+
     func testStockNumberingIsUnchangedByDefault() {
         let wasOn = HandoverSpike.usesAgeBasedNumbers
         HandoverSpike.usesAgeBasedNumbers = false
