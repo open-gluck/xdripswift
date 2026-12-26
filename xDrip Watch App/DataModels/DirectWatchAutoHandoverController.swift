@@ -415,10 +415,13 @@ extension DirectWatchAutoHandover {
         guard let radio = makeRadio(next.record.mode.profile, id, { [weak self] in self?.log($0) }) else {
             return isEnabled ? turnOff("the saved sensor data cannot be used") : requestIsGone()
         }
-        next.mayHavePendingRequest = true
-        guard save(next) else {
-            needsSave = true
-            return
+        // When it is saved already, a failing storage must not stop the request.
+        if !next.mayHavePendingRequest {
+            next.mayHavePendingRequest = true
+            guard save(next) else {
+                needsSave = true
+                return
+            }
         }
         (isLinkKnown, isSensorUnknown, isReleasing, connection, frame, lastReason) = (false, false, false, nil, nil, nil)
         isPaused = false
@@ -527,6 +530,13 @@ extension DirectWatchAutoHandover {
     /// Keeps the Bluetooth task open until a reading is handled or a release is confirmed, within the time watchOS allows.
     func handleWake() async {
         retryLoading()
+        saveAgain()
+        // Without a request nothing may wake the app again, so this wake is used to try again.
+        for _ in 0..<5 where radio == nil && ending == nil && !isDamaged && (loadFailed || needsSave) {
+            await sleep(1)
+            retryLoading()
+            saveAgain()
+        }
         guard radio != nil || ending != nil else { return }
         staysAwake = true
         var waited = 0

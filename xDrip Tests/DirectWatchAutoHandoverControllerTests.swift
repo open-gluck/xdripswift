@@ -917,6 +917,34 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     }
 
     /// Off and relaunched, and the storage fails just then.
+    /// The saved state can be read but not written while watchOS starts the app for Bluetooth.
+    func testALaunchWithAFullStorageStillAsksForTheSensor() async throws {
+        _ = try started()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        XCTAssertEqual(radios.map(\.began), [[true], [true]], "the request is saved already")
+    }
+
+    func testABluetoothWakeTriesAgainUntilTheRequestIsSaved() async throws {
+        var ready = try ready()
+        ready.mayHavePendingRequest = false
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try DirectWatchSettings.writeJSONAtomically(ready, to: stateURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        let controller = controller()
+        controller.launch(isAllowed: true)
+        XCTAssertTrue(radios.allSatisfy(\.began.isEmpty))
+        var sleeps = 0
+        controller.sleep = { [unowned self] _ in
+            sleeps += 1
+            if sleeps == 3 { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: self.directory.path) }
+        }
+        await controller.handleWake()
+        XCTAssertEqual(radios.flatMap(\.began), [true])
+    }
+
     func testTheRequestIsStillCancelledWhenTheStorageWorksAgain() async throws {
         let first = try started()
         try setWritable(false, directory)
