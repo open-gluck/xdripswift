@@ -1189,8 +1189,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(health.automaticReadingsToStore(accessor.getLatestBgReadingSnapshots(
             limit: nil, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false), stored: [(first, minutesAgo(40), 100)]).isEmpty)
         collect(10)
-        let broken = ownRow(30)
-        broken.setPrimitiveValue(nil, forKey: "timeStamp")
+        // Without its values it can't be saved, and nothing else can.
+        let broken = NSEntityDescription.insertNewObject(forEntityName: "Calibration", into: core.mainManagedObjectContext)
         XCTAssertEqual(importOnPhone(readings), [])
         let id = try XCTUnwrap(rows().first { $0.isAutomaticWatchReading && $0.id != first }).id
         XCTAssertEqual(waiting(), [id])
