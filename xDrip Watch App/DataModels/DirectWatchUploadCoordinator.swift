@@ -226,6 +226,11 @@ import Foundation
         dexcomShareUploader.giveBack(ids)
     }
 
+    /// `pendingIDs` still wait for the iPhone.
+    func giveBack(in readings: [DirectWatchBgReading], except pendingIDs: Set<String>) {
+        giveBack(Set(readings.lazy.filter { $0.isAutomatic == true && !pendingIDs.contains($0.id) }.map(\.id)))
+    }
+
     func retryPendingUploads() {
         nightscoutUploader.retryPendingUploads()
         dexcomShareUploader.retryPendingUploads()

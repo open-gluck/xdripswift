@@ -200,12 +200,13 @@ import Security
         return saved || !requirePersistence
     }
 
-    /// Also the ones that were sent, because the new account doesn't have them. While Dexcom Share is off, the account can be incomplete.
+    /// Also the ones that were sent, because the new account doesn't have them. While Dexcom Share is off, a missing part is unknown.
     private func dropAutomaticDeliveriesToOtherAccounts() {
-        guard let configuration = store.configuration, configuration.enabled else { return }
+        guard let configuration = store.configuration else { return }
+        func matches(_ old: String, _ new: String?) -> Bool { new.map { $0 == old } ?? !configuration.enabled }
         store.deliveries = store.deliveries.filter {
-            $0.value.isAutomatic != true || ($0.value.baseURL == configuration.baseURL && $0.value.username == configuration.username
-                && $0.value.serialNumber == configuration.serialNumber)
+            $0.value.isAutomatic != true || (matches($0.value.baseURL, configuration.baseURL) && matches($0.value.username, configuration.username)
+                && matches($0.value.serialNumber, configuration.serialNumber))
         }
     }
 

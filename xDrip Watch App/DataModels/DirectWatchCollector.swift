@@ -486,6 +486,8 @@ extension DirectWatchSingleLinkRadio {
         }
         configuredRadio.applyConfiguration()
         if configuration == nil && isConfigured { status = TextsDirectWatch.suspendedCheckPhone }
+            // The app can have ended after the iPhone confirmed readings and before their uploads were given back.
+            uploadCoordinator.giveBack(in: readings, except: pendingIDs)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         log("Direct to Watch collector 11 launched, app build=\(build), handover version \(DirectWatchAutoHandover.version), pending=\(pendingCount), \(configuredRadio.recoveryDiagnostics)")
         if isPaused {
