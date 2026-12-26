@@ -119,6 +119,11 @@ struct DirectWatchSingleLinkSelection {
         return profile.matches(binding) ? .ready(profile) : .unknown
     }
 
+    /// Nil before the saved sensors are loaded. A removed sensor counts as off.
+    static func isLinkEnabled(_ peripherals: [BluetoothPeripheral]?) -> Bool? {
+        peripherals?.contains { ($0 as? Libre2).map { !$0.usesGen2 && $0.blePeripheral.shouldconnect } == true }
+    }
+
     // The name is not compared, so this also answers before the iPhone has seen the sensor.
     static func isInUse(_ profile: DirectWatchLibre2Profile, sensorSessionID: String, watchID: String?, defaults: UserDefaults = .standard) -> Bool {
         defaults.isMaster && profile.binding.sensorSessionID == sensorSessionID && profile.binding.watchID == watchID

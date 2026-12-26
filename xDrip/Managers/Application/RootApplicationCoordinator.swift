@@ -899,6 +899,7 @@ import AppIntents
         var hasCapturedInitialTroubleshootingCGMSource = false
         var previousTroubleshootingCGMSource: TroubleshootingLogSource?
         let cgmTransmitterInfoChanged = {
+            self.watchManager?.sensorLinkMayHaveChanged()
             if self.dexcomG6InitialCalibrationPolicy.requiredState != nil,
                self.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMG5Transmitter !== self.dexcomG6CalibrationTransmitter {
                 self.dexcomG6InitialCalibrationPolicy = DexcomG6InitialCalibrationPolicy()
@@ -1006,6 +1007,7 @@ import AppIntents
             self.careLinkFollowManager?.download()
         }, cgmTransmitterInfoChanged: cgmTransmitterInfoChanged, connectionPresentationChanged: { [weak self] in
             self?.publishRootHomeState()
+            self?.watchManager?.sensorLinkMayHaveChanged()
         })
         
         // to initialize UserDefaults.standard.transmitterTypeAsString

@@ -44,7 +44,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.readSensor = { [unowned self] in self.sensor }
         phone.isManualHandoverActive = { [unowned self] in self.isManual }
         phone.hasOtherSetup = { [unowned self] in self.hasOtherSetup }
-        phone.isLinkEnabled = { true }
+        phone.readLink = { true }
         phone.readSettings = { [unowned self] in self.settings }
         phone.send = { [unowned self] in
             if self.canSend { self.sent.append($0) }
@@ -777,6 +777,57 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         relaunched.handle(.bluetooth(isOn: false))
         XCTAssertEqual(sent.count, count + 1)
         XCTAssertFalse(try message().evidence.isBluetoothOn)
+    }
+
+    func testTheSensorLinkIsSentWhenItChanges() throws {
+        var isEnabled: Bool? = true
+        let phone = phone()
+        phone.readLink = { isEnabled }
+        phone.setOn(true)
+        XCTAssertTrue(try message().evidence.canCollect)
+        sent = []
+        phone.linkMayHaveChanged()
+        XCTAssertTrue(sent.isEmpty)
+        // The Watch is told as soon as it can be.
+        isEnabled = false
+        canSend = false
+        phone.linkMayHaveChanged()
+        canSend = true
+        phone.linkMayHaveChanged()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertFalse(try message().evidence.canCollect)
+        phone.refresh()
+        XCTAssertEqual(sent.count, 1)
+        isEnabled = nil
+        phone.linkMayHaveChanged()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertFalse(try XCTUnwrap(Auto.PhoneMessage.decode(phone.replyPayload(to: nil))).evidence.isLinkEnabled, "the last known")
+        isEnabled = true
+        phone.linkMayHaveChanged()
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertTrue(try message().evidence.canCollect)
+
+        // A message of the Watch launches the iPhone, which doesn't know its sensors yet.
+        isEnabled = nil
+        let relaunched = self.phone()
+        relaunched.readLink = { isEnabled }
+        XCTAssertTrue(try XCTUnwrap(Auto.PhoneMessage.decode(relaunched.replyPayload(to: nil))).evidence.canCollect)
+        relaunched.linkMayHaveChanged()
+        XCTAssertEqual(sent.count, 2)
+    }
+
+    func testTheSensorLinkOfTheSavedSensors() throws {
+        let context = try makeContext()
+        func libre2(_ isEnabled: Bool, usesGen2: Bool = false) -> Libre2 {
+            let sensor = Libre2(address: UUID().uuidString, name: "test", alias: nil, nsManagedObjectContext: context)
+            sensor.usesGen2 = usesGen2
+            sensor.blePeripheral.shouldconnect = isEnabled
+            return sensor
+        }
+        XCTAssertNil(DirectWatchLibre2Phone.isLinkEnabled(nil))
+        XCTAssertEqual(DirectWatchLibre2Phone.isLinkEnabled([]), false, "removed")
+        XCTAssertEqual(DirectWatchLibre2Phone.isLinkEnabled([libre2(false), libre2(true, usesGen2: true)]), false)
+        XCTAssertEqual(DirectWatchLibre2Phone.isLinkEnabled([libre2(false), libre2(true)]), true)
     }
 
     /// An hour of the Watch arrives after its newest reading. Stored: 0, 5 (hidden), 60. New: every minute between them.

@@ -220,6 +220,11 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         })
     }
 
+    /// Later, because a sensor that the user removes is still there during the callback.
+    func sensorLinkMayHaveChanged() {
+        DispatchQueue.main.async { [weak self] in self?.autoHandover.linkMayHaveChanged() }
+    }
+
     @MainActor private func connectAutoHandover() {
         autoHandover.readSensor = { [weak self] in
             guard let self else { return .unknown }
@@ -229,10 +234,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         }
         autoHandover.isManualHandoverActive = { DirectWatchSettings.requiresLibreReturnBeforePhoneConnection }
         autoHandover.hasOtherSetup = { DirectWatchSettings.configuration != nil }
-        autoHandover.isLinkEnabled = { [weak self] in
-            guard let manager = self?.bluetoothPeripheralManager, let transmitter = manager.getCGMTransmitter() as? CGMLibre2Transmitter else { return false }
-            return manager.getBluetoothPeripheral(for: transmitter)?.blePeripheral.shouldconnect == true
-        }
+        autoHandover.readLink = { [weak self] in DirectWatchLibre2Phone.isLinkEnabled(self?.bluetoothPeripheralManager?.getBluetoothPeripherals()) }
         autoHandover.readBluetooth = { [weak self] in
             (self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter)?.isBluetoothOn
         }

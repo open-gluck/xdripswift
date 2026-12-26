@@ -126,7 +126,8 @@ extension DirectWatchAutoHandover {
     var isManualHandoverActive: () -> Bool = { false }
     /// The Watch still has a Dexcom setup, and would ignore this mode.
     var hasOtherSetup: () -> Bool = { false }
-    var isLinkEnabled: () -> Bool = { false }
+    /// Whether the iPhone may connect to the sensor. Nil while it isn't known.
+    var readLink: () -> Bool? = { nil }
     /// Nil while it isn't known, for example just after a launch.
     var readBluetooth: () -> Bool? = { nil }
     var readSettings: () -> Data? = { nil }
@@ -161,6 +162,7 @@ extension DirectWatchAutoHandover {
     /// From the last event. There are none while the mode is off.
     private var isBluetoothOn = true
     private var sentBluetoothOn: Bool?
+    private var sentLinkEnabled: Bool?
     private var isConnected = false
     private var lastNewsAt: Date?
     private var lastMeetingAt: Date?
@@ -285,6 +287,14 @@ extension DirectWatchAutoHandover {
         }
         // Settings contain credentials, so they are only compared here and never saved.
         if let settings = readSettings(), settings != lastSettings { sendMessage() }
+        linkMayHaveChanged()
+    }
+
+    /// The Watch must not give the sensor back to an iPhone that may not connect to it.
+    func linkMayHaveChanged() {
+        guard isLoaded(), isActive, let isEnabled = readLink(), isEnabled != sentLinkEnabled else { return }
+        write("sensor link \(isEnabled ? "on" : "off")")
+        sendMessage()
     }
 
     /// The Watch must hear that the mode is off, whatever message was lost. Its confirmation ends this.
@@ -381,7 +391,7 @@ extension DirectWatchAutoHandover {
         guard let mode = saved.mode else { return nil }
         let state = numbers.current.flatMap { $0.sensorUID == mode.sensorUID ? $0 : nil }
         let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: readBluetooth() ?? isBluetoothOn,
-                                          isLinkEnabled: isLinkEnabled(), lastOwnReadingAt: state?.lastReadingAt)
+                                          isLinkEnabled: readLink() ?? sentLinkEnabled ?? true, lastOwnReadingAt: state?.lastReadingAt)
         return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: unlockCode(of: mode.sensorUID).flatMap { numbers.highestNumber(sensorUID: mode.sensorUID, unlockCode: $0) })
     }
 
@@ -396,6 +406,7 @@ extension DirectWatchAutoHandover {
         guard send(payload) else { return }
         lastSettings = settings
         sentBluetoothOn = message.evidence.isBluetoothOn
+        sentLinkEnabled = message.evidence.isLinkEnabled
         lastNewsAt = now()
     }
 
