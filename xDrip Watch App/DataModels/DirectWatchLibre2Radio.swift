@@ -750,6 +750,8 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
     private var pendingConnection: (id: UUID, origin: ConnectionOrigin)?
     private var hasLoggedFragment = false
     private var hasLoggedFragmentFailure = false
+    /// No unlock number was available, for example because its file can't be read before the first unlock of the Watch.
+    private var waitsBeforeConnection = false
 
     init(
         peripheralID: UUID?, profile: DirectWatchLibre2Profile, radio: DirectWatchLibre2Radio,
@@ -767,7 +769,16 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
     }
 
     /// After a relaunch, the current number can come from older settings.
-    override func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? { numbers.nextManualNumber(after: current) }
+    override func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? {
+        let number = numbers.nextManualNumber(after: current)
+        waitsBeforeConnection = number == nil
+        return number
+    }
+
+    /// Without a pause, it would connect and disconnect all the time.
+    override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
+        submitConnection(to: peripheral, using: central, startDelay: waitsBeforeConnection ? 60 : 0)
+    }
 
     override func reserveNextUnlockCounter(_ counter: UInt16) -> Bool {
         do {
@@ -886,6 +897,8 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
             recordKnownReconnect(on: central, id: peripheral.identifier)
         }
         enqueueLog("BLE connection failed", error: error)
+        // The delay may be the reason.
+        waitsBeforeConnection = false
         super.centralManager(central, didFailToConnect: peripheral, error: error)
     }
 

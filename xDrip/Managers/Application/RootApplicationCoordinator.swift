@@ -1364,6 +1364,13 @@ import AppIntents
         // Before the Watch hears that they are saved.
         if hasAutomaticReadings {
             healthKitManager?.retryPendingBgReplacements()
+            // Nightscout has these from the Watch with an old adjustment.
+            let outdated = prepared.map(\.glucose).filter { $0.hasOutdatedWatchAdjustment && $0.watchNightscoutOwned }
+            let rows = stored.filter { row in row.isAutomaticWatchReading && outdated.contains { overlap.matches(row, for: $0) } }
+            if !rows.isEmpty {
+                nightscoutSyncManager?.replaceBgReadingsInNightscout(bgReadings: rows.filter { !$0.isSuppressedByFiveMinuteCadence },
+                                                                     bgReadingsToDelete: rows.filter(\.isSuppressedByFiveMinuteCadence))
+            }
             nightscoutSyncManager?.uploadAutomaticReadings()
         }
         if !confirmed.isEmpty {
@@ -1500,9 +1507,7 @@ import AppIntents
                             newReadingCreated = true
                             statisticsManager?.invalidate()
                         }
-                        BgReadingsAccessor.markAsSent(matchingReading, nightscout: glucose.watchNightscoutOwned
-                                                          && !(glucose.hasOutdatedWatchAdjustment && matchingReading.isAutomaticWatchReading),
-                                                      dexcomShare: glucose.watchDexcomShareOwned,
+                        BgReadingsAccessor.markAsSent(matchingReading, nightscout: glucose.watchNightscoutOwned, dexcomShare: glucose.watchDexcomShareOwned,
                                                       isAutomatic: glucose.automaticWatchIDPrefix != nil)
                     } else if duplicateReading, !glucose.valueIsFromWatch, allowsSharedCollection,
                               matchingReading?.recordPhoneCollection(isBackfill: glucose.isHistoricalCollection) == true {
@@ -1540,9 +1545,7 @@ import AppIntents
                             newReading.valueIsFromWatch = glucose.valueIsFromWatch
                             newReading.watchReceivedAt = glucose.watchReceivedAt
                             newReading.watchCollectedAt = glucose.watchCollectedAt
-                            // Otherwise the iPhone sends it with the new value, which replaces the entry of the Watch.
-                            BgReadingsAccessor.markAsSent(newReading, nightscout: glucose.watchNightscoutOwned && !glucose.hasOutdatedWatchAdjustment,
-                                                          dexcomShare: glucose.watchDexcomShareOwned,
+                            BgReadingsAccessor.markAsSent(newReading, nightscout: glucose.watchNightscoutOwned, dexcomShare: glucose.watchDexcomShareOwned,
                                                           isAutomatic: glucose.automaticWatchIDPrefix != nil)
                             if let watchAdjustment = glucose.watchAdjustment {
                                 newReading.recordWatchAdjustment(watchAdjustment)

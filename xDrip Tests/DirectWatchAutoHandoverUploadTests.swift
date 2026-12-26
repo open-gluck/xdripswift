@@ -1289,17 +1289,26 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         for minute in [90.0, 20, 15, 10] { collect(minute, adjustment: old) }
         try await watchUploads()
         XCTAssertEqual(values(), [90: 115, 20: 115, 15: 115, 10: 115])
+        // These fit between the ones the Watch sent, but must not take their place.
+        for minute in [22.0, 17, 12] { collect(minute, isHistory: true, adjustment: old) }
         XCTAssertTrue(apply(offset: nil, from: minutesAgo(60), manager))
         // The same message can arrive twice before the upload.
         let batch = try XCTUnwrap(nextBatch())
-        for _ in 0..<2 { XCTAssertEqual(try importOnPhone(batch).count, 4) }
+        for _ in 0..<2 { XCTAssertEqual(try importOnPhone(batch).count, 7) }
         try await settle()
-        XCTAssertEqual(values(), [90: 115, 20: 100, 15: 100, 10: 100])
-        let posts = StubServer.nightscoutPosts.count
-        XCTAssertEqual(try importOnPhone(batch).count, 4)
         try await phoneUploads()
-        XCTAssertEqual(StubServer.nightscoutPosts.count, posts)
-        XCTAssertTrue(rows().filter(\.isAutomaticWatchReading).allSatisfy(\.watchNightscoutOwned))
+        XCTAssertEqual(values(), [90: 115, 20: 100, 15: 100, 10: 100])
+        // One that the iPhone hides must not stay there with the old value.
+        defaults.useFiveMinuteReadings = true
+        collect(3, adjustment: old)
+        try await watchUploads()
+        XCTAssertEqual(values()[3], 115)
+        ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(try importOnPhone(XCTUnwrap(nextBatch())).isEmpty)
+        try await settle()
+        XCTAssertTrue(try XCTUnwrap(rows().first { minutes([$0.timeStamp])[0] == 3 }).isSuppressedByFiveMinuteCadence)
+        XCTAssertNil(values()[3])
     }
 
     /// The user changed the adjustment twice before the readings arrived. Each one gets the adjustment of its own time.
