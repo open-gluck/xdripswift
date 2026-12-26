@@ -462,6 +462,17 @@ class BgReadingsAccessor: ObservableObject {
     ///     - managedObjectContext : the ManagedObjectContext to use
     ///     - includingEndpoints : include both dates when a bounded range is supplied
     func getBgReadings(from: Date?, to: Date?, on managedObjectContext: NSManagedObjectContext, includingSuppressed: Bool = false, includingEndpoints: Bool = false) -> [BgReading] {
+        do {
+            return try bgReadings(from: from, to: to, on: managedObjectContext, includingSuppressed: includingSuppressed, includingEndpoints: includingEndpoints)
+        } catch {
+            let fetchError = error as NSError
+            trace("in getBgReadings, Unable to Execute BgReading Fetch Request : %{public}@", log: self.log, category: ConstantsLog.categoryApplicationDataBgReadings, type: .error, fetchError.localizedDescription)
+            return []
+        }
+    }
+
+    /// The same, for a decision that must not take an error for "no readings".
+    func bgReadings(from: Date?, to: Date?, on managedObjectContext: NSManagedObjectContext, includingSuppressed: Bool = false, includingEndpoints: Bool = false) throws -> [BgReading] {
 
         let fetchRequest: NSFetchRequest<BgReading> = BgReading.fetchRequest()
         fetchRequest.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: true)]
@@ -487,19 +498,7 @@ class BgReadingsAccessor: ObservableObject {
             fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: subPredicates)
         }
 
-        var bgReadings = [BgReading]()
-
-        managedObjectContext.performAndWait {
-            do {
-                // Execute Fetch Request
-                bgReadings = try fetchRequest.execute()
-            } catch {
-                let fetchError = error as NSError
-                trace("in getBgReadings, Unable to Execute BgReading Fetch Request : %{public}@", log: self.log, category: ConstantsLog.categoryApplicationDataBgReadings, type: .error, fetchError.localizedDescription)
-            }
-        }
-
-        return bgReadings
+        return try managedObjectContext.performAndWait { try fetchRequest.execute() }
 
     }
 

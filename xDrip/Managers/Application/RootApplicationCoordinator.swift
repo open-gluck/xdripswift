@@ -1160,13 +1160,13 @@ import AppIntents
             guard uploadDestinationsAreKnown() else { continue }
             do {
                 let context = coreDataManager.mainManagedObjectContext
+                let times = group.readings.map(\.timeStamp)
+                let stored = try bgReadingsAccessor.bgReadings(from: times.min()?.addingTimeInterval(-5 * 60), to: times.max()?.addingTimeInterval(5 * 60),
+                                                               on: context, includingSuppressed: true, includingEndpoints: true)
                 guard let result = try Self.insertEarlierWatchReadings(group.readings, sensorID: group.sensorID, deviceName: group.deviceName,
                                                                        receivedAt: Date(), context: context) else { continue }
                 // The next sensor turns the five-minute setting off. Until then it still applies.
-                if let first = result.inserted.first?.timeStamp, let last = result.inserted.last?.timeStamp {
-                    BgPostProcessingManager.hideExtraReadings(result.inserted, among: bgReadingsAccessor.getBgReadings(
-                        from: first.addingTimeInterval(-5 * 60), to: last.addingTimeInterval(5 * 60), on: context, includingSuppressed: true, includingEndpoints: true))
-                }
+                BgPostProcessingManager.hideExtraReadings(result.inserted, among: stored)
                 guard coreDataManager.saveChangesSynchronously() else { continue }
                 healthKitManager?.takeOverWatchReadings(result.rows)
                 nightscoutSyncManager?.uploadAutomaticReadings()
@@ -1287,6 +1287,8 @@ import AppIntents
 
     private struct WatchImportOverlap {
         let fetchBounds: ClosedRange<Date>
+        /// What is stored now, with the neighbours that the five-minute setting looks at.
+        var stored: [BgReading] = []
         private let boundsByGlucose: [ObjectIdentifier: ClosedRange<Date>]
 
         init?(ranges: [(glucose: GlucoseData, bounds: ClosedRange<Date>)]) {
@@ -1320,9 +1322,18 @@ import AppIntents
             glucose.automaticWatchIDPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             return (reading, glucose, bounds)
         }
-        guard let overlap = WatchImportOverlap(ranges: prepared.map({ ($0.glucose, $0.bounds) })) else { return [] }
+        guard var overlap = WatchImportOverlap(ranges: prepared.map({ ($0.glucose, $0.bounds) })) else { return [] }
         let hasAutomaticReadings = prepared.contains { $0.reading.isAutomatic == true }
         guard !hasAutomaticReadings || uploadDestinationsAreKnown() else { return [] }
+        do {
+            overlap.stored = try bgReadingsAccessor.bgReadings(from: overlap.fetchBounds.lowerBound.addingTimeInterval(-5 * 60),
+                to: overlap.fetchBounds.upperBound.addingTimeInterval(5 * 60), on: coreDataManager.mainManagedObjectContext,
+                includingSuppressed: true, includingEndpoints: true)
+        } catch {
+            // Otherwise a reading that is stored already would be stored again. The Watch sends them again later.
+            trace("Direct to Watch import could not read the glucose store", log: log, category: ConstantsLog.categoryRootView, type: .error)
+            return []
+        }
         var data = prepared.map(\.glucose).sorted { $0.timeStamp > $1.timeStamp }
         let live = !batch.historyOnly && prepared.contains {
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
@@ -1439,9 +1450,8 @@ import AppIntents
                 let duplicateReadingWindow = isLibre3 ? TimeInterval(10) : ConstantsDirectWatch.nativeReadingDuplicateWindow
                 var existingBgReadingsInIncomingRange = [BgReading]()
 
-                if let bounds = watchImportOverlap?.fetchBounds {
-                    existingBgReadingsInIncomingRange = bgReadingsAccessor.getBgReadings(from: bounds.lowerBound, to: bounds.upperBound,
-                        on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true)
+                if let watchImportOverlap {
+                    existingBgReadingsInIncomingRange = watchImportOverlap.stored.filter { watchImportOverlap.fetchBounds.contains($0.timeStamp) }
                 } else if let oldestIncomingTimeStamp = glucoseData.map(\.timeStamp).min(),
                           let newestIncomingTimeStamp = glucoseData.map(\.timeStamp).max() {
                     existingBgReadingsInIncomingRange = bgReadingsAccessor.getBgReadings(from: oldestIncomingTimeStamp.addingTimeInterval(-duplicateReadingWindow), to: newestIncomingTimeStamp.addingTimeInterval(duplicateReadingWindow), on: coreDataManager.mainManagedObjectContext, includingSuppressed: true)
@@ -1581,10 +1591,7 @@ import AppIntents
             // if a new reading is created, create either initial calibration request or bgreading notification - upload to nightscout and check alerts
             if newReadingCreated {
                 let automaticReadings = acceptedReadings.map(\.reading).filter(\.isAutomaticWatchReading)
-                if let first = automaticReadings.map(\.timeStamp).min(), let last = automaticReadings.map(\.timeStamp).max() {
-                    BgPostProcessingManager.hideExtraReadings(automaticReadings, among: bgReadingsAccessor.getBgReadings(
-                        from: first.addingTimeInterval(-5 * 60), to: last.addingTimeInterval(5 * 60), on: coreDataManager.mainManagedObjectContext))
-                }
+                BgPostProcessingManager.hideExtraReadings(automaticReadings, among: watchImportOverlap?.stored ?? [])
                 let shouldProcessDownstream = bgPostProcessingManager?.processLatestReadings(
                     previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp
                 ).shouldProcessDownstream ?? BgReadingDownstreamPolicy.shouldProcess(

@@ -690,7 +690,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             collect(20)
             try await watchUploads()
             StubServer.mode = .up
-            if isAdjusted { readings[0].watchAdjustment = .init(algorithmVersion: WatchReadingAdjustment.currentAlgorithmVersion, adjustedValue: 110) }
+            if isAdjusted { readings[0].watchAdjustment = .init(adjustedValue: 110, offsetInMgDl: nil) }
             if hasEnded {
                 // The import for a sensor that was stopped.
                 _ = try RootApplicationCoordinator.insertEarlierWatchReadings(readings.map(watch.forPhone), sensorID: sensor.id, deviceName: "test",
@@ -1482,6 +1482,25 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         StubServer.mode = .up
         try await phoneUploads()
         assertServer([20])
+    }
+
+    /// The Watch sends a reading again that is saved already, and the iPhone can't look it up just then.
+    func testAFailedLookupDoesNotStoreAReadingTwice() async throws {
+        final class FailingAccessor: BgReadingsAccessor {
+            override func bgReadings(from: Date?, to: Date?, on managedObjectContext: NSManagedObjectContext, includingSuppressed: Bool,
+                                     includingEndpoints: Bool) throws -> [BgReading] { throw CocoaError(.fileReadUnknown) }
+        }
+        collect(20)
+        let batch = try XCTUnwrap(nextBatch())
+        XCTAssertEqual(try importOnPhone(batch).count, 1)
+        let working = accessor
+        accessor = FailingAccessor(coreDataManager: core)
+        XCTAssertEqual(try importOnPhone(batch), [])
+        accessor = working
+        XCTAssertEqual(rows().count, 1)
+        XCTAssertEqual(try importOnPhone(batch).count, 1)
+        XCTAssertEqual(rows().count, 1)
+        try await settle()
     }
 }
 
