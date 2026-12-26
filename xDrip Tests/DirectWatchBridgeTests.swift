@@ -343,6 +343,43 @@ final class DirectWatchBridgeTests: XCTestCase {
         XCTAssertEqual(uploader.readingStatus(forId: reading.id), .uploaded)
     }
 
+    /// Readings of a manual handover keep their address. An old one that is down must not hold up the current one.
+    @MainActor func testAnEarlierNightscoutAddressThatIsDownDoesNotHoldUpTheCurrentOne() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = "https://\(UUID().uuidString.lowercased()).example"
+        let second = "https://\(UUID().uuidString.lowercased()).example"
+        defer {
+            deleteWatchUploadTestCredentials(destination: first)
+            deleteWatchUploadTestCredentials(destination: second)
+        }
+        let uploader = DirectWatchNightscoutUploader(directory: directory) { request in
+            let url = try XCTUnwrap(request.url)
+            guard second.hasSuffix(try XCTUnwrap(url.host)) else { throw URLError(.cannotConnectToHost) }
+            return (request.httpBody ?? Data("[]".utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+        func collect(_ minutes: [Double]) async throws -> [DirectWatchServiceReadingStatus] {
+            let ids = minutes.map { "reading-\($0)" }
+            for (id, minute) in zip(ids, minutes) {
+                XCTAssertTrue(uploader.stageReading(id: id, timeStamp: start.addingTimeInterval(minute * 60), mgDl: 100) { nil })
+            }
+            uploader.reconcileStagedReadings(committedIDs: Set(ids))
+            uploader.retryPendingUploads()
+            try await waitForWatchUpload(uploader)
+            return ids.map(uploader.readingStatus)
+        }
+        uploader.receiveConfiguration(try watchUploadTestConfiguration(destination: first, revision: 1, enabled: true))
+        let earlier = try await collect((0..<10).map { Double($0) })
+        XCTAssertEqual(earlier.filter { $0 == .pending }.count, 9, "only one was tried")
+        uploader.receiveConfiguration(try watchUploadTestConfiguration(destination: second, revision: 2, enabled: true))
+        try await waitForWatchUpload(uploader)
+        for minutes in [[30.0], [35], [40, 45, 50, 55]] {
+            let statuses = try await collect(minutes)
+            XCTAssertEqual(statuses, minutes.map { _ in .uploaded })
+        }
+        XCTAssertEqual(uploader.pendingCount, 10)
+    }
+
     private func watchUploadTestConfiguration(destination: String, revision: Double, enabled: Bool, token: String = "test") throws -> [String: Any] {
         let configuration = DirectWatchNightscoutConfiguration(version: 1, revision: revision, enabled: enabled,
             destination: destination, schedule: nil, enabledSince: start)

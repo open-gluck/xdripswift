@@ -146,7 +146,7 @@ struct DirectWatchCollectionView: View {
                                                                     isPaused: collector.isPaused),
                             sensorDetails: collector.connectionDetails
                         ))
-                    } else {
+                    } else if !collector.showsAutoHandover {
                         DirectWatchStatusBanner(isConfigured: collector.isConfigured,
                                                 isSuspended: collector.isConfigured, isPaused: collector.isPaused,
                                                 latestReadingAt: nil, lastConnectedAt: collector.lastConnectedAt,
@@ -162,6 +162,12 @@ struct DirectWatchCollectionView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(.top, 6)
+                    }
+                    if let state = collector.autoHandover.state, state != .off {
+                        Text(TextsDirectWatch.autoHandoverOnWatch(state)).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                        if state == .notMet, let refusal = collector.meetingRefusal {
+                            Text(TextsDirectWatch.autoHandoverRefusal(refusal)).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                        }
                     }
                     Divider().padding(.vertical, 9)
                     Button(action: onAlerts) {

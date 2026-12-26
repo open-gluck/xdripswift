@@ -76,6 +76,8 @@ struct DirectWatchSingleLinkSetupView: View {
         let syncOverride: @MainActor () -> Bool?
         let setSyncBlocked: @MainActor (Bool) -> Void
         let cancelQueuedHandoff: @MainActor () -> Void
+        /// Only for a Libre 2 sensor.
+        var autoHandover: DirectWatchAutoHandoverPhone?
     }
 
     typealias Status = DirectWatchSingleLinkPhoneCoordinator.PhoneSetupStatus
@@ -91,6 +93,16 @@ struct DirectWatchSingleLinkSetupView: View {
     @State private var standbyAction: DirectWatchSingleLinkPolicy.StandbyAction?
     @State private var waitingForHandoff = false
     @State private var failedStandbyAction: DirectWatchSingleLinkPolicy.StandbyAction?
+    @State private var autoHandover = AutoHandover()
+
+    private struct AutoHandover {
+        var isAvailable = false
+        var isOn = false
+        var status: String?
+        /// The Dexcom screen with its own button can be gone.
+        var canRemoveOtherSetup = false
+        var couldNotSave = false
+    }
 
     var body: some View {
         let (status, canExchange, handoffDirection, canHandoff, handoffQueued, queuedHandoffFailure, requiresNativeAlgorithm) = displayedStatus ?? readStatus()
@@ -185,14 +197,32 @@ struct DirectWatchSingleLinkSetupView: View {
                     else if readiness == nil && standbyAction == nil { Text(TextsDirectWatch.waitForPhoneSensor) }
                 }
             }
-            if status.isPrepared {
+            if autoHandover.isAvailable {
+                Section {
+                    Toggle(TextsDirectWatch.autoHandover, isOn: Binding(get: { autoHandover.isOn }, set: { isOn in
+                        let saved = liveControls.autoHandover?.setOn(isOn) == true
+                        refreshStatus()
+                        autoHandover.couldNotSave = !saved
+                    }))
+                    if autoHandover.canRemoveOtherSetup {
+                        Button(TextsDirectWatch.removeConnection, role: .destructive) {
+                            DirectWatchSettings.removeConnection()
+                            refreshStatus()
+                        }
+                    }
+                } footer: {
+                    if autoHandover.couldNotSave { Text(TextsDirectWatch.autoHandoverNotSaved) }
+                    else { Text(autoHandover.status ?? TextsDirectWatch.autoHandoverAdvice) }
+                }
+            }
+            if status.isPrepared || autoHandover.isOn {
                 DirectWatchUploadReadingsSection(
                     enabled: Binding(get: { cloudUploadEnabled }, set: { DirectWatchUploadReadingsSection.setEnabled($0) }),
                     rows: {
                         WatchManager.directWatchUploadRows(
                             for: liveControls.uploadServices,
-                            isPaused: status.phase == .standby || status.phase == .suspended || status.phase == .returned || status.phase == .returnConfirmationPending,
-                            isAvailable: liveControls.syncOverride() != nil
+                            isPaused: !autoHandover.isOn && (status.phase == .standby || status.phase == .suspended || status.phase == .returned || status.phase == .returnConfirmationPending),
+                            isAvailable: autoHandover.isOn || liveControls.syncOverride() != nil
                         )
                     }
                 )
@@ -238,6 +268,11 @@ struct DirectWatchSingleLinkSetupView: View {
         displayedStatus = status
         connectionReport = status.policy.phase == .collecting ? liveControls.connectionReport() : nil
         statusNow = .now
+        if let phone = liveControls.autoHandover {
+            autoHandover = .init(isAvailable: phone.isAvailable, isOn: phone.isOn,
+                                 status: phone.status.map(TextsDirectWatch.autoHandoverOnPhone),
+                                 canRemoveOtherSetup: phone.status == .otherSetup)
+        }
     }
 
     private func changeStandby(_ requested: DirectWatchSingleLinkPolicy.StandbyAction) {
