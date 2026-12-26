@@ -262,6 +262,18 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(StubServer.nightscoutPosts.flatMap { $0 }.count, 2)
     }
 
+    func testAReadingIsNotConfirmedWhenItsUploadsCouldNotBeTakenOver() async throws {
+        StubServer.mode = .down
+        collect(20)
+        let batch = DirectWatchImportBatch(readings: try JSONDecoder().decode([DirectWatchBgReading].self, from: XCTUnwrap(nextBatch())),
+                                           source: .init(transmitterType: .Libre2, deviceName: "test"), historyOnly: false)
+        XCTAssertTrue(phone.persistWatchReadings(batch, sensor: sensor, coreDataManager: core, bgReadingsAccessor: accessor, fetchForUploads: { _ in nil }).isEmpty)
+        StubServer.mode = .up
+        try await syncAll()
+        try await phoneUploads()
+        assertServer([20])
+    }
+
     func testTheIPhoneUsesItsOwnCurrentSettings() async throws {
         StubServer.mode = .down
         for minute in [30.0, 20] { collect(minute) }

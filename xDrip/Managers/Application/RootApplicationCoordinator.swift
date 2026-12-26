@@ -1298,7 +1298,9 @@ import AppIntents
 
     /// Returns the readings that are saved.
     func persistWatchReadings(_ batch: DirectWatchImportBatch, sensor: Sensor,
-                              coreDataManager: CoreDataManager, bgReadingsAccessor: BgReadingsAccessor) -> [String] {
+                              coreDataManager: CoreDataManager, bgReadingsAccessor: BgReadingsAccessor,
+                              fetchForUploads: ((NSFetchRequest<BgReading>) -> [BgReading]?)? = nil) -> [String] {
+        let fetchRows = fetchForUploads ?? { try? coreDataManager.mainManagedObjectContext.fetch($0) }
         // Phone receipt time explains provenance. Watch acquisition time alone determines
         // backfill, so an hour of offline delivery does not label normal samples as backfill.
         let receivedAt = Date()
@@ -1321,13 +1323,18 @@ import AppIntents
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
         }
         var needsTakeOver = !automatic.isEmpty
+        var takeOverFailed = false
         let takeOverUploads = { [self] in
             guard needsTakeOver else { return }
             needsTakeOver = false
             let nearby = Self.uploadNeighbourhood * 60
-            let rows = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound.addingTimeInterval(-nearby),
-                to: overlap.fetchBounds.upperBound.addingTimeInterval(nearby),
-                on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true)
+            let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+            request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@", overlap.fetchBounds.lowerBound.addingTimeInterval(-nearby) as NSDate,
+                                            overlap.fetchBounds.upperBound.addingTimeInterval(nearby) as NSDate)
+            guard let rows = fetchRows(request) else {
+                takeOverFailed = true
+                return
+            }
             takeOverWatchUploads(of: rows.filter { row in row.sensor == sensor && automatic.contains { overlap.matches(row.timeStamp, for: $0.glucose) } }, among: rows)
         }
         processNewGlucoseData(glucoseData: &data, sensorAge: nil, allowLiveDownstream: live,
@@ -1344,7 +1351,9 @@ import AppIntents
         let stored = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound,
             on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true)
             .filter { $0.sensor == sensor && $0.rawData != 0 }
-        let confirmed = prepared.filter { entry in stored.contains { overlap.matches($0.timeStamp, for: entry.glucose) } }
+        // Without its uploads, an automatic reading is not confirmed. The Watch sends it again.
+        let confirmed = prepared.filter { entry in !(takeOverFailed && entry.reading.isAutomatic == true)
+            && stored.contains { overlap.matches($0.timeStamp, for: entry.glucose) } }
             .map { $0.reading }
         if !confirmed.isEmpty {
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
