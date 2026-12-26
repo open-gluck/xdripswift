@@ -567,6 +567,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(chosen(ten, near: [row(12, isSent: true, isHidden: true)]), [2, 7], "Nightscout has it")
         XCTAssertEqual(chosen(ten, near: [row(12, isAutomatic: false)]), [2, 7])
         XCTAssertEqual(chosen(ten, near: [row(12, isAutomatic: false, isHidden: true), row(11.5)]), [5, 10], "nobody uploads these")
+        XCTAssertEqual(chosen(ten, near: [row(8, isSent: true)]), [3], "9 and 10 are just before it")
         XCTAssertEqual(chosen(ten, queued: [minutesAgo(5)]), [10])
         XCTAssertEqual(chosen([row(3, isAutomatic: false), row(9, isHidden: true), row(20, isSent: true)]), [])
     }
