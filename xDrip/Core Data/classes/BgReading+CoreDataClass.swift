@@ -9,16 +9,12 @@ public class BgReading: NSManagedObject {
 
     var isAutomaticWatchReading: Bool { id.hasPrefix(Self.automaticWatchIDPrefix) }
 
-    /// The automatic readings that a service doesn't have and should get, oldest first. `nearby` holds everything around them.
-    /// A reading that is too close to another one is left out. That is not saved, so the next call decides it again.
+    /// The automatic readings that a service doesn't have and should get, oldest first. `nearby` holds everything around them,
+    /// and `taken` the times of other readings that the service has or gets. A reading that is too close to another one is left
+    /// out. That is not saved, so the next call decides it again.
     static func automaticReadingsToUpload(_ readings: [BgReading], among nearby: [BgReading], sent: KeyPath<BgReading, Bool>,
-                                          queued: Set<Date> = [], minutesApart: Double) -> [BgReading] {
-        let taken = (nearby.filter { reading in
-            if reading[keyPath: sent] { return true }
-            // The iPhone uploads these itself.
-            return !reading.isAutomaticWatchReading && !reading.isSuppressedByFiveMinuteCadence && reading.calculatedValue > 0
-                && !NightscoutImportService.isImportedBgReadingID(reading.id)
-        }.map(\.timeStamp) + queued).sorted()
+                                          taken: Set<Date> = [], minutesApart: Double) -> [BgReading] {
+        let taken = (nearby.filter { $0[keyPath: sent] }.map(\.timeStamp) + taken).sorted()
         var next = 0
         var last = Date.distantPast
         return readings.filter {

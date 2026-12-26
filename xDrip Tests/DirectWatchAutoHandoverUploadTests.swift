@@ -213,8 +213,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await watchUploads()
         assertServer([])
         // The iPhone has already uploaded a newer reading of its own.
-        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(3)
-        defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(3)
+        defaults.timeStampLatestNightscoutUploadedBgReading = now
+        defaults.timeStampLatestDexcomShareUploadedBgReading = now
         StubServer.mode = .up
         try await syncAll()
         assertServer([5, 10, 15, 20, 25, 30, 35, 40])
@@ -550,6 +550,19 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    /// The iPhone stores a reading each minute, but uploads one in five. The last ones before the Watch took over were not sent.
+    func testNoGapAfterTheLastUploadOfTheIPhone() async throws {
+        for minute in stride(from: 80.0, through: 61, by: -1) { _ = ownRow(minute) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(64)
+        defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(64)
+        StubServer.mode = .down
+        for minute in stride(from: 60.0, through: 41, by: -1) { collect(minute) }
+        StubServer.mode = .up
+        try await syncAll()
+        assertServer([44, 49, 54, 59])
+    }
+
     func testTheSpacingBetweenAutomaticAndOtherReadings() {
         func row(_ minutes: Double, isAutomatic: Bool = true, isSent: Bool = false, isHidden: Bool = false) -> BgReading {
             let row = ownRow(minutes)
@@ -558,17 +571,16 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             row.isSuppressedByFiveMinuteCadence = isHidden
             return row
         }
-        func chosen(_ readings: [BgReading], near others: [BgReading] = [], queued: Set<Date> = []) -> [Double] {
-            minutes(BgReading.automaticReadingsToUpload(readings, among: readings + others, sent: \.watchNightscoutOwned, queued: queued, minutesApart: 4.75).map(\.timeStamp))
+        func chosen(_ readings: [BgReading], near others: [BgReading] = [], taken: Set<Date> = []) -> [Double] {
+            minutes(BgReading.automaticReadingsToUpload(readings, among: readings + others, sent: \.watchNightscoutOwned, taken: taken, minutesApart: 4.75).map(\.timeStamp))
         }
         let ten = (1...10).map { row(Double($0)) }
         XCTAssertEqual(chosen(ten), [5, 10])
         XCTAssertEqual(chosen(ten, near: [row(12, isSent: true)]), [2, 7])
         XCTAssertEqual(chosen(ten, near: [row(12, isSent: true, isHidden: true)]), [2, 7], "Nightscout has it")
-        XCTAssertEqual(chosen(ten, near: [row(12, isAutomatic: false)]), [2, 7])
-        XCTAssertEqual(chosen(ten, near: [row(12, isAutomatic: false, isHidden: true), row(11.5)]), [5, 10], "nobody uploads these")
+        XCTAssertEqual(chosen(ten, near: [row(12, isAutomatic: false), row(11.5)]), [5, 10], "not known to be sent")
         XCTAssertEqual(chosen(ten, near: [row(8, isSent: true)]), [3], "9 and 10 are just before it")
-        XCTAssertEqual(chosen(ten, queued: [minutesAgo(5)]), [10])
+        XCTAssertEqual(chosen(ten, taken: [minutesAgo(5)]), [10])
         XCTAssertEqual(chosen([row(3, isAutomatic: false), row(9, isHidden: true), row(20, isSent: true)]), [])
     }
 
@@ -577,8 +589,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         for minute in stride(from: 2 * 24 * 60.0, through: 5, by: -5) { collect(minute) }
         try await watchUploads()
         StubServer.mode = .up
-        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(2)
-        defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(2)
+        defaults.timeStampLatestNightscoutUploadedBgReading = now
+        defaults.timeStampLatestDexcomShareUploadedBgReading = now
         try await syncAll()
         try await phoneUploads()
         assertServer(Array(stride(from: 5.0, through: 2 * 24 * 60, by: 5)), shareExpected: Array(stride(from: 5.0, through: 475, by: 5)))

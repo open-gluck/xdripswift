@@ -470,7 +470,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let dateFormatter = Date.ISODateFormatter()
         // When the five-minute setting is applied to the history, other readings are shown than the ones that were sent.
         let shownInstead = bgReadingsToDelete.isEmpty ? [] : Set(BgReading.automaticReadingsToUpload(
-            bgReadings, among: bgReadings, sent: \.watchNightscoutOwned, minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes))
+            bgReadings, among: bgReadings, sent: \.watchNightscoutOwned,
+            taken: Set(bgReadings.filter { !$0.isAutomaticWatchReading }.map(\.timeStamp)), minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes))
         // The Watch owns delivery of its adjusted value. Local smoothing may still update the iPhone's history.
         func iPhoneCanRewrite(_ reading: BgReading) -> Bool {
             // Nightscout gets the first value of an automatic reading from its own upload.
@@ -515,9 +516,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         guard UserDefaults.standard.nightscoutUrl != nil else { return }
         let earliest = Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload)
         pendingHistoricalBgReplacements = pendingHistoricalBgReplacements.filter { !$0.value.isFromWatch || $0.key > earliest }
-        let queued = pendingHistoricalBgDestination == bgUploadDestination ? Set(pendingHistoricalBgReplacements.keys) : []
+        var taken = pendingHistoricalBgDestination == bgUploadDestination ? Set(pendingHistoricalBgReplacements.keys) : []
+        // Of the iPhone's own readings, only the last one it uploaded is known for sure. Most others were left out.
+        if let last = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading { taken.insert(last) }
         _ = queueRecoveredReadings(BgReading.automaticReadingsToUpload(
-            readings, among: nearby, sent: \.watchNightscoutOwned, queued: queued,
+            readings, among: nearby, sent: \.watchNightscoutOwned, taken: taken,
             minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes), isFromWatch: true)
     }
 

@@ -170,6 +170,7 @@ struct DexcomShareBackfillReading {
         makeAutomaticReadings = { earliest in
             let all = readings(since: earliest)
             return BgReading.automaticReadingsToUpload(all, among: all, sent: \.watchDexcomShareOwned,
+                                                       taken: Set([UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading].compactMap { $0 }),
                                                        minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes).map { reading in
                 DexcomShareBackfillReading(measuredAt: reading.timeStamp, payload: payload(for: reading)) {
                     // It can be deleted during the request.
