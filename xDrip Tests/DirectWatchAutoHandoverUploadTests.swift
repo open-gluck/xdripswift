@@ -1516,6 +1516,26 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(minutes(StubServer.share), [5, 20])
     }
 
+    /// Dexcom Share has one reading of the request already, so the others are sent one by one. It never accepts one of them.
+    func testARefusedReadingNextToAKnownOneDoesNotHoldBackTheOthers() async throws {
+        defaults.nightscoutEnabled = false
+        let known = ownRow(30)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [30])
+        // The app ended before it saved how far it was.
+        defaults.timeStampLatestDexcomShareUploadedBgReading = known.timeStamp.addingTimeInterval(-60)
+        ownRow(20)
+        let refused = ownRow(10)
+        let newest = ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.neverAccept(refused.timeStamp)
+        StubServer.reportsKnownFirst()
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [5, 20, 30])
+        XCTAssertEqual(defaults.timeStampLatestDexcomShareUploadedBgReading, newest.timeStamp)
+    }
+
     /// The readings are hidden during their upload, and the address changes while they are being removed from the old one.
     func testNothingIsDeletedAtANewAddress() async throws {
         defaults.uploadReadingstoDexcomShare = false
@@ -1805,6 +1825,7 @@ private final class StubServer: URLProtocol {
         var duringNextPost: (() -> Void)?
         var isShareSessionExpired = false
         var neverAccepted: Set<Date> = []
+        var reportsKnownFirst = false
     }
     private static let lock = NSLock()
     private static var state = State()
@@ -1816,6 +1837,8 @@ private final class StubServer: URLProtocol {
     static var failedUploads: Int { lock.withLock { state.failedUploads } }
     static var deleteHosts: [String] { lock.withLock { state.deleteHosts } }
     static func neverAccept(_ dates: Date...) { lock.withLock { state.neverAccepted = Set(dates) } }
+    /// Of two reasons to refuse a request, it names the known reading.
+    static func reportsKnownFirst() { lock.withLock { state.reportsKnownFirst = true } }
     static func expireShareSession() { lock.withLock { state.isShareSessionExpired = true } }
     static func forget() { lock.withLock { (state.nightscoutPosts, state.hosts) = ([], []) } }
     static var mode: Mode { get { lock.withLock { state.mode } } set { lock.withLock { state.mode = newValue } } }
@@ -1902,6 +1925,7 @@ private final class StubServer: URLProtocol {
             state.isShareSessionExpired = false
             return (500, Data(#"{"Code":"SessionNotValid"}"#.utf8))
         }
+        if state.reportsKnownFirst, !state.share.isDisjoint(with: dates) { return (500, Data(#"{"Code":"DuplicateEgvPosted"}"#.utf8)) }
         if !state.neverAccepted.isDisjoint(with: dates) { return (500, Data(#"{"Code":"InvalidArgument"}"#.utf8)) }
         state.sharePosts.append(dates)
         guard state.share.isDisjoint(with: dates) else { return (500, Data(#"{"Code":"DuplicateEgvPosted"}"#.utf8)) }

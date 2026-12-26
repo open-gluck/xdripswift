@@ -461,9 +461,12 @@ struct DexcomShareBackfillReading {
                 break
             } catch let error as ShareError {
                 if error.code == "DuplicateEgvPosted" {
-                    // One known reading refuses the whole request. Sent one by one, the others arrive.
+                    // One known reading refuses the whole request. Sent one by one, the others arrive. One that is never accepted
+                    // must not hold them back.
                     for reading in readings where readings.count > 1 {
-                        try await postReadings([reading], configuration: config, generation: currentGeneration, token: &token)
+                        do {
+                            try await postReadings([reading], configuration: config, generation: currentGeneration, token: &token)
+                        } catch let error as ShareError where error.isAboutReadings {}
                     }
                     break
                 }
