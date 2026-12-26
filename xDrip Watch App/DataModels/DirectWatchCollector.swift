@@ -1773,7 +1773,8 @@ extension DirectWatchSingleLinkRadio {
         reading.watchNightscoutOwned = ownership.nightscout
         reading.watchDexcomShareOwned = ownership.dexcomShare
         guard commit(reading, updateSession: updateSession) else {
-            clearNotifications(ConstantsDirectWatch.notificationIDs)
+            // Missing history of the automatic mode changes nothing about the live reading before it, or its alert.
+            if !isAutomatic || !reading.isWatchBackfill { clearNotifications(ConstantsDirectWatch.notificationIDs) }
             return false
         }
         if isAutomatic || ownership.nightscout || ownership.dexcomShare {

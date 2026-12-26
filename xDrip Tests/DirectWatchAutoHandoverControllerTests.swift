@@ -563,6 +563,24 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(radio.disconnects, 1)
     }
 
+    /// The live low before it was saved. Giving up the link would cost the next readings.
+    func testHistoryThatCannotBeStoredDoesNotReleaseTheSensor() throws {
+        let controller = try started()
+        controller.isLow = { true }
+        connect(0)
+        frame(0)
+        send(.sample(reading(16)), 16)
+        canStore = false
+        send(.sample(reading(8, isBackfill: true)), 16)
+        send(.frameFinished, 16)
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertTrue(logged("recovered reading could not be saved"))
+        XCTAssertTrue(controller.isHolding)
+        XCTAssertEqual(radio.disconnects, 0)
+        frame(17)
+        XCTAssertFalse(controller.isHolding, "a live one can't be saved either")
+    }
+
     func testTurningOffCancelsTheRequest() async throws {
         let controller = try started()
         controller.turnOff("test")
@@ -1174,6 +1192,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         var lateness: TimeInterval = 0
         var refusesDelays = false
         var refusesRequests = false
+        var refusesImmediateRequests = false
         private(set) var requestCount = 0
         let clock: () -> Date
         let makeReading: () -> DirectWatchBgReading
@@ -1211,7 +1230,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             guard state == .disconnected else { return }
             state = .connecting
             requestCount += 1
-            guard !refusesRequests, !(refusesDelays && startDelay > 0) else { return later(0.1) { [self] in fail() } }
+            guard !refusesRequests, !(refusesImmediateRequests && startDelay == 0), !(refusesDelays && startDelay > 0) else { return later(0.1) { [self] in fail() } }
             requestDue = clock().addingTimeInterval(Double(startDelay) + (startDelay > 0 ? lateness : 5))
         }
         func disconnect() {
@@ -1274,12 +1293,33 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         let count = radio.requestCount
         for wake in 1...20 {
             await controller.handleWake()
-            XCTAssertLessThanOrEqual(radio.requestCount, count + 2 * wake)
+            XCTAssertLessThanOrEqual(radio.requestCount, count + 3 * wake)
         }
         XCTAssertGreaterThanOrEqual(radio.requestCount, count + 20, "each wake tries again")
         radio.refusesRequests = false
         await controller.handleWake()
         XCTAssertNotNil(radio.requestDue)
+    }
+
+    /// The last request before the suspension is refused. No other wake follows, so one with a delay has to wait for the sensor.
+    func testARefusedRequestBeforeTheSuspensionLeavesOneWithADelay() async throws {
+        let radio = SuspendedRadio(clock: { [unowned self] in self.now }, makeReading: { [unowned self] in self.reading(20) })
+        radio.refusesRequests = true
+        let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { _, _, _ in radio }
+        controllers.append(controller)
+        controller.sleep = { [unowned self] in
+            for _ in 0..<max(1, Int(($0 * 10).rounded())) {
+                self.now += 0.1
+                radio.run()
+            }
+        }
+        XCTAssertTrue(controller.turnOn(try ready()))
+        for _ in 1...20 { await controller.handleWake() }
+        XCTAssertNil(radio.requestDue)
+        (radio.refusesRequests, radio.refusesImmediateRequests) = (false, true)
+        await controller.handleWake()
+        XCTAssertGreaterThan(try XCTUnwrap(radio.requestDue), now)
+        XCTAssertNil(radio.nextCallback)
     }
 
     func testASuspendedWatchAlwaysHasARequestOrALinkThatSends() async throws {

@@ -130,6 +130,8 @@ extension DirectWatchAutoHandover {
     private var staysAwake = false
     /// The last request that was submitted during a pause and has not led to a connection.
     private var askedInPauseAt: Date?
+    /// When even that request is refused, one with a delay is tried, once before each suspension.
+    private var mayAskWithDelay = false
     private var pendingLoggedAt: Date?
     private var connection: Connection?
     private var frame: (time: Date, gap: TimeInterval)?
@@ -517,6 +519,7 @@ extension DirectWatchAutoHandover {
             recheck?.cancel()
             write("request submitted before the end of the pause, because the app is suspended now")
             askedInPauseAt = now()
+            mayAskWithDelay = true
             radio.requestConnection(startDelay: 0)
             return true
         }
@@ -708,8 +711,14 @@ extension DirectWatchAutoHandover {
                     radio?.requestConnection(startDelay: 0)
                     return
                 }
-                isPaused = true
                 let seconds = max(1, date.timeIntervalSince(now))
+                if !staysAwake, mayAskWithDelay {
+                    mayAskWithDelay = false
+                    write("request refused, submitted again with a \(Int(seconds)) s delay, because the app is suspended now")
+                    radio?.requestConnection(startDelay: Int(seconds))
+                    return
+                }
+                isPaused = true
                 write("NO REQUEST for \(Int(seconds)) s\(reason)")
                 // Before the app is suspended, the request is submitted anyway.
                 recheck?.cancel()
@@ -795,9 +804,10 @@ extension DirectWatchAutoHandover {
         var reading = reading
         reading.isAutomatic = true
         guard isEnabled, !deliver(reading, episode) else { return }
-        // Without storage the Watch would only keep the sensor from the iPhone. It tries again after the usual delay.
-        write("a reading could not be saved")
-        release()
+        write("a \(reading.isWatchBackfill ? "recovered " : "")reading could not be saved")
+        // Without storage the Watch would only keep the sensor from the iPhone. It tries again after the usual delay. Missing
+        // history is no reason: the live reading before it was saved, and the next one shows whether the storage works.
+        if !reading.isWatchBackfill { release() }
     }
 
     private func decide(gap: TimeInterval) {
