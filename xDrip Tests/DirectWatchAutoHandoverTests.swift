@@ -1130,7 +1130,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
                                         transmitterSeconds: 1800, measuredAt: at(30), mgDl: 105, state: 6, family: .g7)
         var reading = DirectWatchBgReading(id: "id", physicalSensorSessionId: "session", timeStamp: at(30), mgDl: 105, overlapWindow: 30,
             watchCollectedAt: at(31), watchBackfilled: false, collectionSessionId: UUID(), watchNightscoutOwned: true, watchDexcomShareOwned: false,
-            dexcom: nil, watchAdjustment: .init(adjustedValue: 110, offsetInMgDl: 5), isAutomatic: true)
+            dexcom: nil, watchAdjustment: .init(adjustedValue: 110, offsetInMgDl: 5), isAutomatic: true, uploadDestinations: ["place"])
         XCTAssertEqual(try JSONDecoder().decode(DirectWatchBgReading.self, from: JSONEncoder().encode(reading)), reading)
         reading.dexcom = dexcom
         let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reading)) as? [String: Any]

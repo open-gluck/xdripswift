@@ -972,6 +972,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         try context.save()
         // The same batch again is confirmed, but adds nothing.
         readings[0].watchNightscoutOwned = true
+        readings[0].uploadDestinations = [DirectWatchUploadDestination.name(DirectWatchPhoneSettings.nightscoutUploadSettings(.standard).destination)]
         let again = try XCTUnwrap(insert())
         XCTAssertEqual(again.confirmed, ["0", "1", "2"])
         XCTAssertTrue(again.inserted.isEmpty)

@@ -301,6 +301,11 @@ import Security
     /// Not before `date`, because the iPhone may take over the reading at once.
     func holdDelivery(_ id: String, until date: Date) { store.deliveries[id]?.retryAt = date }
 
+    /// Nil when it was not sent.
+    func sentDestination(of id: String) -> String? {
+        store.deliveries[id].flatMap { $0.uploadedAt == nil ? nil : DirectWatchUploadDestination.name($0.baseURL, $0.username, $0.serialNumber) }
+    }
+
     func readingStatus(forId id: String) -> DirectWatchServiceReadingStatus {
         guard let delivery = store.deliveries[id] else { return isReady ? .notTracked : .disabled }
         if delivery.uploadedAt != nil { return .uploaded }

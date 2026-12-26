@@ -1211,9 +1211,10 @@ import AppIntents
         var calibrations = [Calibration]()
         var inserted = [BgReading]()
         for (reading, bounds) in entries {
+            func isSent(_ service: DirectWatchUploadService) -> Bool { DirectWatchPhoneSettings.isSent(reading, to: service) }
             let idPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             if let row = existing.first(where: { bounds.contains($0.timeStamp) && $0.canBeReading(withIDPrefix: idPrefix) }) {
-                BgReadingsAccessor.markAsSent(row, nightscout: reading.watchNightscoutOwned == true, dexcomShare: reading.watchDexcomShareOwned == true,
+                BgReadingsAccessor.markAsSent(row, nightscout: isSent(.nightscout), dexcomShare: isSent(.dexcomShare),
                                               isAutomatic: true)
                 continue
             }
@@ -1225,7 +1226,7 @@ import AppIntents
             row.valueIsFromWatch = true
             row.watchReceivedAt = receivedAt
             row.watchCollectedAt = reading.watchCollectedAt
-            BgReadingsAccessor.markAsSent(row, nightscout: reading.watchNightscoutOwned == true, dexcomShare: reading.watchDexcomShareOwned == true,
+            BgReadingsAccessor.markAsSent(row, nightscout: isSent(.nightscout), dexcomShare: isSent(.dexcomShare),
                                           isAutomatic: true)
             if let adjustment = reading.watchAdjustment { row.recordWatchAdjustment(adjustment) }
             row.phoneCollectedLive = false
@@ -1315,8 +1316,8 @@ import AppIntents
             glucose.valueIsFromWatch = true
             glucose.watchReceivedAt = receivedAt
             glucose.watchCollectedAt = reading.watchCollectedAt
-            glucose.watchNightscoutOwned = reading.watchNightscoutOwned == true
-            glucose.watchDexcomShareOwned = reading.watchDexcomShareOwned == true
+            glucose.watchNightscoutOwned = DirectWatchPhoneSettings.isSent(reading, to: .nightscout)
+            glucose.watchDexcomShareOwned = DirectWatchPhoneSettings.isSent(reading, to: .dexcomShare)
             glucose.watchAdjustment = reading.watchAdjustment
             glucose.automaticWatchIDPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             return (reading, glucose, bounds)

@@ -86,8 +86,6 @@ class BgReadingsAccessor: ObservableObject {
             if isAutomatic {
                 // The iPhone's own row counts as sent once its upload has come that far. Then it also corrects it.
                 guard row.isAutomaticWatchReading || row.timeStamp > lastUpload ?? .distantPast else { continue }
-                // The Watch may have sent it to the address before a change. The new one then gets the reading, at worst twice.
-                guard row.timeStamp > savedState(of: service)?.changedAt ?? .distantPast else { continue }
             }
             row[keyPath: sentFlag(of: service)] = true
         }

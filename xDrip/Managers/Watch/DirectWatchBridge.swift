@@ -293,6 +293,11 @@ enum DirectWatchUploadSchedule {
     }
 }
 
+/// Names an address or account in the messages about sent readings, without showing it.
+enum DirectWatchUploadDestination {
+    static func name(_ parts: String?...) -> String { String(parts.map { $0 ?? "" }.joined(separator: "\n").sha256().prefix(16)) }
+}
+
 struct DirectWatchDexcomShareCredentials: Codable, Equatable, Sendable {
     let username: String
     let password: String

@@ -236,12 +236,14 @@ import Foundation
 
     private static let phoneAnswerTime: TimeInterval = 45
 
-    /// The reading as the iPhone gets it. For each service it says whether it was sent. The iPhone decides on all others.
+    /// The reading as the iPhone gets it. For each service it says whether and where it was sent. The iPhone decides on all others.
     func forPhone(_ reading: DirectWatchBgReading) -> DirectWatchBgReading {
         guard reading.isAutomatic == true else { return reading }
         var reading = reading
-        reading.watchNightscoutOwned = nightscoutUploader.readingStatus(forId: reading.id) == .uploaded
-        reading.watchDexcomShareOwned = dexcomShareUploader.readingStatus(forId: reading.id) == .uploaded
+        let (nightscout, dexcomShare) = (nightscoutUploader.sentDestination(of: reading.id), dexcomShareUploader.sentDestination(of: reading.id))
+        reading.watchNightscoutOwned = nightscout != nil
+        reading.watchDexcomShareOwned = dexcomShare != nil
+        reading.uploadDestinations = [nightscout, dexcomShare].compactMap { $0 }
         return reading
     }
 
