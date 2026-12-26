@@ -226,14 +226,17 @@ extension DirectWatchSingleLinkRadio {
         return sensorSessionBinding.physicalSensorSessionId
     }
 
+    /// After the clock was set back, earlier readings have a later time than the current one.
+    func latestMeasurement(at now: Date) -> Date {
+        let latest = now.addingTimeInterval(60)
+        guard autoHandover.collectingEpisode != nil, let prefix = autoHandover.profile?.readingIDPrefix,
+              let reading = DirectWatchAutoHandover.latestLiveReading(in: readings, prefix: prefix) else { return latest }
+        return min(latest, reading.timeStamp)
+    }
+
     func currentReadings(at now: Date = .now) -> LazyFilterSequence<[DirectWatchBgReading]> {
         let sessionId = activePhysicalSensorSessionId
-        var latestMeasurement = now.addingTimeInterval(60)
-        // After the clock was set back, earlier readings have a later time than the current one.
-        if autoHandover.collectingEpisode != nil, let prefix = autoHandover.profile?.readingIDPrefix,
-           let latest = DirectWatchAutoHandover.latestLiveReading(in: readings, prefix: prefix) {
-            latestMeasurement = min(latestMeasurement, latest.timeStamp)
-        }
+        let latestMeasurement = latestMeasurement(at: now)
         return readings.lazy.filter { $0.physicalSensorSessionId == sessionId && $0.timeStamp <= latestMeasurement }
     }
 
