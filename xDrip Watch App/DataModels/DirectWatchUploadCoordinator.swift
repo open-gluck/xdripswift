@@ -24,13 +24,10 @@ import Foundation
 
     let nightscoutUploader: DirectWatchNightscoutUploader
     let dexcomShareUploader: DirectWatchDexcomShareUploader
-    private let rules: [DirectWatchUploadService: DirectWatchUploadRule]
     @Published private(set) var cloudUploadEnabled = false
 
     init(nightscoutUploader: DirectWatchNightscoutUploader? = nil,
-         dexcomShareUploader: DirectWatchDexcomShareUploader? = nil,
-         rules: [DirectWatchUploadService: DirectWatchUploadRule] = DirectWatchUploadRule.standard) {
-        self.rules = rules
+         dexcomShareUploader: DirectWatchDexcomShareUploader? = nil) {
         let nightscoutUploader = nightscoutUploader ?? DirectWatchNightscoutUploader()
         let dexcomShareUploader = dexcomShareUploader ?? DirectWatchDexcomShareUploader()
         self.nightscoutUploader = nightscoutUploader
@@ -196,16 +193,13 @@ import Foundation
         let previous: () -> DirectWatchBgReading? = {
             readings.first { $0.timeStamp < reading.timeStamp && $0.physicalSensorSessionId == reading.physicalSensorSessionId }
         }
-        func mayQueue(_ service: DirectWatchUploadService) -> Bool {
-            services.contains(service) && (rules[service] == .bothMaySend || !phoneReachable)
-        }
         let answerBy = phoneReachable ? now.addingTimeInterval(Self.phoneAnswerTime) : nil
-        if !leftOut.nightscout, mayQueue(.nightscout),
+        if !leftOut.nightscout, services.contains(.nightscout),
            nightscoutUploader.shouldOwnNewReading(collectedAt: collectedAt, phoneReachable: false, phoneSyncDisabled: false),
            nightscoutUploader.stageReading(reading, previous: previous), let answerBy {
             nightscoutUploader.holdDelivery(reading.id, until: answerBy)
         }
-        if !leftOut.dexcomShare, mayQueue(.dexcomShare),
+        if !leftOut.dexcomShare, services.contains(.dexcomShare),
            dexcomShareUploader.shouldOwnNewReading(collectedAt: collectedAt, phoneReachable: false, phoneSyncDisabled: false),
            dexcomShareUploader.stageReading(reading, previous: previous), let answerBy {
             dexcomShareUploader.holdDelivery(reading.id, until: answerBy)
@@ -218,20 +212,22 @@ import Foundation
     /// The reading as the iPhone gets it. For each service it says whether the iPhone has nothing more to do.
     func forPhone(_ reading: DirectWatchBgReading, spacing: DirectWatchUploadSpacing?) -> DirectWatchBgReading {
         guard reading.isAutomatic == true else { return reading }
-        func isDone(_ service: DirectWatchUploadService, _ status: DirectWatchServiceReadingStatus, _ isLeftOut: Bool?) -> Bool {
+        func isDone(_ status: DirectWatchServiceReadingStatus, _ isLeftOut: Bool?) -> Bool {
             if isLeftOut == true { return spacing?.phoneChooses != true }
-            return status == .uploaded || (rules[service] == .exactlyOneSends && [.pending, .error].contains(status))
+            return status == .uploaded
         }
         var reading = reading
-        reading.watchNightscoutOwned = isDone(.nightscout, nightscoutUploader.readingStatus(forId: reading.id), reading.watchNightscoutOwned)
-        reading.watchDexcomShareOwned = isDone(.dexcomShare, dexcomShareUploader.readingStatus(forId: reading.id), reading.watchDexcomShareOwned)
+        reading.watchNightscoutOwned = isDone(nightscoutUploader.readingStatus(forId: reading.id), reading.watchNightscoutOwned)
+        reading.watchDexcomShareOwned = isDone(dexcomShareUploader.readingStatus(forId: reading.id), reading.watchDexcomShareOwned)
         return reading
     }
 
-    /// The iPhone has saved these automatic readings, so it uploads what was not sent.
+    /// The iPhone has saved these automatic readings, so it uploads what was not sent. When an answer was lost, both send one.
+    /// Nightscout replaces an entry with the same time and type. Dexcom Share reports the same second as a duplicate, which
+    /// nobody has tested with two devices.
     func giveBack(_ ids: Set<String>) {
-        if rules[.nightscout] == .bothMaySend { nightscoutUploader.giveBack(ids) }
-        if rules[.dexcomShare] == .bothMaySend { dexcomShareUploader.giveBack(ids) }
+        nightscoutUploader.giveBack(ids)
+        dexcomShareUploader.giveBack(ids)
     }
 
     func retryPendingUploads() {

@@ -88,9 +88,9 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
                                                                                    readSavedWatchCollectionHandover: { nil }))
     }
 
-    private func startWatch(rules: [DirectWatchUploadService: DirectWatchUploadRule] = DirectWatchUploadRule.standard) {
+    private func startWatch() {
         watch = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: directory, send: StubServer.fromWatch),
-                                             dexcomShareUploader: .init(directory: directory, send: StubServer.fromWatch), rules: rules)
+                                             dexcomShareUploader: .init(directory: directory, send: StubServer.fromWatch))
         sendSettings()
         watch.reconcileStagedReadings(in: readings)
     }
@@ -392,23 +392,6 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await phoneUploads()
         XCTAssertFalse(own.watchNightscoutOwned)
         XCTAssertEqual(minutes(StubServer.nightscout.keys).map { ($0 * 10).rounded() / 10 }, [20.1, 30])
-    }
-
-    func testAServiceThatNeedsExactlyOneSender() async throws {
-        startWatch(rules: [.nightscout: .bothMaySend, .dexcomShare: .exactlyOneSends])
-        StubServer.mode = .down
-        collect(20)
-        try await watchUploads()
-        try await syncAll()
-        StubServer.mode = .up
-        try await phoneUploads()
-        assertServer([20], shareExpected: [])
-        XCTAssertEqual(watch.dexcomShareUploader.pendingCount, 1)
-        // It stays with the Watch, so the settings of the iPhone make it try again.
-        defaults.dexcomSharePassword = "other"
-        sendSettings()
-        try await settle()
-        assertServer([20])
     }
 
     /// Without the mode, the queue holds and sends what it did before.
