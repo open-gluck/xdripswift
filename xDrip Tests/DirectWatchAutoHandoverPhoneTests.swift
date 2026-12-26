@@ -819,6 +819,12 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let phone = phone()
         phone.receive(report)
         XCTAssertTrue(phone.sort(readings, activeSensorID: "session").refused.isEmpty)
+        // The mode stays off, but the sensor is certain.
+        XCTAssertFalse(phone.isActive)
+        XCTAssertEqual(phone.sort(readings, activeSensorID: "session").active?.readings, [readings[0]])
+        sensor = .unknown
+        XCTAssertNil(phone.sort(readings, activeSensorID: "session").active)
+        XCTAssertTrue(phone.sort(readings, activeSensorID: "session").refused.isEmpty)
         sensor = .ready(profile(uid: Data(repeating: 9, count: 8), session: "next"))
         phone.setOn(true)
         XCTAssertTrue(phone.sort([readings[0]], activeSensorID: "session").refused.isEmpty, "never the active sensor")
