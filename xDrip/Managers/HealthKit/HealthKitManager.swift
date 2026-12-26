@@ -41,6 +41,9 @@ public class HealthKitManager: NSObject {
     /// Main-thread-only timestamps currently being written to HealthKit to prevent overlap across runs.
     private var timeStampsOfBgReadingsCurrentlyBeingSaved = Set<Date>()
     private var completedSaves = 0
+    /// One query at a time looks for what is stored around the readings of the Watch.
+    private var isLookingForStoredReadings = false
+    private var mustLookAgain = false
 
     /// Main-thread-only replacement IDs and their latest requested values. Persist them so
     /// a locked phone or a restart cannot strand corrections outside the smoothing window.
@@ -55,14 +58,15 @@ public class HealthKitManager: NSObject {
     
     // MARK: - intialization
     
-    /// `isInitialized` replaces the check of the authorization in tests.
-    init(coreDataManager: CoreDataManager, isInitialized: Bool? = nil) {
+    /// Tests use a store of their own. `isInitialized` then replaces the check of the authorization.
+    init(coreDataManager: CoreDataManager, healthStore: HKHealthStore? = nil, isInitialized: Bool? = nil) {
         // initialize non optional private properties
         self.coreDataManager = coreDataManager
         bgReadingsAccessor = BgReadingsAccessor(coreDataManager: coreDataManager)
         
         // call super.init
         super.init()
+        if let healthStore { self.healthStore = healthStore }
         
         // listen for changes to userdefaults storeReadingsInHealthkitAuthorized
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.storeReadingsInHealthkitAuthorized.rawValue, options: .new, context: nil)
@@ -274,6 +278,9 @@ public class HealthKitManager: NSObject {
     /// Looks at what is stored around them before it chooses. After an error they stay in the pending list.
     private func storeAutomaticReadings(_ readings: [BgReadingSnapshot], bloodGlucoseType: HKQuantityType, bloodGlucoseUnit: HKUnit) {
         guard let first = readings.map(\.timeStamp).min(), let last = readings.map(\.timeStamp).max() else { return }
+        // They are in the pending list, so the next look finds them.
+        guard !isLookingForStoredReadings else { return mustLookAgain = true }
+        isLookingForStoredReadings = true
         let spacing = ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes * 60
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForSamples(withStart: first.addingTimeInterval(-spacing), end: last.addingTimeInterval(spacing), options: []),
@@ -283,8 +290,12 @@ public class HealthKitManager: NSObject {
         healthStore.execute(HKSampleQuery(sampleType: bloodGlucoseType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isLookingForStoredReadings = false
                 // The result can miss what was stored during the query.
-                guard self.completedSaves == savesBefore else { return self.retryPendingBgReplacements() }
+                if self.mustLookAgain || self.completedSaves != savesBefore {
+                    self.mustLookAgain = false
+                    return self.retryPendingBgReplacements()
+                }
                 guard let samples, error == nil else {
                     trace("failed query healthkit BG readings around those of the Watch, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, error?.localizedDescription ?? "missing query results")
                     return

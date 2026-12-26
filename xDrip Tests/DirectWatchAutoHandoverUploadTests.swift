@@ -1,4 +1,5 @@
 import CoreData
+import HealthKit
 import XCTest
 @testable import xdrip
 
@@ -76,8 +77,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     override func tearDown() async throws {
         URLProtocol.unregisterClass(StubServer.self)
-        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "xdrip.directWatch.nightscout", kSecAttrAccount: "https://first.invalid"] as CFDictionary)
-        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "xdrip.directWatch.nightscout", kSecAttrAccount: "https://second.invalid"] as CFDictionary)
+        // Only the Watch app uses these, so the iPhone has nothing else there.
+        for service in ["nightscout", "dexcomShare"] {
+            SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "xdrip.directWatch.\(service)"] as CFDictionary)
+        }
         (phone, nightscout, share, watch) = (nil, nil, nil, nil)
         saved.forEach { defaults.set($0.1, forKey: $0.0) }
         try? FileManager.default.removeItem(at: directory)
@@ -1108,7 +1111,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let rows = (0..<20).map { automaticRow(Double($0)) }
         let own = ownRow(30)
         XCTAssertTrue(core.saveChangesSynchronously())
-        let manager = HealthKitManager(coreDataManager: core)
+        let manager = HealthKitManager(coreDataManager: core, healthStore: TestHealthStore())
         func waiting() -> Set<String> { Set((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys) }
         defaults.storeReadingsInHealthkit = false
         manager.takeOverWatchReadings(rows)
@@ -1176,7 +1179,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         defaults.timeStampLatestHealthKitStoreBgReading = now
         for (isInitialized, expected) in [(false, []), (true, both), (true, [])] {
             defaults.removeObject(forKey: "pendingHealthKitReplacements")
-            let manager = HealthKitManager(coreDataManager: core, isInitialized: isInitialized)
+            let manager = HealthKitManager(coreDataManager: core, healthStore: TestHealthStore(), isInitialized: isInitialized)
             if !isInitialized { manager.takeOverWatchReadings([row]) }
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), expected,
@@ -1184,7 +1187,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             withExtendedLifetime(manager) {}
         }
         // After a failed fetch they are still missed. The normal storage tries again.
-        let manager = HealthKitManager(coreDataManager: core, isInitialized: false)
+        let manager = HealthKitManager(coreDataManager: core, healthStore: TestHealthStore(), isInitialized: false)
         manager.takeOverWatchReadings([row])
         manager.healthKitInitialized = true
         manager.storeBgReadings()
@@ -1196,7 +1199,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let before = keys.map { ($0, defaults.object(forKey: $0)) }
         defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
         defaults.storeReadingsInHealthkit = true
-        let health = HealthKitManager(coreDataManager: core, isInitialized: true)
+        let health = HealthKitManager(coreDataManager: core, healthStore: TestHealthStore(), isInitialized: true)
         func waiting() -> [String] { (defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted() }
         phone = RootApplicationCoordinator(importingWith: core, activeSensor: sensor, nightscout: nightscout, dexcomShare: share,
                                            postProcessing: BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil,
@@ -1344,13 +1347,29 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let rows = (0...11).map { automaticRow(Double($0)) }
         for row in rows where ![1, 6, 11].contains(minutes([row.timeStamp])[0].rounded()) { row.isSuppressedByFiveMinuteCadence = true }
         XCTAssertTrue(core.saveChangesSynchronously())
-        let health = HealthKitManager(coreDataManager: core, isInitialized: true)
+        let health = HealthKitManager(coreDataManager: core, healthStore: TestHealthStore(), isInitialized: true)
         defaults.removeObject(forKey: "pendingHealthKitReplacements")
         let manager = BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nil, healthKitManager: health, readSavedWatchCollectionHandover: { nil })
         _ = manager.processBgReadings(processingStartDateOverride: minutesAgo(10), fiveMinuteReadingsStartTimeStampOverride: minutesAgo(10), allowHistoricalDownstreamRewrite: true)
         XCTAssertFalse(rows[0].isSuppressedByFiveMinuteCadence)
         let waiting = Set((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys)
         XCTAssertEqual(waiting, Set([0, 5, 10].map { rows[$0].id }))
+    }
+
+    /// Each stored reading of the iPhone asks again for those of the Watch.
+    func testAppleHealthIsAskedOnceAtATime() throws {
+        let keys = [UserDefaults.Key.timeStampLatestHealthKitStoreBgReading, .storeReadingsInHealthkit, .storeReadingsInHealthkitAuthorized].map(\.rawValue)
+        let before = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
+        defaults.storeReadingsInHealthkit = true
+        let store = TestHealthStore()
+        let health = HealthKitManager(coreDataManager: core, healthStore: store, isInitialized: true)
+        let rows = [automaticRow(20), automaticRow(10)]
+        XCTAssertTrue(core.saveChangesSynchronously())
+        health.takeOverWatchReadings(rows)
+        for _ in 0..<5 { health.retryPendingBgReplacements() }
+        XCTAssertEqual(store.queries, 1)
+        XCTAssertEqual(Set((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys), Set(rows.map(\.id)))
     }
 
     /// The clock was set back, so two minutes of the sensor have the same time.
@@ -1670,7 +1689,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let inspection = try service.inspectBackup(at: archive.url, passphrase: "test")
         let other = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         // The normal storage of Apple Health skips it. A second restore doesn't offer it again.
-        let health = HealthKitManager(coreDataManager: other, isInitialized: false)
+        let health = HealthKitManager(coreDataManager: other, healthStore: TestHealthStore(), isInitialized: false)
         for (mode, expected) in [(BackupMergeMode.fillGaps, [row.id]), (.replaceRange, []), (.fillGaps, [])] {
             defaults.removeObject(forKey: "pendingHealthKitReplacements")
             _ = try await BackupService(coreDataManager: other).restore(inspection: inspection, mode: mode, restoresSettings: false,
@@ -1875,22 +1894,30 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// Dexcom Share has one reading of the request already. While the others are sent one by one, there is an outage.
     func testAnOutageWhileReadingsAreSentOneByOneRepeatsNone() async throws {
-        defaults.nightscoutEnabled = false
-        let known = ownRow(30)
-        XCTAssertTrue(core.saveChangesSynchronously())
-        try await phoneUploads()
-        defaults.timeStampLatestDexcomShareUploadedBgReading = known.timeStamp.addingTimeInterval(-60)
-        for minute in [20.0, 10, 5] { ownRow(minute) }
-        XCTAssertTrue(core.saveChangesSynchronously())
-        StubServer.reportsKnownFirst()
-        StubServer.duringNextPost { StubServer.duringNextPost { StubServer.duringNextPost { StubServer.mode = .outage } } }
-        try await phoneUploads()
-        XCTAssertTrue((2 ... 3).contains(StubServer.share.count), "it stopped in the middle")
-        StubServer.mode = .up
-        try await phoneUploads()
-        XCTAssertEqual(minutes(StubServer.share), [5, 10, 20, 30])
-        let posts = StubServer.sharePosts.flatMap { $0 }
-        XCTAssertEqual(posts.count, Set(posts).count)
+        for mode in [StubServer.Mode.outage, .tooManyRequests] {
+            try startOver()
+            defaults.nightscoutEnabled = false
+            defaults.timeStampLatestDexcomShareUploadedBgReading = nil
+            let known = ownRow(30)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            try await phoneUploads()
+            let cursor = known.timeStamp.addingTimeInterval(-60)
+            defaults.timeStampLatestDexcomShareUploadedBgReading = cursor
+            for minute in [20.0, 10, 5] { ownRow(minute) }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            StubServer.reportsKnownFirst()
+            StubServer.duringNextPost { StubServer.duringNextPost { StubServer.duringNextPost { StubServer.mode = mode } } }
+            try await phoneUploads()
+            XCTAssertTrue((2 ... 3).contains(StubServer.share.count), "it stopped in the middle")
+            // However often it happens, no reading counts as refused.
+            for _ in 0..<3 { try await phoneUploads() }
+            XCTAssertEqual(defaults.timeStampLatestDexcomShareUploadedBgReading, cursor)
+            StubServer.mode = .up
+            try await phoneUploads()
+            XCTAssertEqual(minutes(StubServer.share), [5, 10, 20, 30])
+            let posts = StubServer.sharePosts.flatMap { $0 }
+            XCTAssertEqual(posts.count, Set(posts).count)
+        }
     }
 
     /// It failed often before. Once the network is back, it must not wait for an hour.
@@ -2344,7 +2371,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// An outage or an account problem says nothing about the reading.
     func testAnOutageIsNotARefusedReading() async throws {
-        for (mode, hasOwn) in [(StubServer.Mode.outage, false), (.outage, true), (.noReceiver, false), (.noReceiver, true)] {
+        for (mode, hasOwn) in [(StubServer.Mode.outage, false), (.outage, true), (.tooManyRequests, false), (.tooManyRequests, true), (.noReceiver, false), (.noReceiver, true)] {
             try startOver()
             defaults.nightscoutEnabled = false
             defaults.timeStampLatestDexcomShareUploadedBgReading = nil
@@ -2363,10 +2390,19 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     }
 }
 
+/// Never touches Apple Health, and never answers.
+private final class TestHealthStore: HKHealthStore {
+    private(set) var queries = 0
+    override func authorizationStatus(for type: HKObjectType) -> HKAuthorizationStatus { .notDetermined }
+    override func execute(_ query: HKQuery) { queries += 1 }
+    override func save(_ object: HKObject, withCompletion completion: @escaping (Bool, Error?) -> Void) {}
+    override func delete(_ objects: [HKObject], withCompletion completion: @escaping (Bool, Error?) -> Void) {}
+}
+
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
 /// Share refuses a whole request when it has one of its readings. That is the worst case, the real answer is not known.
 private final class StubServer: URLProtocol {
-    enum Mode { case up, down, answerLost, loginPage, otherEntries, outage, noReceiver }
+    enum Mode { case up, down, answerLost, loginPage, otherEntries, outage, tooManyRequests, noReceiver }
     typealias Entry = (date: Date, hasID: Bool)
 
     private struct State {
@@ -2443,8 +2479,9 @@ private final class StubServer: URLProtocol {
             if state.mode == .loginPage { return (200, Data("<html></html>".utf8)) }
             if state.mode == .otherEntries { return (200, Data(#"[{"type":"sgv","date":1000},null]"#.utf8)) }
             let isUpload = path.contains("entries") || path.contains("PostReceiverEgvRecords")
-            if isUpload, [.outage, .noReceiver].contains(state.mode) {
+            if isUpload, [.outage, .tooManyRequests, .noReceiver].contains(state.mode) {
                 state.failedUploads += 1
+                if state.mode == .tooManyRequests { return (429, Data(#"{"Code":"TooManyRequests"}"#.utf8)) }
                 return state.mode == .outage ? (503, Data()) : (500, Data(#"{"Code":"MonitoredReceiverNotAssigned"}"#.utf8))
             }
             if isShare { return answerShare(path, body) }

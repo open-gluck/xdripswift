@@ -554,6 +554,7 @@ struct DexcomShareBackfillReading {
         /// Dexcom answers with status 500 and a code of its own when it refuses a reading. Without such a code, only these statuses
         /// are about what was sent. Everything else is an outage or an account problem, which the next request would have, too.
         var isAboutReadings: Bool {
+            if let httpStatus, httpStatus == 429 || httpStatus > 500 { return false }
             if ["HTTP 400", "HTTP 413", "HTTP 422"].contains(code) { return true }
             return !["HTTP ", "InvalidResponse", "InvalidLoginResponse", "Session", "Monitor", "SSO_"].contains { code.hasPrefix($0) }
         }
