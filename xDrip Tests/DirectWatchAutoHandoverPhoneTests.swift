@@ -206,6 +206,53 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(relaunched.replyPayload(to: nil).isEmpty)
     }
 
+    /// The app ends after the numbers of a sensor were saved and before its mode was. Then the user turns it off.
+    func testTurningOffEndsAlsoWhenTheModeWasNeverSaved() async throws {
+        for hasEarlierSensor in [false, true] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            numbers = Auto.PhoneNumbers(directory: directory)
+            sent = []
+            let name = UUID().uuidString
+            let watchDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { watchDefaults.removePersistentDomain(forName: name) }
+            let watch = DirectWatchAutoHandoverController(directory: directory.appendingPathComponent("watch"), now: { [unowned self] in self.now }) { _, _, _ in SimulatedRadio() }
+            watch.launch(isAllowed: true)
+            func deliver() async {
+                for message in sent.compactMap(Auto.PhoneMessage.decode) {
+                    watch.receive(message, settings: .init(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), isComplete: false),
+                                  knownPeripheralID: UUID(), isAllowed: true)
+                }
+                sent = []
+                for _ in 0..<20 { await Task.yield() }
+            }
+            sensor = hasEarlierSensor ? .ready(profile()) : .unknown
+            phone().setOn(true)
+            await deliver()
+            XCTAssertEqual(watch.isEnabled, hasEarlierSensor)
+
+            let next = profile(uid: Data(repeating: 9, count: 8), session: "next")
+            XCTAssertTrue(numbers.turnOn(sensorUID: next.sensorUID, unlockCode: next.unlockCode))
+            numbers = Auto.PhoneNumbers(directory: directory)
+            let phone = phone()
+            // While nothing is known about the sensor, its numbers stay protected.
+            sensor = .unknown
+            phone.setOn(false)
+            XCTAssertEqual(numbers.current?.awaitsWatchOff, true)
+            sensor = .ready(next)
+            phone.refresh()
+            XCTAssertEqual(try message().mode.sensorUID, next.sensorUID)
+            XCTAssertFalse(try message().mode.isEnabled)
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: next.sensorUID, unlockCode: 42, at: start), .number(2))
+            XCTAssertEqual(phone.status, .turningOff)
+            await deliver()
+            XCTAssertFalse(watch.isEnabled)
+            phone.receive(try XCTUnwrap(watch.report(from: watchDefaults)))
+            XCTAssertNil(numbers.current)
+            XCTAssertNil(phone.status)
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
     func testAWatchThatCannotFollowDoesNotCauseAnEndlessExchange() throws {
         let phone = phone()
         phone.setOn(true)

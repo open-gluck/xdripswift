@@ -306,7 +306,24 @@ extension DirectWatchAutoHandover {
             return
         }
         if !state.awaitsWatchOff { _ = numbers.turnOff() }
+        if saved.mode?.sensorUID != state.sensorUID {
+            // The Watch gets an "off" that it can confirm.
+            return addMissingMode(for: state) ? sendMessage() : ()
+        }
         if isDue(after: Self.newsInterval) { sendMessage() }
+    }
+
+    /// The app can end, or a save can fail, after the numbers are saved and before the mode is. Waits while the sensor's data isn't
+    /// known, because the Watch needs it to find its own numbers.
+    private func addMissingMode(for state: Auto.PhoneNumbers.State) -> Bool {
+        var profiles = savedProfiles
+        if case .ready(let profile) = readSensor() { profiles.append(profile) }
+        guard let profile = profiles.first(where: { $0.sensorUID == state.sensorUID && $0.unlockCode == state.unlockCode }),
+              let data = try? JSONEncoder().encode(profile) else { return false }
+        var next = saved
+        next.mode = .init(generation: UUID(), revision: nextRevision, isEnabled: false, sensorUID: state.sensorUID, profile: data)
+        if let old = saved.mode { next.earlierModes = Array(([old] + (next.earlierModes ?? [])).prefix(Self.maximumEarlierModes)) }
+        return save(next)
     }
 
     /// After a new NFC scan the Watch starts again with the sensor's data of that scan.
