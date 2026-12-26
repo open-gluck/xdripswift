@@ -586,6 +586,20 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertTrue(releases(record, 20))
     }
 
+    func testAnIPhoneReadingFromBeforeAClockChangeHidesNoMissingReading() {
+        for isReportedAgain in [false, true] {
+            var record = record()
+            XCTAssertTrue(record.apply(news(at: 60, reading: 60), at: at(60)))
+            // Both clocks are set back by an hour. The iPhone still names its last reading from before.
+            if isReportedAgain { XCTAssertTrue(record.apply(news(at: 1, reading: 60), at: at(1))) }
+            record.correctFutureTimes(at: at(2))
+            read(&record, 2)
+            XCTAssertEqual(record.lastReadingWithoutSuccessor, at(2))
+            XCTAssertTrue(record.apply(news(at: 5, reading: 4), at: at(5)))
+            XCTAssertNil(record.lastReadingWithoutSuccessor)
+        }
+    }
+
     // MARK: - Numbers on the iPhone
 
     private func withNumbers(_ body: (URL, Auto.PhoneNumbers) throws -> Void) throws {

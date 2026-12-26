@@ -531,7 +531,7 @@ enum DirectWatchAutoHandover {
         let isBluetoothOn: Bool
         let isLinkEnabled: Bool
         /// The latest live reading the iPhone received from the sensor itself.
-        let lastOwnReadingAt: Date?
+        var lastOwnReadingAt: Date?
 
         var canCollect: Bool { isBluetoothOn && isLinkEnabled }
     }
@@ -823,6 +823,8 @@ enum DirectWatchAutoHandover {
             lastWatchReadingAt = corrected(lastWatchReadingAt, latest: now)
             holdStartedAt = corrected(holdStartedAt, latest: now)
             notBefore = corrected(notBefore, latest: now.addingTimeInterval(Limits.pauseWithoutReading))
+            // It would look newer than each reading of the Watch. When it really was, nobody knows.
+            if let date = evidence?.lastOwnReadingAt, Self.isInFuture(date, now) { evidence?.lastOwnReadingAt = nil }
         }
 
         /// Returns false for news about something else, from the future, or older than what is known.
@@ -831,6 +833,7 @@ enum DirectWatchAutoHandover {
                   !Self.isInFuture(news.measuredAt, now),
                   evidence.map({ news.measuredAt > $0.measuredAt || Self.isInFuture($0.measuredAt, now) }) ?? true else { return false }
             evidence = news
+            correctFutureTimes(at: now)
             // Before the correction, which can count the last return as costly after all.
             if news.canCollect, news.measuredAt > lastReturn?.returnedAt ?? .distantPast { costlyReturns = 0 }
             correctLastReturn()
