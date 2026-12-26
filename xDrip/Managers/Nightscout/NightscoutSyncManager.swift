@@ -129,6 +129,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     private var bgReadingsReplacementTask: Task<Void, Never>?
     private var bgReadingsReplacementTaskIdentifier: String?
     private var automaticReadingsTask: Task<Void, Never>?
+    /// What this address didn't accept. Each upload goes on with the others, and tries these again once the others are through.
+    private var refusedReadings = (destination: "", dates: Set<Date>())
     private var bgReadingsReplacementBlocksDirectLiveUpload = false
     private var pendingDirectBgUploadAfterReplacement = false
     private var pendingDirectBgUploadLastConnectionStatusChangeTimeStamp: Date?
@@ -1747,25 +1749,30 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         automaticReadingsTask = Task { @MainActor [weak self] in
             // One request at a time. After each one, the next readings are chosen with the settings of that moment.
             var size = ConstantsNightscout.maxReadingsToUpload
-            var refused = Set<Date>()
-            while await self?.uploadNextAutomaticReadings(size: &size, refused: &refused) == true {}
+            var refusals = 0
+            while await self?.uploadNextAutomaticReadings(size: &size, refusals: &refusals) == true {}
             self?.automaticReadingsTask = nil
         }
     }
 
-    /// Returns false when there is nothing left to do now. `refused` are left out until the next pass.
-    @MainActor private func uploadNextAutomaticReadings(size: inout Int, refused: inout Set<Date>) async -> Bool {
+    /// Returns false when there is nothing left to do now, or after three readings that were refused.
+    @MainActor private func uploadNextAutomaticReadings(size: inout Int, refusals: inout Int) async -> Bool {
         // Also while nothing may be sent, so that a later change of the address is noticed.
         _ = bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
                                            lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
         // A rebuilt history first deletes what it no longer shows.
         _ = await bgReadingsReplacementTask?.result
         guard UserDefaults.standard.nightscoutEnabled, shouldAllowNightscoutBgWrites(), historicalBgUploadScheduleAllowsWrites else { return false }
+        let destination = bgUploadDestination
+        if refusedReadings.destination != destination { refusedReadings = (destination, []) }
         let readings = bgReadingsAccessor.automaticReadingsToUpload(
-            to: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading, lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading,
-            minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes
-        ).filter { !refused.contains($0.timeStamp) }.prefix(size).map { (reading: $0, value: $0.historicalValue, date: $0.timeStamp) }
-        guard !readings.isEmpty else { return false }
+            to: .nightscout, destination: destination, since: earliestAutomaticReading, lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading,
+            minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes, refused: refusedReadings.dates
+        ).prefix(size).map { (reading: $0, value: $0.historicalValue, date: $0.timeStamp) }
+        guard !readings.isEmpty else {
+            refusedReadings.dates = []
+            return false
+        }
         let formatter = Date.ISODateFormatter()
         let payloads = readings.map { entry -> [String: Any] in
             let trend = bgReadingsAccessor.historicalUploadTrend(for: entry.reading)
@@ -1775,15 +1782,17 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             payload.removeValue(forKey: "_id")
             return payload
         }
-        let destination = bgUploadDestination
         let (answer, result) = await withCheckedContinuation { continuation in
             uploadDataAndGetResponse(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath) { continuation.resume(returning: ($0, $1)) }
         }
         if result == .refused {
             // Smaller requests find the reading that is to blame, so that it doesn't hold back the others.
             size = readings.count > 1 ? readings.count / 2 : ConstantsNightscout.maxReadingsToUpload
-            if readings.count == 1 { refused.insert(readings[0].date) }
-            return refused.count < 3
+            if readings.count == 1 {
+                refusedReadings.dates.insert(readings[0].date)
+                refusals += 1
+            }
+            return refusals < 3
         }
         // Nightscout answers with the saved entries. A login page, for example, also has a successful status.
         guard result.successFull() else { return false }

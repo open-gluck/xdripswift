@@ -1409,6 +1409,23 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(watch.forPhone(sent).watchDexcomShareOwned, false)
         XCTAssertEqual(watch.forPhone(sent).watchNightscoutOwned, true)
     }
+
+    /// Three refused readings end an upload. The next one goes on behind them.
+    func testReadingsThatAreNeverAcceptedDoNotStopEachUploadAtTheSamePlace() async throws {
+        let rows = [60.0, 50, 40, 30, 20].map { automaticRow($0) }
+        // Only this one is too close to a refused one.
+        automaticRow(39)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.neverAccept(rows[0].timeStamp, rows[1].timeStamp, rows[2].timeStamp)
+        try await phoneUploads()
+        assertServer([])
+        try await phoneUploads()
+        assertServer([20, 30, 39])
+        // The first upload that found nothing else has forgotten them.
+        StubServer.neverAccept()
+        try await phoneUploads()
+        assertServer([20, 30, 39, 50, 60])
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
@@ -1431,7 +1448,7 @@ private final class StubServer: URLProtocol {
         var failsAfterPosts: Int?
         var duringNextPost: (() -> Void)?
         var isShareSessionExpired = false
-        var neverAccepted: Date?
+        var neverAccepted: Set<Date> = []
     }
     private static let lock = NSLock()
     private static var state = State()
@@ -1439,7 +1456,7 @@ private final class StubServer: URLProtocol {
     static func reset() { lock.withLock { state = State() } }
     /// Runs on the main thread after the server has the next readings of the iPhone, and before the iPhone gets the answer.
     static func duringNextPost(_ action: @escaping () -> Void) { lock.withLock { state.duringNextPost = action } }
-    static func neverAccept(_ date: Date) { lock.withLock { state.neverAccepted = date } }
+    static func neverAccept(_ dates: Date...) { lock.withLock { state.neverAccepted = Set(dates) } }
     static func expireShareSession() { lock.withLock { state.isShareSessionExpired = true } }
     static func forget() { lock.withLock { (state.nightscoutPosts, state.hosts) = ([], []) } }
     static var mode: Mode { get { lock.withLock { state.mode } } set { lock.withLock { state.mode = newValue } } }
@@ -1492,7 +1509,7 @@ private final class StubServer: URLProtocol {
             let entries = ((try? JSONSerialization.jsonObject(with: body)) as? [[String: Any]] ?? []).filter { $0["type"] as? String == "sgv" }
             guard !entries.isEmpty else { return (200, Data("[]".utf8)) }
             if let limit = state.failsAfterPosts, state.nightscoutPosts.count >= limit { return (500, Data()) }
-            if let date = state.neverAccepted, entries.contains(where: { self.date($0) == date }) { return (400, Data()) }
+            if !state.neverAccepted.isDisjoint(with: entries.compactMap(date)) { return (400, Data()) }
             state.hosts.insert(request.url?.host ?? "")
             state.nightscoutPosts.append(entries.compactMap { entry in date(entry).map { ($0, entry["_id"] != nil) } })
             for entry in entries {
@@ -1519,7 +1536,7 @@ private final class StubServer: URLProtocol {
             state.isShareSessionExpired = false
             return (500, Data(#"{"Code":"SessionNotValid"}"#.utf8))
         }
-        if let date = state.neverAccepted, dates.contains(date) { return (500, Data(#"{"Code":"InvalidArgument"}"#.utf8)) }
+        if !state.neverAccepted.isDisjoint(with: dates) { return (500, Data(#"{"Code":"InvalidArgument"}"#.utf8)) }
         state.sharePosts.append(dates)
         guard state.share.isDisjoint(with: dates) else { return (500, Data(#"{"Code":"DuplicateEgvPosted"}"#.utf8)) }
         state.share.formUnion(dates)

@@ -59,6 +59,9 @@ struct DexcomShareBackfillReading {
     private var loginTaskID: UUID?
     private var uploadTask: Task<Void, Never>?
     private var needsAnotherUploadPass = false
+    /// Readings of an automatic handover that this account didn't accept. Each upload goes on with the others, and tries these
+    /// again once the others are through.
+    private var refusedReadings = Set<Date>()
     /// Invalidates responses started before the account, mode or enable setting changed.
     private var generation = UUID()
     private var configuration: Configuration
@@ -162,8 +165,8 @@ struct DexcomShareBackfillReading {
         nextAutomaticReading = { destination, earliest, refused in
             bgReadingsAccessor.automaticReadingsToUpload(to: .dexcomShare, destination: destination, since: earliest,
                                                          lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading,
-                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes)
-                .first { !refused.contains($0.timeStamp) }.map { reading in
+                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes, refused: refused)
+                .first.map { reading in
                 DexcomShareBackfillReading(measuredAt: reading.timeStamp, payload: payload(for: reading)) {
                     // It can be deleted during the request.
                     guard reading.managedObjectContext != nil else { return }
@@ -291,6 +294,7 @@ struct DexcomShareBackfillReading {
         uploadTask?.cancel()
         uploadTask = nil
         needsAnotherUploadPass = false
+        refusedReadings = []
         state.reset()
         return true
     }
@@ -386,19 +390,23 @@ struct DexcomShareBackfillReading {
 
             var backfilledCount = 0
             // Chosen again before each request, because the Watch can report meanwhile that it sent one.
-            var refused = Set<Date>()
+            var refusals = 0
             var refusal: ShareError?
-            while refused.count < 3, let reading = nextAutomaticReading(destination, earliest, refused) {
+            while refusals < 3 {
+                guard let reading = nextAutomaticReading(destination, earliest, refusedReadings) else {
+                    refusedReadings = []
+                    break
+                }
                 do {
                     let isSent = try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token) {
-                        self.nextAutomaticReading(destination, earliest, refused)?.measuredAt == reading.measuredAt
+                        self.nextAutomaticReading(destination, earliest, self.refusedReadings)?.measuredAt == reading.measuredAt
                     }
                     guard isSent else { continue }
                     reading.markAsSent?()
                     backfilledCount += 1
                 } catch let error as ShareError {
-                    // It is tried again the next time, and doesn't hold back the others.
-                    refused.insert(reading.measuredAt)
+                    refusedReadings.insert(reading.measuredAt)
+                    refusals += 1
                     refusal = error
                 }
             }

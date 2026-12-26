@@ -27,14 +27,16 @@ class BgReadingsAccessor: ObservableObject {
 
     /// The readings of an automatic handover that a service doesn't have and should get now, oldest first. The rows themselves are
     /// the queue: this is decided again before each upload. Empty while the state of the service can't be read or saved.
+    /// The `refused` ones are left out first, so that a neighbour can take their place.
     func automaticReadingsToUpload(to service: DirectWatchUploadService, destination: String, since earliest: Date, lastUpload: Date?,
-                                   minutesApart: Double) -> [BgReading] {
+                                   minutesApart: Double, refused: Set<Date> = []) -> [BgReading] {
         // One interval more, for the neighbours of the first one.
         guard let (nearby, uploads, changedAt) = checkedReadings(for: service, destination: destination,
                                                       since: earliest.addingTimeInterval(-minutesApart * 60), lastUpload: lastUpload) else { return [] }
         let sent = Self.sentFlag(of: service)
         let waiting = nearby.filter {
             $0.timeStamp >= earliest && $0.isAutomaticWatchReading && !$0[keyPath: sent] && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0
+                && !refused.contains($0.timeStamp)
         }.filter { row in
             // Unless they may be close together, none fits between two uploads of a period, also when the Watch took over for a moment.
             2 * minutesApart <= ServiceState.longestPause || !uploads.contains { $0.contains(row.timeStamp) }
