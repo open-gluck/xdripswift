@@ -1287,9 +1287,13 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
                                                    postProcessing: BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout,
                                                                                            healthKitManager: nil, readSavedWatchCollectionHandover: { nil }))
                 let prefix = "libre2:0102030405060708:"
+                let share = DirectWatchPhoneSettings.dexcomShareUploadSettings(defaults)
+                let destinations = [DirectWatchUploadDestination.name(DirectWatchPhoneSettings.nightscoutUploadSettings(defaults).destination),
+                                    DirectWatchUploadDestination.name(share.baseURL, share.username, share.serialNumber)]
                 let earlier = [20.0, 10].map {
                     DirectWatchBgReading(id: prefix + "\(100 - Int($0))", physicalSensorSessionId: prefix + sensor.id, timeStamp: minutesAgo($0), mgDl: 100,
-                                         overlapWindow: 30, watchCollectedAt: minutesAgo($0), watchNightscoutOwned: true, watchDexcomShareOwned: true, isAutomatic: true)
+                                         overlapWindow: 30, watchCollectedAt: minutesAgo($0), watchNightscoutOwned: true, watchDexcomShareOwned: true, isAutomatic: true,
+                                         uploadDestinations: destinations)
                 }
                 XCTAssertEqual(phone.importEarlierSensorReadings(earlier, autoHandover: phoneMode).saved.count, 2)
             } else {
@@ -1545,6 +1549,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             defaults.nightscoutUrl = "https://first.invalid"
             defaults.dexcomShareAccountName = "first-\(UUID().uuidString)"
             try await settle()
+            sendSettings()
             // The iPhone knows the address before the change.
             collect(40)
             try await syncAll()
@@ -1574,6 +1579,101 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             try await phoneUploads()
             assertServer([20, 40])
         }
+    }
+
+    /// The Watch doesn't know the new address yet when it collects and sends the reading. They are the first ones the iPhone gets, or later ones.
+    func testTheWatchStillSendsToTheOldAddressAfterTheChange() async throws {
+        for isFirst in [true, false] {
+            try startOver()
+            defaults.nightscoutUrl = "https://first.invalid"
+            defaults.dexcomShareAccountName = "first-\(UUID().uuidString)"
+            try await settle()
+            sendSettings()
+            if !isFirst {
+                collect(40)
+                try await syncAll()
+            }
+            // The change is older than the readings.
+            defaults.nightscoutUrl = "https://second.invalid"
+            defaults.dexcomShareAccountName = "second-\(UUID().uuidString)"
+            try await phoneUploads()
+            for service in [DirectWatchUploadService.nightscout, .dexcomShare] {
+                let key = BgReadingsAccessor.stateKey(of: service)
+                guard let data = defaults.data(forKey: key) else { continue }
+                var state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                state["changedAt"] = minutesAgo(30).timeIntervalSinceReferenceDate
+                defaults.set(try JSONSerialization.data(withJSONObject: state), forKey: key)
+            }
+            collect(20)
+            try await watchUploads()
+            let batch = try XCTUnwrap(nextBatch())
+            XCTAssertEqual(try JSONDecoder().decode([DirectWatchBgReading].self, from: batch).map(\.watchNightscoutOwned), [true])
+            StubServer.reset()
+            confirm(try importOnPhone(batch))
+            try await phoneUploads()
+            assertServer([20])
+            XCTAssertEqual(StubServer.nightscoutHosts, ["second.invalid"])
+        }
+    }
+
+    /// The history is rebuilt with five-minute readings. The Watch says only then that it sent one that was removed.
+    func testALateSentDoesNotKeepOutTheReplacement() async throws {
+        for minute in [10.0, 12] { automaticRow(minute) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        let stored = rows().sorted { $0.timeStamp > $1.timeStamp }
+        stored[0].isSuppressedByFiveMinuteCadence = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        BgReadingsAccessor.markAsSent(stored[0], nightscout: true, dexcomShare: false, isAutomatic: true)
+        defaults.uploadReadingstoDexcomShare = false
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [12])
+    }
+
+    /// The older reading still waits when the newer one is already sent.
+    func testAWaitingReadingNextToASentOneAfterAChangedUploadInterval() async throws {
+        defaults.storeFrequentReadingsInNightscout = true
+        sendSettings()
+        StubServer.mode = .down
+        collect(12)
+        try await settle()
+        StubServer.mode = .up
+        collect(11)
+        try await settle()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [11])
+        defaults.storeFrequentReadingsInNightscout = false
+        defaults.nightscoutAPIKey = "changed"
+        sendSettings()
+        try await watchUploads()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [11])
+        XCTAssertEqual(watch.nightscoutUploader.pendingCount, 0)
+    }
+
+    /// The address changes while the Watch waits for an answer, which is then lost.
+    func testTheWatchDoesNotAskTheOldAddressAfterAChange() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        sendSettings()
+        StubServer.holdsWatch = true
+        collect(10)
+        for _ in 0..<40 where StubServer.held < 1 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(StubServer.held, 1)
+        StubServer.mode = .answerLost
+        defaults.nightscoutUrl = "https://second.invalid"
+        sendSettings()
+        StubServer.holdsWatch = false
+        try await settle()
+        XCTAssertEqual(StubServer.nightscoutPosts.count, 1)
+        XCTAssertEqual(StubServer.requests, 1, "it asked whether the reading had arrived")
+    }
+
+    /// The user removes the password during the first of several requests.
+    func testTheIPhoneStopsWhenThePasswordIsRemoved() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        for minute in 1...(ConstantsNightscout.maxReadingsToUpload + 20) { automaticRow(Double(minute) * 5) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.duringNextPost { self.defaults.nightscoutAPIKey = nil }
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscoutPosts.count, 1)
     }
 
     /// The history is rebuilt before the iPhone uploads anything to the new address.

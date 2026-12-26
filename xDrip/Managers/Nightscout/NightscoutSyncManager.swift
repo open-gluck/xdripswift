@@ -1749,8 +1749,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
     /// Readings of an automatic handover that the Watch didn't send. The normal upload skips them, so its cursor says nothing about them.
     func uploadAutomaticReadings() {
-        guard automaticReadingsTask == nil, UserDefaults.standard.nightscoutUrl != nil,
-              UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil else { return }
+        guard automaticReadingsTask == nil, hasNightscoutAccess else { return }
         automaticReadingsTask = Task { @MainActor [weak self] in
             // One request at a time. After each one, the next readings are chosen with the settings of that moment.
             var size = ConstantsNightscout.maxReadingsToUpload
@@ -1760,6 +1759,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
     }
 
+    private var hasNightscoutAccess: Bool {
+        let defaults = UserDefaults.standard
+        return defaults.nightscoutUrl != nil && (defaults.nightscoutAPIKey != nil || defaults.nightscoutToken != nil)
+    }
+
     /// Returns false when there is nothing left to do now, or after three readings that were refused.
     @MainActor private func uploadNextAutomaticReadings(size: inout Int, refusals: inout Int) async -> Bool {
         // Also while nothing may be sent, so that a later change of the address is noticed.
@@ -1767,7 +1771,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                                            lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
         // A rebuilt history first deletes what it no longer shows.
         _ = await bgReadingsReplacementTask?.result
-        guard UserDefaults.standard.nightscoutEnabled, shouldAllowNightscoutBgWrites(), historicalBgUploadScheduleAllowsWrites else { return false }
+        guard UserDefaults.standard.nightscoutEnabled, hasNightscoutAccess, shouldAllowNightscoutBgWrites(),
+              historicalBgUploadScheduleAllowsWrites else { return false }
         let destination = bgUploadDestination
         if refusedReadings.destination != destination { refusedReadings = (destination, []) }
         let readings = bgReadingsAccessor.automaticReadingsToUpload(

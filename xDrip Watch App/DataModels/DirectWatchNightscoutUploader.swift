@@ -214,9 +214,10 @@ import Security
         store.deliveries = store.deliveries.filter { $0.value.isAutomatic != true || $0.value.destination == destination }
     }
 
-    /// False when it was given back or dropped while its request was prepared.
+    /// False when it was given back or dropped, or uploads were turned off, while its request was prepared or running.
     private func isStillWanted(_ delivery: Delivery) -> Bool {
-        delivery.isAutomatic != true || store.deliveries[delivery.payload.sampleID]?.destination == delivery.destination
+        delivery.isAutomatic != true
+            || (store.configuration?.enabled == true && store.deliveries[delivery.payload.sampleID]?.destination == delivery.destination)
     }
 
     func stageReading(_ reading: DirectWatchBgReading, previous: () -> DirectWatchBgReading?) -> Bool {
@@ -466,6 +467,7 @@ import Security
     }
 
     private func readBack(_ delivery: Delivery, credentials: DirectWatchNightscoutCredentials) async -> ReadBackResult {
+        guard isStillWanted(delivery) else { return .uncertain }
         var result = ReadBackResult.uncertain
         defer { diagnose("GET verification: measuredAt=\(delivery.payload.date.ISO8601Format()), result=\(result)") }
         guard var request = Self.request(destination: delivery.destination, credentials: credentials, method: "GET"),
