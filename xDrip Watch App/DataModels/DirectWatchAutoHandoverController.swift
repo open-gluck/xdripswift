@@ -279,7 +279,7 @@ extension DirectWatchAutoHandover {
                 // No time is left. It goes on when the app runs again.
                 Task {
                     await waitUntilStopped()
-                    while attempt() == nil { await sleep(0.2) }
+                    while attempt() == nil { await sleep(5) }
                 }
             }
         }

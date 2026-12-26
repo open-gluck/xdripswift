@@ -1034,7 +1034,9 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
                 let task = Task { await work(); events.append("may sleep") }
                 if !hasTime { task.cancel() }
             }
+            var waits: [TimeInterval] = []
             controller.sleep = {
+                waits.append($0)
                 if $0 == 1 { events.append("submitting") }
                 try? await Task.sleep(for: .milliseconds(5))
             }
@@ -1055,6 +1057,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             XCTAssertEqual(isStarted, hasTime)
             for _ in 0..<100 where !events.contains("started") || !events.contains("may sleep") { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(events.first, "awake")
+            XCTAssertEqual(waits.contains(5), !hasTime, "the app isn't kept awake any more")
             XCTAssertEqual(radio.ends, 1)
             XCTAssertEqual(events.filter { $0 == "started" }.count, 1, "also when the time was over")
             if hasTime { XCTAssertEqual(events.filter { $0 != "may sleep" }, ["awake", "started", "submitting", "answered"]) }
