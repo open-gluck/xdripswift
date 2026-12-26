@@ -381,11 +381,17 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// Dexcom Share gets the last eight hours. The reading just before them still counts as a neighbour.
     func testTheStartOfThePeriodKeepsTheSpacing() async throws {
+        XCTAssertTrue(share.checkAutomaticDestination(), "from here on, it is known which account got a reading")
         automaticRow(481).watchDexcomShareOwned = true
         for minute in [479.0, 478, 477, 470] { automaticRow(minute) }
         XCTAssertTrue(core.saveChangesSynchronously())
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.share), [470])
+        // Another account got neither of them.
+        StubServer.reset()
+        defaults.dexcomShareAccountName = "other-\(UUID().uuidString)"
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [470, 479])
         // Only a neighbour, not one to send.
         try startOver()
         automaticRow(482)
@@ -893,6 +899,41 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(StubServer.nightscout.values.map { $0.json["sgv"] as? Int }, [120])
         XCTAssertTrue(row.watchNightscoutOwned)
         XCTAssertEqual(StubServer.nightscoutPosts.count, 2)
+        // Two that are close together, and then the user turns off frequent uploads.
+        defaults.storeFrequentReadingsInNightscout = true
+        let pair = [automaticRow(31), automaticRow(30)]
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.duringNextPost {
+            pair.forEach { $0.calculatedValue = 130 }
+            _ = self.core.saveChangesSynchronously()
+            self.defaults.storeFrequentReadingsInNightscout = false
+        }
+        for _ in 0..<2 { try await phoneUploads() }
+        XCTAssertEqual(StubServer.nightscout.mapValues { $0.json["sgv"] as? Int }, [minutesAgo(31): 130, minutesAgo(30): 130, minutesAgo(10): 120])
+    }
+
+    /// The general settings of the Watch can arrive before those of the automatic handover.
+    func testAnotherDestinationInAGeneralMessageIsNoticed() throws {
+        func general() throws -> [String: Any] {
+            DirectWatchSettings.advanceRevision()
+            let encoder = JSONEncoder()
+            return [DirectWatchUploadSettings.nightscoutConfigurationKey:
+                        try encoder.encode(DirectWatchPhoneSettings.nightscoutConfiguration(defaults, cloudUploadEnabled: false).0),
+                    DirectWatchUploadSettings.dexcomShareConfigurationKey:
+                        try encoder.encode(DirectWatchPhoneSettings.dexcomShareConfiguration(defaults, cloudUploadEnabled: false).0)]
+        }
+        XCTAssertFalse(watch.hasOtherDestination(than: try general()))
+        XCTAssertFalse(watch.hasOtherDestination(than: [:]))
+        defaults.nightscoutUrl = "https://second.invalid"
+        XCTAssertTrue(watch.hasOtherDestination(than: try general()))
+        // The revision of that message counts at once. Without its settings, neither service is ready.
+        XCTAssertEqual(watch.singleLinkReadyServices(revision: defaults.double(forKey: DirectWatchSettings.revisionKey)), [])
+        sendSettings()
+        XCTAssertFalse(watch.hasOtherDestination(than: try general()))
+        defaults.dexcomShareAccountName = "other-\(UUID().uuidString)"
+        XCTAssertTrue(watch.hasOtherDestination(than: try general()))
+        sendSettings()
+        XCTAssertEqual(watch.singleLinkReadyServices(revision: defaults.double(forKey: DirectWatchSettings.revisionKey)), [.nightscout, .dexcomShare])
     }
 
     /// Apple Health gets a limited number at once, and its position then moves past the ones that were left out.

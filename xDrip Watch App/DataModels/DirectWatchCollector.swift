@@ -1067,6 +1067,10 @@ extension DirectWatchSingleLinkRadio {
             isForReturnedGrant: hasReturnedSettings && !autoHandover.isEnabled, revision: revision,
             automaticRevision: autoHandover.saved?.uploadRevision)
         let keepsAutoUploads = uploadSettings == .ignore
+        // This message can arrive before the settings of the mode. Until those are here, nothing goes to the earlier address or account.
+        if keepsAutoUploads, revision > autoHandover.saved?.uploadRevision ?? .infinity, uploadCoordinator.hasOtherDestination(than: payload) {
+            autoHandover.compareUploadSettings(with: [revision])
+        }
         let applyUploadSettings = { [self] in
             guard !keepsAutoUploads else { return }
             autoHandover.uploadSettingsReplaced()

@@ -425,8 +425,9 @@ extension DirectWatchAutoHandover {
         onChange()
     }
 
-    /// At launch. The app can have ended after one or both uploaders saved newer settings and before this did. The newest ones count at
-    /// once, so an uploader with older ones sends nothing. The iPhone sends all settings again.
+    /// At launch, the app can have ended after one or both uploaders saved newer settings and before this did. And a general message
+    /// can say first that there is a newer address. The newest ones count at once, so an uploader with older ones sends nothing. The
+    /// iPhone sends all settings again.
     func compareUploadSettings(with revisions: [Double?]) {
         guard isEnabled, var next = saved, let old = next.uploadRevision, revisions.contains(where: { $0 != old }) else { return }
         next.uploadRevision = revisions.compactMap { $0 }.reduce(old, max)

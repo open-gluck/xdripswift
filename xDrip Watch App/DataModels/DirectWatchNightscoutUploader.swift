@@ -150,6 +150,11 @@ import Security
 
     // MARK: - Configuration and queue
 
+    func hasOtherDestination(than payload: [String: Any]) -> Bool {
+        guard let current = store.configuration, current.enabled, let next = Self.configuration(in: payload) else { return false }
+        return current.destination != next.destination
+    }
+
     static func configuration(in payload: [String: Any]) -> DirectWatchNightscoutConfiguration? {
         guard let data = payload[Self.configurationKey] as? Data, data.count <= 4096,
               let next = try? JSONDecoder().decode(DirectWatchNightscoutConfiguration.self, from: data),

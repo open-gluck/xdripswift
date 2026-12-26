@@ -112,7 +112,8 @@ class BgReadingsAccessor: ObservableObject {
                          lastUpload: Date?, beforeImport: Bool = false) -> (rows: [BgReading], uploads: [DateInterval], changedAt: Date)? {
         let defaults = UserDefaults.standard
         let key = Self.stateKey(of: service)
-        guard let rows = try? automaticOrSentReadings(since: earliest) else { return nil }
+        // Also those just before the period, because they keep out their neighbours in it.
+        guard let rows = try? automaticOrSentReadings(since: earliest.addingTimeInterval(-ServiceState.longestPause * 60)) else { return nil }
         let saved = Self.savedState(of: service)
         guard saved != nil || beforeImport || rows.contains(where: \.isAutomaticWatchReading) else { return ([], [], .distantPast) }
         let digest = destination.sha256()

@@ -158,6 +158,11 @@ import Security
     var isConfiguredToUpload: Bool { store.configuration?.enabled == true }
     var scheduleIsActive: Bool { store.configuration?.scheduleIsOn(at: .now) ?? false }
 
+    func hasOtherDestination(than payload: [String: Any]) -> Bool {
+        guard let current = store.configuration, current.enabled, let next = Self.configuration(in: payload) else { return false }
+        return (current.baseURL, current.username, current.serialNumber) != (next.baseURL, next.username, next.serialNumber)
+    }
+
     static func configuration(in payload: [String: Any]) -> DirectWatchDexcomShareConfiguration? {
         guard let data = payload[configurationKey] as? Data, data.count <= 4096,
               let next = try? JSONDecoder().decode(DirectWatchDexcomShareConfiguration.self, from: data),

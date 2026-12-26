@@ -136,6 +136,11 @@ import Foundation
     /// Of the settings that each uploader has saved. Nil for those of a manual handover.
     var settingsRevisions: [Double?] { [nightscoutUploader.settingsRevision, dexcomShareUploader.settingsRevision] }
 
+    /// Whether the automatic mode would still send to another address or account than the one in a general message.
+    func hasOtherDestination(than payload: [String: Any]) -> Bool {
+        nightscoutUploader.hasOtherDestination(than: payload) || dexcomShareUploader.hasOtherDestination(than: payload)
+    }
+
     func compareQueues(with readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
         reconcileStagedReadings(in: readings)
         // The app can have ended after the iPhone confirmed readings and before their uploads were given back.

@@ -1824,19 +1824,20 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             return false
         }
         guard bgUploadDestination == destination else { return false }
-        // During the request it can be hidden or deleted, or get another value, which is then sent again.
+        // During the request it can be hidden or deleted, or get another value, which is then corrected.
         func isGone(_ reading: BgReading) -> Bool {
             reading.managedObjectContext == nil || reading.isDeleted || reading.isSuppressedByFiveMinuteCadence
         }
         let present = readings.filter { saved.contains($0.date.toMillisecondsAsInt64()) && !isGone($0.reading) }
-        let unchanged = present.filter { $0.reading.historicalValue == $0.value }
+        let changed = present.filter { $0.reading.historicalValue != $0.value }.map(\.reading)
         let gone = readings.filter { isGone($0.reading) }
-        // The Watch can have reported meanwhile that it sent a changed one. Nightscout has the old value now all the same.
-        present.forEach { $0.reading.watchNightscoutOwned = $0.reading.historicalValue == $0.value }
+        present.forEach { $0.reading.watchNightscoutOwned = true }
         gone.filter { $0.reading.managedObjectContext != nil }.forEach { $0.reading.watchNightscoutOwned = false }
-        trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, unchanged.count)
+        trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, present.count)
         // Otherwise the same ones would be sent again at once, without an end.
-        let mayContinue = coreDataManager.saveChangesSynchronously() && !unchanged.isEmpty
+        let mayContinue = coreDataManager.saveChangesSynchronously() && !present.isEmpty
+        // Nightscout has the old value of these. As a correction, the upload interval can't leave them out.
+        if !changed.isEmpty { replaceBgReadingsInNightscout(bgReadings: changed) }
         await deleteBgReadingEntriesAtNightscout(timeStamps: gone.map(\.date), destination: destination)
         return mayContinue
     }
