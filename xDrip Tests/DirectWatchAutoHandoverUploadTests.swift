@@ -118,9 +118,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     /// The iPhone's current settings reach the Watch.
     private func sendSettings() {
         DirectWatchSettings.advanceRevision()
-        var settings = DirectWatchSingleLinkPhoneCoordinator.makeSettings(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil),
-                                                                          phoneSyncDisabled: false, watchCollectionAdjustment: nil)
-        settings.uploadSpacing = DirectWatchSingleLinkPhoneCoordinator.uploadSpacing()
+        let settings = DirectWatchSingleLinkPhoneCoordinator.makeAutomaticSettings(
+            alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), watchCollectionAdjustment: nil)
         XCTAssertTrue(settings.isValid)
         spacing = settings.uploadSpacing
         watch.receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
@@ -1396,6 +1395,19 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         collect(10)
         try await settle()
         assertServer([10])
+    }
+
+    func testAnotherShareRegionCountsAlsoWhileUploadsAreOff() async throws {
+        collect(10)
+        try await watchUploads()
+        let sent = try XCTUnwrap(readings.first)
+        defaults.uploadReadingstoDexcomShare = false
+        sendSettings()
+        XCTAssertEqual(watch.forPhone(sent).watchDexcomShareOwned, true, "the same region still has it")
+        defaults.useUSDexcomShareurl.toggle()
+        sendSettings()
+        XCTAssertEqual(watch.forPhone(sent).watchDexcomShareOwned, false)
+        XCTAssertEqual(watch.forPhone(sent).watchNightscoutOwned, true)
     }
 }
 

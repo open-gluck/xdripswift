@@ -267,7 +267,7 @@ struct DirectWatchDexcomShareConfiguration: Codable, Equatable, Sendable {
     let version: Int
     let revision: Double
     let enabled: Bool
-    let baseURL: String?
+    var baseURL: String?
     let username: String?
     let serialNumber: String?
     let schedule: String?

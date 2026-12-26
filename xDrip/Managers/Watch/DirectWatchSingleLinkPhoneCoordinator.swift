@@ -915,9 +915,8 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
     /// The same settings for the automatic handover. The revision stays, so equal data means that nothing changed.
     @MainActor func automaticHandoverSettings(for binding: DirectWatchPolicyControls.Binding) -> Data? {
         if UserDefaults.standard.double(forKey: DirectWatchSettings.revisionKey) <= 0 { DirectWatchSettings.advanceRevision() }
-        var settings = Self.makeSettings(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
-                                         phoneSyncDisabled: false, watchCollectionAdjustment: readWatchCollectionAdjustment?(binding))
-        settings.uploadSpacing = Self.uploadSpacing()
+        let settings = Self.makeAutomaticSettings(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
+                                                  watchCollectionAdjustment: readWatchCollectionAdjustment?(binding))
         guard settings.isValid else { return nil }
         return try? DirectWatchConfigurationSender.encoder().encode(settings)
     }
@@ -925,6 +924,15 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
     @MainActor func automaticHandoverEssentials(for binding: DirectWatchPolicyControls.Binding) -> DirectWatchAutoHandover.EssentialSettings {
         .init(alerts: DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: coreDataManager),
               adjustment: readWatchCollectionAdjustment?(binding))
+    }
+
+    @MainActor static func makeAutomaticSettings(alerts: DirectWatchMessages.GrantRequest.Settings.Alerts,
+                                                 watchCollectionAdjustment: WatchCollectionAdjustment?) -> DirectWatchMessages.GrantRequest.Settings {
+        var settings = makeSettings(alerts: alerts, phoneSyncDisabled: false, watchCollectionAdjustment: watchCollectionAdjustment)
+        settings.uploadSpacing = uploadSpacing()
+        // Also while Dexcom Share is off, because what the Watch sent to one region is missing in the other one.
+        settings.dexcomShare?.baseURL = DirectWatchPhoneSettings.dexcomShareUploadSettings(.standard).baseURL
+        return settings
     }
 
     static func uploadSpacing(_ defaults: UserDefaults = .standard) -> DirectWatchUploadSpacing {
