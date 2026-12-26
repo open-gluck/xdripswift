@@ -1597,20 +1597,34 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// The iPhone recovered a reading, the Watch sent its copy, and the iPhone's upload went on. Then the account changes.
     func testARecoveredReadingAlsoGetsToTheNewShareAccount() async throws {
-        defaults.nightscoutEnabled = false
-        let row = ownRow(20, isLive: false)
-        XCTAssertTrue(core.saveChangesSynchronously())
-        XCTAssertTrue(share.checkAutomaticDestination())
-        row.recordWatchCollection(at: Date(), collectedAt: row.timeStamp, allowsSharedCollection: false)
-        BgReadingsAccessor.markAsSent(row, nightscout: false, dexcomShare: true, isAutomatic: true)
-        ownRow(5)
-        XCTAssertTrue(core.saveChangesSynchronously())
-        try await phoneUploads()
-        XCTAssertEqual(minutes(StubServer.share), [5], "the Watch sent the other one")
-        StubServer.reset()
-        defaults.dexcomShareAccountName = "second"
-        try await phoneUploads()
-        XCTAssertEqual(minutes(StubServer.share), [20])
+        let account = defaults.dexcomShareAccountName
+        for hasEnded in [false, true] {
+            try startOver()
+            defaults.dexcomShareAccountName = account
+            defaults.nightscoutEnabled = false
+            ownRow(20, isLive: false)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            XCTAssertTrue(share.checkAutomaticDestination())
+            sendSettings()
+            collect(20)
+            try await watchUploads()
+            XCTAssertEqual(minutes(StubServer.share), [20])
+            if hasEnded {
+                // The import for a sensor that was stopped.
+                _ = try RootApplicationCoordinator.insertEarlierWatchReadings(readings.map(watch.forPhone), sensorID: sensor.id, deviceName: "test",
+                                                                              receivedAt: Date(), context: core.mainManagedObjectContext)
+            } else {
+                try await syncAll()
+            }
+            ownRow(5)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            try await phoneUploads()
+            XCTAssertEqual(minutes(StubServer.share), [5, 20])
+            StubServer.reset()
+            defaults.dexcomShareAccountName = "second"
+            try await phoneUploads()
+            XCTAssertEqual(minutes(StubServer.share), [20], "ended: \(hasEnded)")
+        }
     }
 
     /// Its time can be some seconds apart from the Watch's copy, which Nightscout has.

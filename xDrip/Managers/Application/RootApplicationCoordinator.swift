@@ -1214,6 +1214,9 @@ import AppIntents
             func isSent(_ service: DirectWatchUploadService) -> Bool { DirectWatchPhoneSettings.isSent(reading, to: service) }
             let idPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             if let row = existing.first(where: { bounds.contains($0.timeStamp) && $0.canBeReading(withIDPrefix: idPrefix) }) {
+                // As for the active sensor. Without it, Dexcom Share would skip the row after a change of the account.
+                row.recordWatchCollection(at: receivedAt, collectedAt: reading.watchCollectedAt, isBackfill: reading.isWatchBackfill,
+                                          allowsSharedCollection: false)
                 BgReadingsAccessor.markAsSent(row, nightscout: isSent(.nightscout), dexcomShare: isSent(.dexcomShare),
                                               isAutomatic: true)
                 continue
