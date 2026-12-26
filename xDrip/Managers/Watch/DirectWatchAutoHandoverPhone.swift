@@ -12,16 +12,13 @@ import UIKit
 
 extension DirectWatchAutoHandover {
     /// Keeps the app awake for a short time. iOS ends an app that doesn't give this time back, so it always ends:
-    /// with `end()`, or when iOS takes it back.
+    /// with `end()`, or when iOS takes it back. Work that is left then gets `end`, and must call it within a few seconds.
     @MainActor final class BackgroundTime {
         private var id = UIBackgroundTaskIdentifier.invalid
 
-        init(_ name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
+        init(_ name: String, onExpiration: @escaping @MainActor (_ end: @escaping @MainActor () -> Void) -> Void = { $0() }) {
             id = UIApplication.shared.beginBackgroundTask(withName: name) {
-                MainActor.assumeIsolated {
-                    onExpiration()
-                    self.end()
-                }
+                MainActor.assumeIsolated { onExpiration { self.end() } }
             }
         }
 

@@ -540,19 +540,20 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     /// The pause runs in the app and not as a start delay, because the system can carry out a delayed request minutes late.
     private func reconnectAfterRefusal(_ central: CBCentralManager) {
-        let reconnect = { [weak self, weak central] in
+        let reconnect = { [weak self, weak central] (end: @escaping @MainActor () -> Void) in
+            // The request has to reach the system before the app is suspended.
+            defer { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { end() } }
             guard let self, let central, !self.isReleased, self.getConnectionStatus() == .disconnected else { return }
             self.reconnectAfterDisconnect(central)
         }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             // Without a request, nothing would wake the app again.
-            let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 reconnect") { [weak self] in self?.runOnCentralQueue(reconnect) }
-            self.runOnCentralQueue(after: DirectWatchAutoHandover.Limits.refusedReconnectDelay) {
-                reconnect()
-                // The request has to reach the system before the app is suspended.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { time.end() }
+            let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 reconnect") { [weak self] end in
+                guard let self else { return end() }
+                self.runOnCentralQueue { reconnect(end) }
             }
+            self.runOnCentralQueue(after: DirectWatchAutoHandover.Limits.refusedReconnectDelay) { reconnect { time.end() } }
         }
     }
 
