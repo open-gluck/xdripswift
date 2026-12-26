@@ -1144,9 +1144,9 @@ class BgPostProcessingManager {
                 }
 
                 if let existingLatestVisibleReadingTimeStamp = latestVisibleReadingTimeStamp {
-                    // A late reading of the Watch that was hidden stays hidden when it is close to a later one, which may already
+                    // A late automatic reading of the Watch that was hidden stays hidden when it is close to a later one, which may already
                     // have been uploaded. Showing it would hide that one instead.
-                    let isBeforeVisibleReading = !rebuildCadenceFromStart && bgReading.valueIsFromWatch && bgReading.isSuppressedByFiveMinuteCadence
+                    let isBeforeVisibleReading = !rebuildCadenceFromStart && bgReading.isAutomaticWatchReading && bgReading.isSuppressedByFiveMinuteCadence
                         && bgReadings[(readingIndex + 1)...].prefix { $0.timeStamp.timeIntervalSince(bgReading.timeStamp) < minimumTimeBetweenVisibleReadingsInSeconds }
                             .contains { !$0.isSuppressedByFiveMinuteCadence }
                     if isBeforeVisibleReading
