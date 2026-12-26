@@ -1168,7 +1168,7 @@ import AppIntents
                 // The next sensor turns the five-minute setting off. Until then it still applies.
                 BgPostProcessingManager.hideExtraReadings(result.inserted, among: stored)
                 guard coreDataManager.saveChangesSynchronously() else { continue }
-                healthKitManager?.takeOverWatchReadings(result.rows)
+                healthKitManager?.takeOverWatchReadings(result.inserted)
                 nightscoutSyncManager?.uploadAutomaticReadings()
                 saved += result.confirmed
                 guard !result.inserted.isEmpty else { continue }
@@ -1195,11 +1195,11 @@ import AppIntents
     /// Nil when the sensor no longer exists.
     static func insertEarlierWatchReadings(
         _ readings: [DirectWatchBgReading], sensorID: String, deviceName: String, receivedAt: Date, context: NSManagedObjectContext
-    ) throws -> (confirmed: [String], inserted: [BgReading], rows: [BgReading])? {
+    ) throws -> (confirmed: [String], inserted: [BgReading])? {
         guard let sensor = try SensorsAccessor.sensor(id: sensorID, in: context) else { return nil }
         let entries = readings.compactMap { reading in reading.overlapBounds.map { (reading: reading, bounds: $0) } }
             .sorted { $0.reading.timeStamp < $1.reading.timeStamp }
-        guard let first = entries.map(\.bounds.lowerBound).min(), let last = entries.map(\.bounds.upperBound).max() else { return ([], [], []) }
+        guard let first = entries.map(\.bounds.lowerBound).min(), let last = entries.map(\.bounds.upperBound).max() else { return ([], []) }
         let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
         // A little earlier, for the slope of the first one.
         request.predicate = NSPredicate(format: "sensor == %@ AND timeStamp >= %@ AND timeStamp <= %@", sensor,
@@ -1208,13 +1208,11 @@ import AppIntents
         var existing = try context.fetch(request)
         var calibrations = [Calibration]()
         var inserted = [BgReading]()
-        var rows = [BgReading]()
         for (reading, bounds) in entries {
             let idPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             if let row = existing.first(where: { bounds.contains($0.timeStamp) && $0.canBeReading(withIDPrefix: idPrefix) }) {
                 BgReadingsAccessor.markAsSent(row, nightscout: reading.watchNightscoutOwned == true, dexcomShare: reading.watchDexcomShareOwned == true,
                                               isAutomatic: true)
-                rows.append(row)
                 continue
             }
             var previous = Array(existing.filter { $0.timeStamp < reading.timeStamp }.suffix(3).reversed())
@@ -1233,10 +1231,9 @@ import AppIntents
             if reading.isWatchBackfill { row.backfilledAt = reading.watchCollectedAt }
             sensor.noiseHistoryIsComplete = false
             inserted.append(row)
-            rows.append(row)
             existing.insert(row, at: existing.firstIndex { $0.timeStamp > row.timeStamp } ?? existing.endIndex)
         }
-        return (entries.map(\.reading.id), inserted, rows)
+        return (entries.map(\.reading.id), inserted)
     }
 
     private func importActiveSensorReadings(_ readings: [DirectWatchBgReading]) -> [String] {
@@ -1353,7 +1350,8 @@ import AppIntents
             .map { $0.reading }
         // Before the Watch hears that they are saved.
         if hasAutomaticReadings {
-            healthKitManager?.takeOverWatchReadings(stored)
+            // Only the new ones. The user can have deleted an earlier one in Apple Health.
+            healthKitManager?.takeOverWatchReadings(stored.filter { !overlap.stored.contains($0) })
             nightscoutSyncManager?.uploadAutomaticReadings()
         }
         if !confirmed.isEmpty {

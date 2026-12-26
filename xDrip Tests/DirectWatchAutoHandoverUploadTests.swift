@@ -1188,7 +1188,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let result = try XCTUnwrap(RootApplicationCoordinator.insertEarlierWatchReadings([101, 102].map(reading), sensorID: sensor.id, deviceName: "test",
                                                                                           receivedAt: now, context: core.mainManagedObjectContext))
         XCTAssertEqual(result.inserted.map(\.rawData), [102])
-        XCTAssertEqual(result.rows.map(\.rawData), [101, 102])
+        XCTAssertEqual(result.confirmed.count, 2)
         // Any other row with this time is still the same reading.
         try startOver()
         _ = ownRow(10)

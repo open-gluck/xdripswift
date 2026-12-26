@@ -959,7 +959,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
             DirectWatchBgReading(id: "\($0)", physicalSensorSessionId: "session", timeStamp: at(Double($0) - 10), mgDl: 100 + Double($0), overlapWindow: 30,
                                  watchCollectedAt: at(Double($0) - 10), isAutomatic: true)
         }
-        func insert() throws -> (confirmed: [String], inserted: [BgReading], rows: [BgReading])? {
+        func insert() throws -> (confirmed: [String], inserted: [BgReading])? {
             try RootApplicationCoordinator.insertEarlierWatchReadings(readings, sensorID: old.id, deviceName: "device", receivedAt: now, context: context)
         }
         let result = try XCTUnwrap(insert())
@@ -972,7 +972,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let again = try XCTUnwrap(insert())
         XCTAssertEqual(again.confirmed, ["0", "1", "2"])
         XCTAssertTrue(again.inserted.isEmpty)
-        XCTAssertTrue(again.rows[0].watchNightscoutOwned)
+        XCTAssertTrue(result.inserted[0].watchNightscoutOwned)
         context.delete(old)
         try context.save()
         XCTAssertNil(try RootApplicationCoordinator.insertEarlierWatchReadings(readings, sensorID: "gone", deviceName: "device", receivedAt: now, context: context))
