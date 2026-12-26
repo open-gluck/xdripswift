@@ -805,6 +805,9 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             try startOver()
             StubServer.reset()
             defaults.storeFrequentReadingsInNightscout = isFrequent
+            // From an earlier handover: only since then are the uploads of the iPhone recorded.
+            let earlier = automaticRow(60)
+            (earlier.watchNightscoutOwned, earlier.watchDexcomShareOwned) = (true, true)
             for (last, watch) in [(45.0, []), (40, []), (35, [39.0, 38, 37, 36]), (30, []), (25, [])] {
                 watch.forEach { automaticRow($0) }
                 XCTAssertTrue(core.saveChangesSynchronously())
