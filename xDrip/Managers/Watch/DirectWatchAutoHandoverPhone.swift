@@ -533,15 +533,16 @@ extension DirectWatchAutoHandover {
     }
 
     /// Decides for each automatic reading where it belongs, also after the mode was turned off. What is in no group can't be
-    /// decided yet, and the Watch sends it again. A manual handover checks its own readings.
+    /// decided yet, and the Watch sends it again. A manual handover checks its own readings. Without an active sensor, only a
+    /// sensor that has ended counts as an earlier one.
     func sort(_ readings: [DirectWatchBgReading], activeSensorID: String?) -> SortedReadings {
         var sorted = SortedReadings()
         let profiles = savedProfiles
         // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
-        guard isLoaded(), let activeSensorID, !profiles.isEmpty else { return sorted }
+        guard isLoaded(), !profiles.isEmpty else { return sorted }
         for (session, readings) in Dictionary(grouping: readings.filter { $0.isAutomatic == true }, by: \.physicalSensorSessionId) {
             guard let profile = profiles.first(where: { $0.physicalSensorSessionId == session }) else {
-                if !session.hasSuffix(activeSensorID) { sorted.refused += readings.map(\.id) }
+                if let activeSensorID, !session.hasSuffix(activeSensorID) { sorted.refused += readings.map(\.id) }
                 continue
             }
             let sensor: (start: Date, end: Date?)?
@@ -564,7 +565,7 @@ extension DirectWatchAutoHandover {
             if profile.binding.sensorSessionID == activeSensorID {
                 sorted.active = DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
                                                        historyOnly: false)
-            } else {
+            } else if activeSensorID != nil || sensor.end != nil {
                 sorted.earlier.append((profile.binding.sensorSessionID, profile.advertisementName, accepted))
             }
         }

@@ -705,6 +705,84 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         assertServer([44, 49, 54, 59])
     }
 
+    /// The user stopped the sensor on the iPhone before the Watch delivered its last readings.
+    func testTheLastReadingsOfAStoppedSensorAreSavedWithoutAnotherSensor() throws {
+        let uid = Data([1, 2, 3, 4, 5, 6, 7, 8])
+        let profile = DirectWatchLibre2Profile(
+            binding: .init(watchID: "watch", deviceID: "TESTSERIAL", sensorSessionID: sensor.id), sensorStartDate: sensor.startDate, sensorUID: uid,
+            patchInfo: Data(repeating: 1, count: 6), advertisementName: "ABBOTTTESTSERIAL", unlockCode: 42, unlockCounter: 0,
+            nonFixedSlopeEnabled: false, webOOPEnabled: true,
+            parameters: Libre1DerivedAlgorithmParameters(slope_slope: 0, slope_offset: 0, offset_slope: 0, offset_offset: 0,
+                isValidForFooterWithReverseCRCs: 0, extraSlope: 1, extraOffset: 0, sensorSerialNumber: "TESTSERIAL"))
+        let handover = DirectWatchAutoHandoverPhone(directory: directory, numbers: .init(directory: directory))
+        handover.readSensor = { .ready(profile) }
+        handover.setOn(true)
+        handover.readSensorTime = { [unowned self] id in
+            try SensorsAccessor.sensor(id: id, in: core.mainManagedObjectContext).map { ($0.startDate, $0.endDate) }
+        }
+        let late = (1...12).map { minute in
+            DirectWatchBgReading(id: profile.readingIDPrefix + "\(5_000 - minute)", physicalSensorSessionId: profile.physicalSensorSessionId,
+                                 timeStamp: minutesAgo(Double(minute) + 10), mgDl: 100, overlapWindow: 30,
+                                 watchCollectedAt: minutesAgo(Double(minute) + 10), isAutomatic: true)
+        }
+        phone = RootApplicationCoordinator(importingWith: core, activeSensor: nil, nightscout: nightscout, dexcomShare: share,
+                                           postProcessing: BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil,
+                                                                                   readSavedWatchCollectionHandover: { nil }))
+        XCTAssertTrue(phone.importEarlierSensorReadings(late, autoHandover: handover).saved.isEmpty, "it has not ended")
+        sensor.endDate = minutesAgo(5)
+        defaults.useFiveMinuteReadings = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertEqual(Set(phone.importEarlierSensorReadings(late, autoHandover: handover).saved), Set(late.map(\.id)))
+        XCTAssertEqual(rows().count, 12)
+        XCTAssertTrue(rows().allSatisfy { $0.sensor == sensor && $0.isAutomaticWatchReading })
+        XCTAssertEqual(minutes(rows().filter { !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp)), [12, 17, 22])
+    }
+
+    /// The Watch still has readings of an earlier manual handover while it sends automatic ones.
+    func testManualAndAutomaticReadingsInOneMessageAreBothSaved() {
+        var all = [20.0, 15, 10].map {
+            DirectWatchBgReading(id: "test-\($0)", physicalSensorSessionId: "session", timeStamp: minutesAgo($0), mgDl: 100, overlapWindow: 30,
+                                 watchCollectedAt: minutesAgo($0), isAutomatic: $0 == 20 ? nil : true)
+        }
+        func batch(_ readings: [DirectWatchBgReading]) -> DirectWatchImportBatch? {
+            .init(readings: readings, source: .init(transmitterType: .Libre2, deviceName: "test"), historyOnly: false)
+        }
+        func batches() -> [DirectWatchImportBatch] {
+            RootApplicationCoordinator.importBatches(all, configured: nil, automatic: {
+                let automatic = all.filter { $0.isAutomatic == true }
+                return automatic.isEmpty ? nil : batch(automatic)
+            }, manual: batch)
+        }
+        let saved = batches().flatMap { phone.persistWatchReadings($0, sensor: sensor, coreDataManager: core, bgReadingsAccessor: accessor) }
+        XCTAssertEqual(Set(saved), Set(all.map(\.id)))
+        XCTAssertEqual(minutes(rows().filter(\.isAutomaticWatchReading).map(\.timeStamp)), [10, 15])
+        XCTAssertEqual(rows().count, 3)
+        XCTAssertEqual(RootApplicationCoordinator.importBatches(all, configured: batch([all[0]]), automatic: { batch(all) }, manual: batch).count, 1)
+        all.removeFirst()
+        XCTAssertEqual(batches().count, 1)
+        all = []
+        XCTAssertEqual(batches().count, 1, "a manual handover also decides on an empty message")
+    }
+
+    /// 12:05 was deleted. The next processing shows another reading there, as it always did for a manual handover.
+    func testADeletedReadingIsReplacedForAManualHandover() throws {
+        for isAutomatic in [false, true] {
+            try startOver()
+            defaults.useFiveMinuteReadings = true
+            for minute in 5...30 where minute != 20 {
+                let row = isAutomatic ? automaticRow(Double(minute)) : ownRow(Double(minute))
+                row.valueIsFromWatch = true
+                row.isSuppressedByFiveMinuteCadence = !minute.isMultiple(of: 5)
+            }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil, readSavedWatchCollectionHandover: { nil })
+                .processLatestReadings(previousVisibleReadingTimeStamp: nil)
+            let visible = minutes(rows().filter { !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp))
+            XCTAssertEqual(visible.contains(19), !isAutomatic, "\(visible)")
+            XCTAssertEqual(visible.contains(15), isAutomatic, "\(visible)")
+        }
+    }
+
     func testTheSpacingBetweenAutomaticAndOtherReadings() throws {
         func chosen(_ build: () -> Void, lastUpload: Date? = nil) throws -> [Double] {
             try startOver()

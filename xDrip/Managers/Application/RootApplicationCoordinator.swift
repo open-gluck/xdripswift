@@ -230,7 +230,7 @@ import AppIntents
     override init() { super.init() }
 
     /// Only what an import of Watch readings needs, without starting the application services.
-    init(importingWith coreDataManager: CoreDataManager, activeSensor: Sensor, nightscout: NightscoutSyncManager,
+    init(importingWith coreDataManager: CoreDataManager, activeSensor: Sensor?, nightscout: NightscoutSyncManager,
          dexcomShare: DexcomShareUploadManager?, postProcessing: BgPostProcessingManager) {
         super.init()
         self.coreDataManager = coreDataManager
@@ -1142,26 +1142,30 @@ import AppIntents
     
     /// Imports readings through the normal glucose path and acknowledges only saved samples.
     private func importDirectWatchReadings(_ incoming: [DirectWatchBgReading]) -> [String] {
-        let earlier = importEarlierSensorReadings(incoming)
+        let earlier = watchManager.map { importEarlierSensorReadings(incoming, autoHandover: $0.autoHandover) } ?? ([], [])
         let readings = incoming.filter { !earlier.handled.contains($0.id) }
         let saved = earlier.saved + (!readings.isEmpty || incoming.isEmpty ? importActiveSensorReadings(readings) : [])
         watchManager?.autoHandover.readingsImported(incoming.filter { saved.contains($0.id) })
         return saved
     }
 
-    /// The Watch can deliver the last readings of a sensor after the next one was started. They complete the history, without alerts.
-    private func importEarlierSensorReadings(_ readings: [DirectWatchBgReading]) -> (handled: Set<String>, saved: [String]) {
-        guard UserDefaults.standard.isMaster, let sensor = activeSensor, let coreDataManager, let autoHandover = watchManager?.autoHandover else { return ([], []) }
+    /// The Watch can deliver the last readings of a sensor after it was stopped, also when the next one was started. They complete
+    /// the history, without alerts.
+    func importEarlierSensorReadings(_ readings: [DirectWatchBgReading], autoHandover: DirectWatchAutoHandoverPhone) -> (handled: Set<String>, saved: [String]) {
+        guard UserDefaults.standard.isMaster, let coreDataManager, let bgReadingsAccessor else { return ([], []) }
         var handled = Set<String>()
         var saved = [String]()
-        for group in autoHandover.sort(readings, activeSensorID: sensor.id).earlier {
+        for group in autoHandover.sort(readings, activeSensorID: activeSensor?.id).earlier {
             handled.formUnion(group.readings.map(\.id))
             do {
                 let context = coreDataManager.mainManagedObjectContext
                 guard let result = try Self.insertEarlierWatchReadings(group.readings, sensorID: group.sensorID, deviceName: group.deviceName,
                                                                        receivedAt: Date(), context: context) else { continue }
-                // The five-minute setting belongs to the active sensor. `handleSourceContextChanged` turned it off when that one
-                // started, so these rows are not hidden here.
+                // The next sensor turns the five-minute setting off. Until then it still applies.
+                if let first = result.inserted.first?.timeStamp, let last = result.inserted.last?.timeStamp {
+                    BgPostProcessingManager.hideExtraReadings(result.inserted, among: bgReadingsAccessor.getBgReadings(
+                        from: first.addingTimeInterval(-5 * 60), to: last.addingTimeInterval(5 * 60), on: context, includingSuppressed: true, includingEndpoints: true))
+                }
                 guard coreDataManager.saveChangesSynchronously() else { continue }
                 healthKitManager?.takeOverWatchReadings(result.rows)
                 nightscoutSyncManager?.uploadAutomaticReadings()
@@ -1236,24 +1240,35 @@ import AppIntents
             return []
         }
 
-        guard let batch = DirectWatchDexcomPhone.importableReadings(
+        let batches = Self.importBatches(readings, configured: DirectWatchDexcomPhone.importableReadings(
             readings, calibrator: calibrator, configuration: DirectWatchSettings.configuration, activeSensor: sensor,
             peripheralManager: bluetoothPeripheralManager,
             sensorSessionIdentityData: UserDefaults.standard.dexcomSensorSessionIdentityData
-        ) ?? automaticHandoverReadings(readings, sensor: sensor) ?? watchManager?.singleLink.importableSingleLinkReadings(
-            readings, activeSensorID: sensor.id, sensorStartDate: sensor.startDate
-        ) else {
+        ), automatic: { automaticHandoverReadings(readings, sensor: sensor) }, manual: {
+            watchManager?.singleLink.importableSingleLinkReadings($0, activeSensorID: sensor.id, sensorStartDate: sensor.startDate)
+        })
+        guard !batches.isEmpty else {
             if !readings.isEmpty {
                 trace("Direct to Watch import unavailable: no verified source for the active sensor",
                       log: log, category: ConstantsLog.categoryRootView, type: .info)
             }
             return []
         }
-        if batch.readings.count < readings.count {
+        let count = batches.map(\.readings.count).reduce(0, +)
+        if count < readings.count {
             trace("Direct to Watch import skipped %{public}@ readings during source, time or value validation",
-                  log: log, category: ConstantsLog.categoryRootView, type: .info, (readings.count - batch.readings.count).description)
+                  log: log, category: ConstantsLog.categoryRootView, type: .info, (readings.count - count).description)
         }
-        return persistWatchReadings(batch, sensor: sensor, coreDataManager: coreDataManager, bgReadingsAccessor: bgReadingsAccessor)
+        return batches.flatMap { persistWatchReadings($0, sensor: sensor, coreDataManager: coreDataManager, bgReadingsAccessor: bgReadingsAccessor) }
+    }
+
+    /// An earlier manual handover of the same sensor can have left readings that arrive together with automatic ones.
+    static func importBatches(_ readings: [DirectWatchBgReading], configured: DirectWatchImportBatch?, automatic: () -> DirectWatchImportBatch?,
+                              manual: ([DirectWatchBgReading]) -> DirectWatchImportBatch?) -> [DirectWatchImportBatch] {
+        if let configured { return [configured] }
+        guard let automatic = automatic() else { return manual(readings).map { [$0] } ?? [] }
+        let others = readings.filter { $0.isAutomatic != true }
+        return [others.isEmpty ? nil : manual(others), automatic].compactMap { $0 }
     }
 
     /// A manual handover that still collects checks its readings itself.

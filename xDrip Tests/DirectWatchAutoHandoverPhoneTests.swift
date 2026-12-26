@@ -743,7 +743,14 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.readSensorTime = { _ in throw CancellationError() }
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
+        // Without an active sensor, one that has ended is complete. Any other one may only not be loaded yet.
+        phone.readSensorTime = { _ in (self.at(-5_000), self.at(-1)) }
+        XCTAssertEqual(phone.sort(all, activeSensorID: nil).earlier.map(\.readings), [[good]])
+        XCTAssertEqual(phone.sort(all, activeSensorID: nil).refused, [bad.id])
         phone.readSensorTime = { _ in (self.at(-5_000), nil) }
+        XCTAssertTrue(phone.sort([good], activeSensorID: nil).earlier.isEmpty)
+        XCTAssertTrue(phone.sort([good], activeSensorID: nil).refused.isEmpty)
+        XCTAssertNil(phone.sort([good], activeSensorID: nil).active)
 
         for index in 0..<5 {
             sensor = .ready(profile(uid: otherUID, session: "session \(index)"))
