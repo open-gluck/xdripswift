@@ -2107,8 +2107,9 @@ extension DirectWatchSingleLinkRadio {
     private func dropRefusedReadings(_ refused: Set<String>) {
         guard !refused.isEmpty else { return }
         pendingIDs.subtract(refused)
-        if save() { log("The iPhone refused \(refused.count) readings for good, they are not sent any more") }
-        else { pendingIDs.formUnion(refused) }
+        guard save() else { return pendingIDs.formUnion(refused) }
+        log("The iPhone refused \(refused.count) readings for good, they are not sent any more")
+        giveBackUploads(refused)
     }
 
     func reportLogReply(requestID: String, offset: Int) -> [String: Any] {
