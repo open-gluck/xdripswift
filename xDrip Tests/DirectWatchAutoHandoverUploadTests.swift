@@ -1050,7 +1050,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     func testReadingsAreHeldBackWhileTheIPhoneAnswers() async throws {
         // Far ahead, so that a slow run doesn't reach the end of the wait.
-        collect(10, isReachable: true, at: .now + 60 * 60)
+        collect(10, isReachable: true, at: .now + 30 * 60)
         try await settle()
         XCTAssertEqual(StubServer.requests, 0)
         XCTAssertEqual(watch.nightscoutUploader.pendingCount, 1, "it is only later, in case the iPhone doesn't answer")

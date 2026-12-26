@@ -379,6 +379,11 @@ enum DirectWatchUploadRetry {
     static func delay(afterFailures failures: Int) -> TimeInterval {
         min(maximumDelay, pow(2, Double(min(failures, 11))) * 15)
     }
+
+    /// A later time than any delay is from before the clock was set back.
+    static func isDue(_ date: Date?, at now: Date) -> Bool {
+        date.map { $0 <= now || $0 > now.addingTimeInterval(maximumDelay) } ?? true
+    }
 }
 
 enum DirectWatchServiceReadingStatus: Equatable {

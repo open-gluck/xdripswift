@@ -600,6 +600,14 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    func testAClockSetBackDoesNotHoldBackUploads() {
+        let retry = DirectWatchUploadRetry.self
+        XCTAssertTrue(retry.isDue(nil, at: start))
+        XCTAssertTrue(retry.isDue(start, at: start))
+        XCTAssertFalse(retry.isDue(start + retry.maximumDelay, at: start))
+        XCTAssertTrue(retry.isDue(start + 2 * retry.maximumDelay, at: start))
+    }
+
     // MARK: - Numbers on the iPhone
 
     private func withNumbers(_ body: (URL, Auto.PhoneNumbers) throws -> Void) throws {

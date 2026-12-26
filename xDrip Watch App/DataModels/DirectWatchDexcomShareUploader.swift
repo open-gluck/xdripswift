@@ -460,7 +460,7 @@ import Security
         store.deliveries.values.filter {
             $0.awaitingReadingCommit != true && $0.uploadedAt == nil && !$0.authenticationBlocked
                 && mayDeliver($0.payload.sampleID, configuration: configuration)
-                && ($0.retryAt.map { $0 <= .now } ?? true)
+                && DirectWatchUploadRetry.isDue($0.retryAt, at: .now)
         }.min { $0.payload.date < $1.payload.date }
     }
 

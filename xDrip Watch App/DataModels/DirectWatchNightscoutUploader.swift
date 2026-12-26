@@ -430,7 +430,7 @@ import Security
     }
 
     private func nextDelivery(at date: Date, for returnedGrantID: DirectWatchPolicyControls.Grant.ID?) -> Delivery? {
-        pendingDeliveries(for: returnedGrantID).lazy.filter { $0.retryAt.map { $0 <= date } ?? true }
+        pendingDeliveries(for: returnedGrantID).lazy.filter { DirectWatchUploadRetry.isDue($0.retryAt, at: date) }
             .min { $0.payload.date < $1.payload.date }
     }
 
