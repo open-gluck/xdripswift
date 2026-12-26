@@ -101,9 +101,14 @@ struct DirectWatchSingleLinkSelection {
     }
 
     /// The sensor the automatic handover may use. The iPhone keeps its transmitter, so nothing is captured or stopped here.
-    static func automaticSensor(manager: BluetoothPeripheralManaging?, sensor: Sensor?, watchID: String?) -> DirectWatchAutoHandoverPhone.Sensor {
+    static func automaticSensor(manager: BluetoothPeripheralManaging?, readActiveSensor: () throws -> Sensor?,
+                                watchID: String?) -> DirectWatchAutoHandoverPhone.Sensor {
         let defaults = UserDefaults.standard
-        guard defaults.isMaster, !defaults.suppressUnLockPayLoad, let sensor else { return .unavailable }
+        guard defaults.isMaster, !defaults.suppressUnLockPayLoad else { return .unavailable }
+        let activeSensor: Sensor?
+        // Without this, a failed read would turn the mode off on a Watch that collects.
+        do { activeSensor = try readActiveSensor() } catch { return .unknown }
+        guard let sensor = activeSensor else { return .unavailable }
         guard let manager, let watchID, let transmitter = manager.getCGMTransmitter() else { return .unknown }
         guard let libre2 = transmitter as? CGMLibre2Transmitter, !libre2.usesGen2, libre2.isWebOOPEnabled() else { return .unavailable }
         guard let binding = binding(for: manager.getBluetoothPeripheral(for: libre2) as? Libre2, sensor: sensor, watchID: watchID),
