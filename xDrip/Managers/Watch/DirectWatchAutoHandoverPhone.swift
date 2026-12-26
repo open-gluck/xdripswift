@@ -550,7 +550,7 @@ extension DirectWatchAutoHandover {
                 sorted.refused += readings.map(\.id)
                 continue
             }
-            let end = (sensor.end ?? .distantFuture).addingTimeInterval(Auto.Limits.clockTolerance)
+            let end = sensor.end ?? .distantFuture
             let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
             var accepted = [DirectWatchBgReading]()
             for reading in readings {

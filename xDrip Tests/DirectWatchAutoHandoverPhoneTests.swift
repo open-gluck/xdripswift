@@ -746,11 +746,11 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         // A reading that is only too new can still be right.
         XCTAssertTrue(phone.sort([.init(id: old.readingIDPrefix + "5009", physicalSensorSessionId: old.physicalSensorSessionId,
                                                    timeStamp: at(600), mgDl: 100, overlapWindow: 30, isAutomatic: true)], activeSensorID: "next").refused.isEmpty)
-        // The sensor ended a moment before this reading, was deleted, or can't be looked up now.
-        phone.readSensorTime = { (self.at(-5_000), $0 == "session" ? self.at(-3.5) : nil) }
+        // The sensor ended just then or before this reading, was deleted, or can't be looked up now.
+        phone.readSensorTime = { (self.at(-5_000), $0 == "session" ? self.at(-3) : nil) }
         XCTAssertEqual(phone.sort([good], activeSensorID: "next").earlier.count, 1)
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
-        let outside: [(start: Date, end: Date?)?] = [(at(-5_000), at(-5)), (at(-2), nil), nil]
+        let outside: [(start: Date, end: Date?)?] = [(at(-5_000), at(-5)), (at(-5_000), at(-3) - 1), (at(-2), nil), nil]
         for sensor in outside {
             phone.readSensorTime = { _ in sensor }
             XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
