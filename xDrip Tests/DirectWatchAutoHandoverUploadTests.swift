@@ -529,6 +529,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let row = ownRow(minutes, isLive: false)
         row.id = BgReading.automaticWatchIDPrefix + row.id
         row.valueIsFromWatch = true
+        row.watchReceivedAt = Date()
         return row
     }
 
@@ -1158,6 +1159,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
         let row = automaticRow(10)
         _ = ownRow(20)
+        // Newer, but it arrived before that, so Apple Health had it.
+        automaticRow(5).watchReceivedAt = minutesAgo(4)
         XCTAssertTrue(core.saveChangesSynchronously())
         defaults.storeReadingsInHealthkit = true
         defaults.timeStampLatestHealthKitStoreBgReading = now

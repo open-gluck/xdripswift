@@ -237,7 +237,7 @@ public class HealthKitManager: NSObject {
     /// Call it before new ones are saved, so that none is lost when the app ends. `retryPendingBgReplacements` then stores them.
     func takeOverWatchReadings(_ readings: [BgReading]) {
         let new = readings.filter { $0.isAutomaticWatchReading && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0 }
-        guard let first = new.map(\.timeStamp).min() else { return }
+        guard let first = new.map({ $0.watchReceivedAt ?? Date() }).min() else { return }
         guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized else {
             let missed = UserDefaults.standard.object(forKey: Self.missedWatchReadingsKey) as? Date
             return UserDefaults.standard.set(min(missed ?? first, first), forKey: Self.missedWatchReadingsKey)
@@ -245,15 +245,15 @@ public class HealthKitManager: NSObject {
         pendingHealthKitReplacements.merge(new.map { ($0.id, $0.historicalValue) }) { $1 }
     }
 
-    /// The oldest reading that arrived while Apple Health was off or not authorized.
+    /// When the first reading arrived while Apple Health was off or not authorized.
     static let missedWatchReadingsKey = "healthKitMissedWatchReadings"
 
     /// Only what arrived while it was off. Everything else was stored once, and the user can have deleted it in Apple Health.
     func takeOverMissedWatchReadings() {
         guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized,
               let missed = UserDefaults.standard.object(forKey: Self.missedWatchReadingsKey) as? Date,
-              let readings = try? bgReadingsAccessor.automaticReadings(since: max(missed, Date(timeIntervalSinceNow: -7 * 24 * 60 * 60))) else { return }
-        takeOverWatchReadings(readings)
+              let readings = try? bgReadingsAccessor.automaticReadings(since: Date(timeIntervalSinceNow: -7 * 24 * 60 * 60)) else { return }
+        takeOverWatchReadings(readings.filter { $0.watchReceivedAt ?? .distantPast >= missed })
         UserDefaults.standard.removeObject(forKey: Self.missedWatchReadingsKey)
         retryPendingBgReplacements()
     }
