@@ -1515,12 +1515,32 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(rows().count, 1)
         try await settle()
     }
+
+    /// An outage or an account problem says nothing about the reading.
+    func testAnOutageIsNotARefusedReading() async throws {
+        for (mode, hasOwn) in [(StubServer.Mode.outage, false), (.outage, true), (.noReceiver, false), (.noReceiver, true)] {
+            try startOver()
+            defaults.nightscoutEnabled = false
+            defaults.timeStampLatestDexcomShareUploadedBgReading = nil
+            for minute in [40.0, 30, 20] { automaticRow(minute) }
+            if hasOwn { ownRow(5) }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            StubServer.mode = mode
+            share.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+            try await settle()
+            XCTAssertEqual(StubServer.failedUploads, 1, "\(mode) \(hasOwn)")
+            StubServer.mode = .up
+            share.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+            try await settle()
+            XCTAssertEqual(minutes(StubServer.share), hasOwn ? [5, 20, 30, 40] : [20, 30, 40])
+        }
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
 /// Share refuses a whole request when it has one of its readings. That is the worst case, the real answer is not known.
 private final class StubServer: URLProtocol {
-    enum Mode { case up, down, answerLost, loginPage, otherEntries }
+    enum Mode { case up, down, answerLost, loginPage, otherEntries, outage, noReceiver }
     typealias Entry = (date: Date, hasID: Bool)
 
     private struct State {
@@ -1530,6 +1550,7 @@ private final class StubServer: URLProtocol {
         var nightscoutPosts: [[Entry]] = []
         var hosts: Set<String> = []
         var deleteHosts: [String] = []
+        var failedUploads = 0
         var duringNextDelete: (() -> Void)?
         var share: Set<Date> = []
         var sharePosts: [[Date]] = []
@@ -1548,6 +1569,7 @@ private final class StubServer: URLProtocol {
     /// Runs on the main thread after the server has the next readings of the iPhone, and before the iPhone gets the answer.
     static func duringNextPost(_ action: @escaping () -> Void) { lock.withLock { state.duringNextPost = action } }
     static func duringNextDelete(_ action: @escaping () -> Void) { lock.withLock { state.duringNextDelete = action } }
+    static var failedUploads: Int { lock.withLock { state.failedUploads } }
     static var deleteHosts: [String] { lock.withLock { state.deleteHosts } }
     static func neverAccept(_ dates: Date...) { lock.withLock { state.neverAccepted = Set(dates) } }
     static func expireShareSession() { lock.withLock { state.isShareSessionExpired = true } }
@@ -1588,6 +1610,11 @@ private final class StubServer: URLProtocol {
             guard state.mode != .down else { return nil }
             if state.mode == .loginPage { return (200, Data("<html></html>".utf8)) }
             if state.mode == .otherEntries { return (200, Data(#"[{"type":"sgv","date":1000},null]"#.utf8)) }
+            let isUpload = path.contains("entries") || path.contains("PostReceiverEgvRecords")
+            if isUpload, [.outage, .noReceiver].contains(state.mode) {
+                state.failedUploads += 1
+                return state.mode == .outage ? (503, Data()) : (500, Data(#"{"Code":"MonitoredReceiverNotAssigned"}"#.utf8))
+            }
             if isShare { return answerShare(path, body) }
             if request.httpMethod == "DELETE" {
                 state.deleteHosts.append(request.url?.host ?? "")

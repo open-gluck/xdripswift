@@ -388,7 +388,7 @@ struct DexcomShareBackfillReading {
                           category: ConstantsLog.categoryDexcomShareUploadManager, type: .info,
                           batch.readings.count.description, batch.latestReading.ISO8601Format(),
                           Int(Date().timeIntervalSince(uploadStartedAt) * 1_000).description)
-                } catch let error as ShareError { batchRefusal = error }
+                } catch let error as ShareError where error.isAboutReadings { batchRefusal = error }
             }
 
             var backfilledCount = 0
@@ -407,7 +407,7 @@ struct DexcomShareBackfillReading {
                     guard isSent else { continue }
                     reading.markAsSent?()
                     backfilledCount += 1
-                } catch let error as ShareError {
+                } catch let error as ShareError where error.isAboutReadings {
                     refusedReadings.insert(reading.measuredAt)
                     refusals += 1
                     refusal = error
@@ -533,6 +533,13 @@ struct DexcomShareBackfillReading {
     private struct ShareError: Error {
         let code: String
         var httpStatus: Int? = nil
+
+        /// Dexcom answers with status 500 and a code of its own when it refuses a reading. Without such a code, only these statuses
+        /// are about what was sent. Everything else is an outage or an account problem, which the next request would have, too.
+        var isAboutReadings: Bool {
+            if ["HTTP 400", "HTTP 413", "HTTP 422"].contains(code) { return true }
+            return !["HTTP ", "InvalidResponse", "InvalidLoginResponse", "Session", "Monitor", "SSO_"].contains { code.hasPrefix($0) }
+        }
     }
 
     /// Only known codes are safe to put in developer traces. Error descriptions, userInfo,
