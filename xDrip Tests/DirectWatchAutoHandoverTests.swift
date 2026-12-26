@@ -838,6 +838,27 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    func testWithADamagedStateAndFullStorageTheIPhoneStillConnects() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(10_000))
+            try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone-numbers.json"))
+            let relaunched = Auto.PhoneNumbers(directory: directory)
+            func next(_ minute: Double) -> Auto.PhoneNumbers.Choice {
+                relaunched.next(after: 10_000, sensorUID: uid, unlockCode: 42, sensorStartDate: at(-5_000), at: at(minute))
+            }
+            try setWritable(false, directory)
+            XCTAssertEqual(next(10), .number(10_020))
+            XCTAssertEqual(next(11), .number(10_022))
+            XCTAssertTrue(relaunched.needsRecovery)
+            try setWritable(true, directory)
+            XCTAssertEqual(next(12), .number(10_024))
+            XCTAssertFalse(relaunched.needsRecovery)
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).current?.awaitsWatchOff, true)
+        }
+    }
+
     func testAfterAnUnreadableStateTheNumbersOfTheModeGoOn() throws {
         for breaksNumberFile in [false, true] {
             try withNumbers { directory, numbers in

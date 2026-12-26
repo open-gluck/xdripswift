@@ -1312,6 +1312,10 @@ import AppIntents
         // Phone receipt time explains provenance. Watch acquisition time alone determines
         // backfill, so an hour of offline delivery does not label normal samples as backfill.
         let receivedAt = Date()
+        // The user can have applied a change on the iPhone that the Watch didn't know yet. In an automatic handover it counts from its
+        // start, or the old adjustment could hide a low.
+        let adjustedSince = UserDefaults.standard.postProcessingApplyFromTimeStamp ?? .distantFuture
+        let ownAdjustment = bgPostProcessingManager?.watchCollectionAdjustment(forSensorID: sensor.id)
         let prepared = batch.readings.compactMap { reading -> (reading: DirectWatchBgReading, glucose: GlucoseData, bounds: ClosedRange<Date>)? in
             guard let bounds = reading.overlapBounds else { return nil }
             let glucose = GlucoseData(timeStamp: reading.timeStamp, glucoseLevelRaw: reading.mgDl,
@@ -1322,6 +1326,9 @@ import AppIntents
             glucose.watchNightscoutOwned = DirectWatchPhoneSettings.isSent(reading, to: .nightscout)
             glucose.watchDexcomShareOwned = DirectWatchPhoneSettings.isSent(reading, to: .dexcomShare)
             glucose.watchAdjustment = reading.watchAdjustment
+            if reading.isAutomatic == true, reading.watchAdjustment != nil, reading.timeStamp >= adjustedSince, let ownAdjustment {
+                glucose.watchAdjustment = ownAdjustment.result(for: reading)
+            }
             glucose.automaticWatchIDPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             return (reading, glucose, bounds)
         }

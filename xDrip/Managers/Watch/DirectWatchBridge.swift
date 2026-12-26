@@ -422,7 +422,7 @@ struct DirectWatchUploadPause {
     /// The service itself is down or wants fewer requests. Dexcom Share also uses 500 for answers about one request, with a code.
     static func isOutage(_ answer: (data: Data, response: URLResponse)) -> Bool {
         guard let status = (answer.response as? HTTPURLResponse)?.statusCode, status == 429 || status >= 500 else { return false }
-        return ((try? JSONSerialization.jsonObject(with: answer.data)) as? [String: Any])?["Code"] == nil
+        return status != 500 || ((try? JSONSerialization.jsonObject(with: answer.data)) as? [String: Any])?["Code"] == nil
     }
 
     /// For a new reading or changed settings.

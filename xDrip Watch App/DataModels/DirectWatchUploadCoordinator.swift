@@ -123,9 +123,12 @@ import Foundation
     }
 
     /// Until its queue can be read, an uploader accepts nothing. Then the queue is compared with the whole archive.
-    func readQueuesAgain(in readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
-        let isRead = [nightscoutUploader.readStoreAgain(), dexcomShareUploader.readStoreAgain()]
-        if isRead.contains(true) { compareQueues(with: readings, pendingIDs: pendingIDs) }
+    /// Returns whether one could be read again.
+    @discardableResult
+    func readQueuesAgain(in readings: [DirectWatchBgReading], pendingIDs: Set<String>) -> Bool {
+        guard [nightscoutUploader.readStoreAgain(), dexcomShareUploader.readStoreAgain()].contains(true) else { return false }
+        compareQueues(with: readings, pendingIDs: pendingIDs)
+        return true
     }
 
     var hasNoSettings: Bool { nightscoutUploader.hasNoSettings || dexcomShareUploader.hasNoSettings }

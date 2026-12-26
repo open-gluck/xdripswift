@@ -279,7 +279,11 @@ class BgPostProcessingManager {
 
         let bgReadingsToReplaceDownstream: [BgReading]
         if shouldRewriteFullDownstreamWindow {
-            bgReadingsToReplaceDownstream = bgReadings.filter { $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && $0.objectID != latestVisibleBgReading?.objectID }
+            // The normal upload and storage bring the newest reading, but not when it is from an automatic handover.
+            bgReadingsToReplaceDownstream = bgReadings.filter {
+                $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence
+                    && ($0.objectID != latestVisibleBgReading?.objectID || $0.isAutomaticWatchReading)
+            }
         } else if let latestVisibleBgReading = latestVisibleBgReading, let automaticRewriteStartDate = automaticRewriteStartDate {
             let automaticRewriteCandidates = bgReadings.filter { bgReading in
                 return bgReading.timeStamp >= automaticRewriteStartDate
@@ -312,18 +316,14 @@ class BgPostProcessingManager {
             ? bgReadings.filter { $0.isSuppressedByFiveMinuteCadence }
             : []
 
-        // The normal storage in Apple Health brings the newest reading, but not when it is from an automatic handover.
-        let newestOfWatch = shouldRewriteFullDownstreamWindow ? [latestVisibleBgReading].compactMap { $0 }.filter(\.isAutomaticWatchReading) : []
-        if !downstreamReadingsToDelete.isEmpty { healthKitManager?.deleteBgReadingsFromHealthKit(bgReadingIDs: downstreamReadingsToDelete.map { $0.id }) }
-        let readingsForHealthKit = downstreamReadingsToReplace + newestOfWatch
-        if !readingsForHealthKit.isEmpty { healthKitManager?.replaceBgReadingsInHealthKit(bgReadings: readingsForHealthKit) }
-
         if downstreamReadingsToReplace.count > 0 || downstreamReadingsToDelete.count > 0 {
             nightscoutSyncManager?.replaceBgReadingsInNightscout(
                 bgReadings: downstreamReadingsToReplace,
                 bgReadingsToDelete: downstreamReadingsToDelete,
                 blocksDirectLiveUpload: shouldRewriteFullDownstreamWindow
             )
+            healthKitManager?.deleteBgReadingsFromHealthKit(bgReadingIDs: downstreamReadingsToDelete.map { $0.id })
+            healthKitManager?.replaceBgReadingsInHealthKit(bgReadings: downstreamReadingsToReplace)
             return BgPostProcessingResult(shouldProcessDownstream: shouldProcessDownstream, rewroteDownstreamHistory: true)
         }
 

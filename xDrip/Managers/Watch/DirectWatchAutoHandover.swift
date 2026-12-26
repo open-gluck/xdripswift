@@ -477,16 +477,16 @@ enum DirectWatchAutoHandover {
                 // It was raised above every number before the mode ended, and only a new scan sets it back to zero.
                 catch NumberRefusal.storage where stockNumber > 0 { highest = stockNumber }
                 catch { return .refused(.storage) }
-                if state == nil, loadFailed, highest > 0 {
+                if loadFailed, state != nil || highest > 0 {
                     // This sensor used the mode, so the Watch may still compete.
                     // Its numbers followed the sensor's age, and may be ahead of what this iPhone knows.
                     let savedAge: Anchor?
                     do { savedAge = try store.savedAge() } catch { return .refused(.storage) }
-                    let recovered = State(sensorUID: sensorUID, unlockCode: unlockCode,
+                    let recovered = state ?? State(sensorUID: sensorUID, unlockCode: unlockCode,
                                           anchor: savedAge ?? sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) }, awaitsWatchOff: true)
-                    guard (try? DirectWatchSettings.writeJSONAtomically(recovered, to: url)) != nil else { return .refused(.storage) }
                     state = recovered
-                    loadFailed = false
+                    // Otherwise the next connection saves it.
+                    if (try? DirectWatchSettings.writeJSONAtomically(recovered, to: url)) != nil { loadFailed = false }
                 }
                 var number = Int(max(highest, stockNumber)) + 1
                 let isCurrent = state?.sensorUID == sensorUID && state?.unlockCode == unlockCode

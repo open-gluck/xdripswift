@@ -11,7 +11,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         .uploadReadingstoDexcomShare, .dexcomShareAccountName, .dexcomSharePassword, .dexcomShareUploadSerialNumber, .useUSDexcomShareurl,
         .dexcomShareUploadUseSchedule, .dexcomShareUploadSchedule, .timeStampLatestDexcomShareUploadedBgReading, .transmitterTypeAsString, .useFiveMinuteReadings,
         .fiveMinuteReadingsStartTimeStamp, .postProcessingStartTimeStamp, .postProcessingSourceContextIdentifier, .activeSensorStartDate,
-        .enableAdjustment, .enableGlucoseAdjustment, .enableCurveAdjustment, .enableSmoothing, .enableLatestReadingSmoothing
+        .enableAdjustment, .enableGlucoseAdjustment, .enableCurveAdjustment, .enableSmoothing, .enableLatestReadingSmoothing,
+        .postProcessingApplyFromTimeStamp, .bgAdjustmentEditingPreferences, .bgSmoothingStrength, .bgSmoothingAlgorithm, .bgSmoothingPeriodInMinutes
     ]
     private static let otherKeys = [
         NightscoutSyncManager.historicalBgQueueKey, "dexcomShareDirectWatchBackfillReceipts", "pendingHealthKitReplacements",
@@ -1225,6 +1226,64 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await settle()
     }
 
+    /// The app only allows an adjustment for a Libre 2 with this setting.
+    private func addLibre2() {
+        let libre2 = Libre2(address: "test", name: "test", alias: nil, nsManagedObjectContext: core.mainManagedObjectContext)
+        libre2.blePeripheral.webOOPEnabled = true
+        libre2.blePeripheral.shouldconnect = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+    }
+
+    private func apply(offset: Double?, from start: Date, _ manager: BgPostProcessingManager) -> Bool {
+        manager.applyPostProcessing(enableGlucoseAdjustment: offset != nil, enableCurveAdjustment: false, slope: 1, intercept: offset, adjustmentShapeType: .neutral,
+                                    applyFromTimeStamp: start, isBasicAdjustment: false, enteredBgValue: nil, sourceCalculatedValue: nil, enableSmoothing: false,
+                                    useFiveMinuteReadings: false, smoothingPeriodInMinutes: ConstantsBgSmoothing.defaultSmoothingPeriodInMinutes,
+                                    smoothingStrength: 1, processingStartDateOverride: start)
+    }
+
+    /// The Watch adjusted its readings before it heard that the user removed or changed the adjustment. A low must stay a low.
+    func testAChangedAdjustmentAlsoCountsForReadingsThatArriveLater() async throws {
+        defaults.nightscoutEnabled = false
+        defaults.uploadReadingstoDexcomShare = false
+        addLibre2()
+        for newOffset in [nil, 5.0] {
+            try startOver()
+            let manager = BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil, readSavedWatchCollectionHandover: { nil })
+            phone = RootApplicationCoordinator(importingWith: core, activeSensor: sensor, nightscout: nightscout, dexcomShare: share, postProcessing: manager)
+            // The iPhone recovered one of these minutes itself.
+            ownRow(3, isLive: false)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            XCTAssertTrue(apply(offset: 15, from: minutesAgo(120), manager))
+            let old = try XCTUnwrap(manager.watchCollectionAdjustment(forSensorID: sensor.id))
+            for minute in [90.0, 30, 3, 1] {
+                var reading = DirectWatchBgReading(id: "test-\(minute)", physicalSensorSessionId: "session", timeStamp: minutesAgo(minute), mgDl: 65,
+                                                   overlapWindow: 30, watchCollectedAt: minutesAgo(minute), isAutomatic: true)
+                reading.watchAdjustment = old.result(for: reading)
+                XCTAssertEqual(reading.effectiveGlucoseInMgDl, 80)
+                readings.insert(reading, at: 0)
+            }
+            XCTAssertTrue(apply(offset: newOffset, from: minutesAgo(60), manager))
+            XCTAssertEqual(importOnPhone(readings).count, 4)
+            let values = Dictionary(uniqueKeysWithValues: rows().map { (minutes([$0.timeStamp])[0], $0.baselineValue) })
+            let new = 65 + (newOffset ?? 0)
+            XCTAssertEqual(values, [90: 80, 30: new, 3: new, 1: new], "the one from before the change keeps its value")
+        }
+    }
+
+    /// The newest reading of the Watch, which Nightscout has already.
+    func testNightscoutGetsACorrectionOfTheNewestReading() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        addLibre2()
+        for minute in [20.0, 10] { collect(minute) }
+        try await watchUploads()
+        try await syncAll()
+        XCTAssertTrue(rows().allSatisfy(\.watchNightscoutOwned))
+        let manager = BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil, readSavedWatchCollectionHandover: { nil })
+        XCTAssertTrue(apply(offset: 15, from: minutesAgo(60), manager))
+        try await settle()
+        XCTAssertEqual(StubServer.nightscout.mapValues { $0.json["sgv"] as? Int }, [minutesAgo(20): 115, minutesAgo(10): 115])
+    }
+
     /// The user applies a change to the last hour, and the five-minute readings then end with the newest one.
     func testAppleHealthGetsANewestReadingThatBecomesVisible() throws {
         let keys = [UserDefaults.Key.timeStampLatestHealthKitStoreBgReading, .storeReadingsInHealthkit, .storeReadingsInHealthkitAuthorized].map(\.rawValue)
@@ -2041,6 +2100,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue([429, 500, 503].allSatisfy { isOutage($0) })
         XCTAssertTrue(isOutage(500, "[]"))
         XCTAssertFalse([200, 400, 401].contains { isOutage($0) })
+        XCTAssertTrue([429, 503].allSatisfy { isOutage($0, #"{"Code":"TooManyRequests"}"#) })
         XCTAssertFalse(isOutage(500, #"{"Code":"DuplicateEgvPosted"}"#))
     }
 
