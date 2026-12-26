@@ -1462,6 +1462,27 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await phoneUploads()
         XCTAssertEqual(StubServer.deleteHosts, ["first.invalid"], "one of two requests")
     }
+
+    /// The same message arrives twice, and the second one only after both devices have changed to another address.
+    func testALateMessageAboutTheOldAddressDoesNotCountForTheNewOne() async throws {
+        collect(20)
+        try await watchUploads()
+        let batch = try XCTUnwrap(nextBatch())
+        confirm(try importOnPhone(batch))
+        StubServer.mode = .down
+        defaults.nightscoutUrl = "https://second.invalid"
+        defaults.dexcomShareAccountName = "second-\(UUID().uuidString)"
+        try await settle()
+        StubServer.reset()
+        sendSettings()
+        StubServer.mode = .down
+        try await phoneUploads()
+        XCTAssertEqual(try importOnPhone(batch).count, 1)
+        try await settle()
+        StubServer.mode = .up
+        try await phoneUploads()
+        assertServer([20])
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
