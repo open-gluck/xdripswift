@@ -264,7 +264,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             let limit = mark > 0 ? mark : ConstantsBGGraphBuilder.defaultLowMarkInMgdl
             guard let self else { return limit }
             let alerts = DirectWatchPhoneSettings.directWatchAlertSettings(coreDataManager: self.coreDataManager)
-            return max(limit, DirectWatchAlertEntry.current(in: alerts.lowSchedule, at: Date())?.threshold ?? 0)
+            return [alerts.lowSchedule, alerts.urgentLowSchedule].compactMap { DirectWatchAlertEntry.current(in: $0, at: Date())?.threshold }
+                .reduce(limit, max)
         }
         autoHandover.letGo = { [weak self] duration in
             guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter,
