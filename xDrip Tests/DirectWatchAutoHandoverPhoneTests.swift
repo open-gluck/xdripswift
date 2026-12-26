@@ -267,14 +267,15 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
             let anchor = Auto.Anchor(sensorMinute: 5_000, receivedAt: start)
             let odd = try watch.reserve(anchor: anchor, at: at(20), device: .watch).get().number
             XCTAssertGreaterThan(odd, first)
+            let known = try Auto.highestWatchNumber(directory: directory.appendingPathComponent("watch"), sensorUID: uid, unlockCode: 42)
+            XCTAssertEqual(known.number, odd)
 
             // The manual handover carries the iPhone's own count.
             isManual = true
             phone.refresh()
             var profile = profile()
             profile.unlockCounter = first
-            XCTAssertEqual(profile.startingCounter(reserved: odd), odd)
-            XCTAssertEqual(profile.startingCounter(reserved: nil), first)
+            XCTAssertEqual(profile.startingCounter(reserved: known.number), odd)
 
             // The report that automatic handover stopped must not change the count while it is being handed over.
             let off = try message().mode

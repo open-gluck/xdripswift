@@ -204,6 +204,19 @@ enum DirectWatchAutoHandover {
         private let highestURL: URL
         private let ageURL: URL
 
+    /// The highest number that this Watch knows for a sensor, from both kinds of collection. The settings are written later than the
+    /// files, so a relaunch can lose them. Throws when a file can't be read now.
+    static func highestWatchNumber(directory: URL, sensorUID: Data, unlockCode: UInt32,
+                                   defaults: UserDefaults = .standard) throws -> (number: UInt16, isDamaged: Bool) {
+        let files = try NumberStore(directory: directory, sensorUID: sensorUID, unlockCode: unlockCode).saved()
+        return (max(files.highest, liveWatchNumber(sensorUID: sensorUID, defaults: defaults)), files.isDamaged)
+    }
+
+    /// The settings belong to the sensor that the Watch used last, which can be an earlier one.
+    static func liveWatchNumber(sensorUID: Data, defaults: UserDefaults = .standard) -> UInt16 {
+        defaults.libreSensorUID == sensorUID ? defaults.libreActiveSensorUnlockCount : 0
+    }
+
         struct SavedNumbers {
             /// The last one of this mode.
             var last: Reservation?

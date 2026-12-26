@@ -87,6 +87,8 @@ struct DirectWatchConfiguredRadioRecovery {
     var connection: DirectWatchSingleLinkConnection { get }
     var onConnectionChange: ((DirectWatchSingleLinkConnection.State) -> Void)? { get set }
     var canReset: Bool { get }
+    /// False while something that it needs can't be read.
+    var canStart: Bool { get }
 
     func start()
     func resume(peripheralID: UUID?) -> Bool
@@ -101,6 +103,7 @@ struct DirectWatchConfiguredRadioRecovery {
 }
 
 extension DirectWatchSingleLinkRadio {
+    var canStart: Bool { true }
     func setBackfillStart(_ startedAt: Date) {}
 }
 
@@ -1170,11 +1173,17 @@ extension DirectWatchSingleLinkRadio {
             // If this fails, a relaunch starts it again, which does no harm.
             if saveSingleLinkRestart(restart) { liveSingleLinkGrant?.restart = restart }
         }
-        guard autoHandover.isStopping else { return start() }
+        guard autoHandover.isStopping || !radio.canStart else { return start() }
+        if var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart != true {
+            restart.awaitsStart = true
+            if saveSingleLinkRestart(restart) { liveSingleLinkGrant?.restart = restart }
+        }
         Task { [weak self] in
             await self?.autoHandover.waitUntilStopped()
             // A return that comes first either ends this grant or fails, and then the radio is still needed.
-            while self?.retiringSingleLinkGrant == true { try? await Task.sleep(for: .milliseconds(200)) }
+            while let self, self.retiringSingleLinkGrant || (self.liveSingleLinkGrant?.radio === radio && !radio.canStart) {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
             guard let self, let grant = self.liveSingleLinkGrant, grant.id == id, grant.radio === radio else { return }
             start()
         }

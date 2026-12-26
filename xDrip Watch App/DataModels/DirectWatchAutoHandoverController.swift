@@ -376,18 +376,18 @@ extension DirectWatchAutoHandover {
                                 needsSettings: isEnabled && saved.settingsAt == nil ? true : nil)
     }
 
-    /// The highest number known for the sensor, for the radio and for the iPhone. The settings are written later than the files,
-    /// so a relaunch can lose them. Not certain while a file can't be read.
+    /// The highest number known for the sensor, for the radio and for the iPhone. Not certain while a file can't be read.
     private func highestNumber(from defaults: UserDefaults = .standard) -> (UInt16, isCertain: Bool) {
         guard let record = saved?.record else { return (0, false) }
         let uid = record.mode.sensorUID
-        // The settings belong to the sensor that the Watch used last, which can be an earlier one.
-        let known = max(record.phoneNumber ?? 0, defaults.libreSensorUID == uid ? defaults.libreActiveSensorUnlockCount : 0)
+        let known = max(record.phoneNumber ?? 0, Auto.liveWatchNumber(sensorUID: uid, defaults: defaults))
         guard let profile = try? JSONDecoder().decode(DirectWatchLibre2Profile.self, from: record.mode.profile) else { return (known, true) }
-        guard let files = try? Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: profile.unlockCode).saved() else { return (known, false) }
+        guard let own = try? Auto.highestWatchNumber(directory: directory, sensorUID: uid, unlockCode: profile.unlockCode, defaults: defaults) else {
+            return (known, false)
+        }
         // Damaged for good. The Watch counts with the sensor's age, so its numbers are not above this one.
-        let estimate = files.isDamaged ? (record.anchor?.minute(at: now()) ?? 0) * 2 + 1 : 0
-        return (max(known, files.highest, estimate), true)
+        let estimate = own.isDamaged ? (record.anchor?.minute(at: now()) ?? 0) * 2 + 1 : 0
+        return (max(known, own.number, estimate), true)
     }
 
     /// The Watch has other upload settings now, or the user doesn't allow uploads.

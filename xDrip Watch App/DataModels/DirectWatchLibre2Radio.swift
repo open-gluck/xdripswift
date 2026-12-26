@@ -88,15 +88,17 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
         return DirectWatchLibre2Radio(profile: profile, log: log, onSample: onSample)
     }
 
+    var canStart: Bool { Self.highestNumber(for: profile) != nil }
+
     /// The caller saves the grant before invoking this method. The stock initializer starts its Bluetooth central.
     func start() {
-        guard transmitter == nil, retiringTransmitter == nil else { return }
+        guard transmitter == nil, retiringTransmitter == nil, let known = Self.highestNumber(for: profile) else { return }
         let defaults = UserDefaults.standard
         defaults.libreSensorUID = profile.sensorUID
         defaults.librePatchInfo = profile.patchInfo
         defaults.libreActiveSensorUnlockCode = profile.unlockCode
         // Keep the reservation if watchOS interrupted the same sensor's previous grant.
-        defaults.libreActiveSensorUnlockCount = profile.startingCounter(reserved: Self.reservedCounter(for: profile))
+        defaults.libreActiveSensorUnlockCount = profile.startingCounter(reserved: known)
         defaults.libre1DerivedAlgorithmParameters = profile.parameters
         startTransmitter(peripheralID: nil)
     }
@@ -122,7 +124,7 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
               let stored = defaults.libre1DerivedAlgorithmParameters,
               let expected = try? encoder.encode(profile.parameters),
               (try? encoder.encode(stored)) == expected else { return nil }
-        let reserved = max(counter, reservedCounter(for: profile) ?? 0)
+        let reserved = max(counter, highestNumber(for: profile) ?? 0)
         guard profile.acceptsUnlockCounter(reserved) else { return nil }
         return reserved
     }
@@ -132,9 +134,10 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
                                                 sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
     }
 
-    nonisolated private static func reservedCounter(for profile: DirectWatchLibre2Profile) -> UInt16? {
-        guard let data = try? Data(contentsOf: counterURL(for: profile)) else { return nil }
-        return try? JSONDecoder().decode(UInt16.self, from: data)
+    /// Nil while it can't be read. The sensor refuses a number that is lower than an earlier one.
+    nonisolated private static func highestNumber(for profile: DirectWatchLibre2Profile) -> UInt16? {
+        try? DirectWatchAutoHandover.highestWatchNumber(directory: counterURL(for: profile).deletingLastPathComponent(),
+                                                        sensorUID: profile.sensorUID, unlockCode: profile.unlockCode).number
     }
 
     nonisolated private static func provisionedNumber(_ key: UserDefaults.Key, in defaults: UserDefaults) -> Double? {
@@ -574,12 +577,12 @@ extension DirectWatchLibre2Radio: DirectWatchAutoHandoverRadio {
 
     private func provision() {
         let defaults = UserDefaults.standard
-        let isSameSensor = defaults.libreSensorUID == profile.sensorUID && defaults.libreActiveSensorUnlockCode == profile.unlockCode
-        let current = isSameSensor ? defaults.libreActiveSensorUnlockCount : 0
+        // Without the files, the transmitter doesn't unlock.
+        let known = Self.highestNumber(for: profile) ?? DirectWatchAutoHandover.liveWatchNumber(sensorUID: profile.sensorUID)
         defaults.libreSensorUID = profile.sensorUID
         defaults.librePatchInfo = profile.patchInfo
         defaults.libreActiveSensorUnlockCode = profile.unlockCode
-        defaults.libreActiveSensorUnlockCount = max(current, profile.startingCounter(reserved: Self.reservedCounter(for: profile)))
+        defaults.libreActiveSensorUnlockCount = profile.startingCounter(reserved: known)
         defaults.libre1DerivedAlgorithmParameters = profile.parameters
     }
 
