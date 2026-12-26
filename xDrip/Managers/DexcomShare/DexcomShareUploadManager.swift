@@ -437,7 +437,13 @@ struct DexcomShareBackfillReading {
                 )
                 break
             } catch let error as ShareError {
-                if error.code == "DuplicateEgvPosted" { break }
+                if error.code == "DuplicateEgvPosted" {
+                    // One known reading refuses the whole request. Sent one by one, the others arrive.
+                    for reading in readings where readings.count > 1 {
+                        try await postReadings([reading], configuration: config, generation: currentGeneration, token: &token)
+                    }
+                    break
+                }
                 if ["SessionNotValid", "SessionIdNotFound"].contains(error.code), !retriedSession {
                     retriedSession = true
                     trace("Dexcom Share upload retry: renewing expired session", log: log,

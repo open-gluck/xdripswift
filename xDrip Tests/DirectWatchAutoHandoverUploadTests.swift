@@ -643,7 +643,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(Set(minutes(rows().filter(\.watchNightscoutOwned).map(\.timeStamp))), shown, "the others were deleted")
     }
 
-    /// Without the mode, every upload is the same as before: one request, and a duplicate counts as accepted.
+    /// Without the mode, every upload is the same as before: one request, and only a duplicate is sent again one by one.
     func testOtherReadingsAreUploadedAsBefore() async throws {
         for kind in ["iPhone", "manual", "recovered"] {
             try startOver()
@@ -668,7 +668,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(60)
             defaults.removeObject(forKey: "dexcomShareDirectWatchBackfillReceipts")
             try await phoneUploads()
-            XCTAssertEqual(StubServer.sharePosts.map(\.count), [3, 3], kind)
+            XCTAssertEqual(StubServer.sharePosts.map(\.count), [3, 3, 1, 1, 1], kind)
             XCTAssertTrue(Self.stateKeys.allSatisfy { defaults.object(forKey: $0) == nil }, "nothing extra is saved")
         }
     }
@@ -1295,6 +1295,20 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let posts = StubServer.nightscoutPosts.count
         try await phoneUploads()
         XCTAssertEqual(StubServer.nightscoutPosts.count, posts)
+    }
+
+    /// Dexcom Share refuses a whole request because of one reading that it already has. The new one must still arrive.
+    func testANewReadingNextToADuplicateReachesDexcomShare() async throws {
+        defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(60)
+        collect(20)
+        try await watchUploads()
+        // The iPhone recovers that minute itself, and has a new one.
+        _ = ownRow(20, isLive: false)
+        _ = ownRow(10)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [10, 20])
+        XCTAssertEqual(defaults.timeStampLatestDexcomShareUploadedBgReading, minutesAgo(10))
     }
 }
 
