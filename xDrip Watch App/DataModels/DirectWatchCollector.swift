@@ -296,6 +296,7 @@ extension DirectWatchSingleLinkRadio {
     private var sensorSessionBinding: SensorSessionBinding?
     private let configuredRadio: any DirectWatchConfiguredRadio
     private let singleLinkRadioFactory: any DirectWatchSingleLinkRadioFactory.Type
+    private var isSyncPlanned = false
     private var liveSyncID: UUID?
     private var liveSyncStartedAt: Date?
     private var liveSyncTimeout: Timer?
@@ -1807,8 +1808,18 @@ extension DirectWatchSingleLinkRadio {
         reportStoredReading(reading)
         updateMissedReadingNotification()
         alertIfLow(reading, alerts: alerts)
-        sync()
+        if isAutomatic { syncOnce() } else { sync() }
         return true
+    }
+
+    /// Once for all readings of a frame, which arrive together.
+    private func syncOnce() {
+        guard !isSyncPlanned else { return }
+        isSyncPlanned = true
+        DispatchQueue.main.async { [weak self] in
+            self?.isSyncPlanned = false
+            self?.sync()
+        }
     }
 
     private func alertIfLow(_ reading: DirectWatchBgReading, alerts: GrantSettings.Alerts?) {
