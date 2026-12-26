@@ -647,6 +647,22 @@ class BgPostProcessingManager {
         return WatchCollectionAdjustment(adjustments: appliedAdjustments(for: sourceID))
     }
 
+    /// What the iPhone's adjustments say about a reading that the Watch adjusted itself. Nil when that isn't known: a removed
+    /// adjustment has no record of when it ended, unless that was the last change.
+    func adjustmentForWatchReadings(forSensorID sensorID: String) -> ((DirectWatchBgReading) -> WatchReadingAdjustment?)? {
+        guard let current = watchCollectionAdjustment(forSensorID: sensorID), let sensor = sensorsAccessor.fetchActiveSensor() else { return nil }
+        let lastChange = UserDefaults.standard.postProcessingApplyFromTimeStamp ?? .distantFuture
+        let sourceID = Self.masterSourceContextIdentifier(sensorID: sensor.id, startDate: sensor.startDate)
+        let records = shouldAllowBgAdjustmentForCurrentSource()
+            ? bgAdjustmentsAccessor.getBgAdjustments(forSourceContextIdentifier: sourceID, on: coreDataManager.mainManagedObjectContext) : []
+        return { reading in
+            if reading.timeStamp >= lastChange { return current.result(for: reading) }
+            guard let record = records.filter({ $0.applyFromTimeStamp <= reading.timeStamp }).max(by: { $0.timeStamp < $1.timeStamp }),
+                  record.isEnabled else { return nil }
+            return WatchCollectionAdjustment(adjustments: [Self.parameters(of: record)]).result(for: reading)
+        }
+    }
+
     var boundsAdjustmentsToLibreRange: Bool {
         let transmitter = UserDefaults.standard.cgmTransmitterType
         return UserDefaults.standard.isMaster && (transmitter == .Libre2 || transmitter == .Libre3)
@@ -927,11 +943,13 @@ class BgPostProcessingManager {
         return bgAdjustmentsAccessor.getBgAdjustments(forSourceContextIdentifier: sourceContextIdentifier,
                                                        on: coreDataManager.mainManagedObjectContext)
             .filter(\.isEnabled)
-            .map { adjustment in
-                let shape = BgAdjustmentShapeType(rawValue: adjustment.adjustmentShapeType) ?? ConstantsBgAdjustment.defaultShapeType
-                return .init(effectiveFrom: adjustment.applyFromTimeStamp, slope: adjustment.slope,
-                             offsetInMgDl: adjustment.intercept, curveCenterInMgDl: shape.scaleCenterInMgDl)
-            }
+            .map(Self.parameters)
+    }
+
+    private static func parameters(of adjustment: BgAdjustment) -> GlucoseAdjustmentParameters {
+        let shape = BgAdjustmentShapeType(rawValue: adjustment.adjustmentShapeType) ?? ConstantsBgAdjustment.defaultShapeType
+        return .init(effectiveFrom: adjustment.applyFromTimeStamp, slope: adjustment.slope,
+                     offsetInMgDl: adjustment.intercept, curveCenterInMgDl: shape.scaleCenterInMgDl)
     }
 
     private func recomputeAdjustedValues(bgReadings: [BgReading], sourceContextIdentifier: String, replaceWatchAdjustmentsFrom: Date?) {

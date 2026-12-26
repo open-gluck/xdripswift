@@ -1299,6 +1299,27 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(rows().filter(\.isAutomaticWatchReading).allSatisfy(\.watchNightscoutOwned))
     }
 
+    /// The user changed the adjustment twice before the readings arrived. Each one gets the adjustment of its own time.
+    func testEachReadingGetsTheAdjustmentOfItsTime() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        sendSettings()
+        addLibre2()
+        let manager = BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil, readSavedWatchCollectionHandover: { nil })
+        phone = RootApplicationCoordinator(importingWith: core, activeSensor: sensor, nightscout: nightscout, dexcomShare: share, postProcessing: manager)
+        XCTAssertTrue(apply(offset: 15, from: minutesAgo(120), manager))
+        let old = try XCTUnwrap(manager.watchCollectionAdjustment(forSensorID: sensor.id))
+        for minute in [90.0, 40, 30, 10] { collect(minute, adjustment: old) }
+        try await watchUploads()
+        XCTAssertTrue(apply(offset: 5, from: minutesAgo(60), manager))
+        XCTAssertTrue(apply(offset: 10, from: minutesAgo(20), manager))
+        try await syncAll()
+        let expected = [90.0: 115.0, 40: 105, 30: 105, 10: 110]
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows().map { (minutes([$0.timeStamp])[0], $0.baselineValue) }), expected)
+        let uploaded = StubServer.nightscout.map { (minutes([$0.key])[0], Double($0.value.json["sgv"] as? Int ?? 0)) }
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: uploaded), expected)
+        XCTAssertEqual(StubServer.nightscoutPosts.flatMap { $0 }.filter { $0.date == minutesAgo(90) }.count, 1, "its value was right")
+    }
+
     /// The newest reading of the Watch, which Nightscout has already.
     func testNightscoutGetsACorrectionOfTheNewestReading() async throws {
         defaults.uploadReadingstoDexcomShare = false
