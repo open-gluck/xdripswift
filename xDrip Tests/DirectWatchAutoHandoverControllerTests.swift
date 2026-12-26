@@ -838,6 +838,21 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(radio.disconnects, 3, "a link that gave a reading stays")
     }
 
+    func testALinkThatNoLongerGivesReadingsIsClosed() throws {
+        for sendsFrames in [true, false] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let controller = try started()
+            controller.foreground()
+            connect(0)
+            frame(0)
+            for minute in 1...4 where sendsFrames { send(.frameFinished, Double(minute)) }
+            XCTAssertEqual(radio.disconnects, 0)
+            now = at(6)
+            if sendsFrames { send(.frameFinished, 6) } else { controller.background() }
+            XCTAssertEqual(radio.disconnects, 1)
+        }
+    }
+
     /// The wrist goes down just after a connection. The first reading comes some seconds later, or never.
     func testANewLinkGetsTimeForItsFirstReading() async throws {
         for (sends, isCancelled) in [(true, false), (false, false), (false, true)] {

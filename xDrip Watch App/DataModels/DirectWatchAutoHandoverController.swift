@@ -547,12 +547,18 @@ extension DirectWatchAutoHandover {
         if record.resumeDelaysIfDue(at: now()) { write("delayed requests are tried again") }
         update(record)
         radio?.checkConnection()
-        let gap = record.gapWhileConnected(at: now())
-        guard connection != nil, !isReleasing, gap > Auto.Limits.maximumGapWhileConnected else { return }
+        closeSilentLink(trigger)
+    }
+
+    /// Also when the sensor still answers, but without a usable value. Returns true when it closed the link.
+    @discardableResult private func closeSilentLink(_ trigger: String) -> Bool {
+        let gap = saved?.record.gapWhileConnected(at: now()) ?? 0
+        guard connection != nil, !isReleasing, gap > Auto.Limits.maximumGapWhileConnected else { return false }
         write("UNHEALTHY: connected without a reading for \(Int(gap)) s (\(trigger))")
         decide(gap: gap)
         // A silent link is closed in any case. Without a release, the Watch asks again at once.
         if !isReleasing { radio?.disconnect() }
+        return true
     }
 
     /// Nothing may wake the app again, unless there is a request or a link that sends. Returns true when it did something.
@@ -568,6 +574,7 @@ extension DirectWatchAutoHandover {
             radio.requestConnection(startDelay: 0)
             return true
         }
+        if closeSilentLink("before the app is suspended") { return true }
         // Also a link that sent before a relaunch: if it has become silent, nothing would wake the app.
         guard let connection, !isReleasing, connection.isUnproven else { return false }
         write("UNHEALTHY: no reading on this link, closing it before the app is suspended")
@@ -708,7 +715,10 @@ extension DirectWatchAutoHandover {
 
         case .frameFinished:
             connection?.lastFrameAt = now
-            guard let frame else { return }
+            guard let frame else {
+                closeSilentLink("frame without a reading")
+                return
+            }
             self.frame = nil
             decide(gap: frame.gap)
         }
