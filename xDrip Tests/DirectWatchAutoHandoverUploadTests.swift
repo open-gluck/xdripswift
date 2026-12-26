@@ -296,6 +296,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         collect(10)
         StubServer.mode = .up
         startWatch()
+        XCTAssertEqual([watch.nightscoutUploader.pendingCount, watch.dexcomShareUploader.pendingCount], [1, 1])
         try await settle()
         assertServer([10])
         try await phoneUploads()
@@ -361,6 +362,11 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await phoneUploads()
         XCTAssertEqual(StubServer.nightscout.count, 301)
         XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [300, 1])
+        // Without a failure, one upload sends everything.
+        StubServer.reset()
+        rows().forEach { $0.watchNightscoutOwned = false }
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [300, 1])
     }
 
     /// Dexcom Share gets the last eight hours. The reading just before them still counts as a neighbour.
@@ -370,6 +376,12 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(core.saveChangesSynchronously())
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.share), [470])
+        // Only a neighbour, not one to send.
+        try startOver()
+        automaticRow(482)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.share, [])
     }
 
     /// The choice is made on the main thread before each upload.
@@ -382,6 +394,17 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         print("CHOICE took \(seconds) s")
         XCTAssertLessThanOrEqual(chosen.count, 1)
         XCTAssertLessThan(seconds, 2)
+    }
+
+    func testTurningDexcomShareOffAndOnKeepsWhatWasSent() async throws {
+        collect(20)
+        try await watchUploads()
+        assertServer([20])
+        for isOn in [false, true] {
+            defaults.uploadReadingstoDexcomShare = isOn
+            sendSettings()
+        }
+        XCTAssertEqual(watch.forPhone(readings[0]).watchDexcomShareOwned, true)
     }
 
     /// The Watch doesn't upload, but knows the new account before it delivers its readings.
@@ -855,6 +878,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(12)...minutesAgo(8)).contains($0.timeStamp) }, stored: [rows[10]]), [12], "a hidden one is being removed")
         defaults.storeFrequentReadingsInHealthKit = true
         XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp <= minutesAgo(17) }, stored: []), [17, 18, 19])
+        defaults.storeFrequentReadingsInHealthKit = false
+        XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(18)...minutesAgo(14)).contains($0.timeStamp) }, stored: [rows[19]]), [14], "far enough from the stored one")
     }
 }
 
