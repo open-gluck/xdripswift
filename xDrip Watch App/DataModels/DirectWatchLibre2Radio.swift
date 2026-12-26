@@ -88,11 +88,10 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
         return DirectWatchLibre2Radio(profile: profile, log: log, onSample: onSample)
     }
 
-    var canStart: Bool { Self.highestNumber(for: profile) != nil }
-
     /// The caller saves the grant before invoking this method. The stock initializer starts its Bluetooth central.
-    func start() {
-        guard transmitter == nil, retiringTransmitter == nil, let known = Self.highestNumber(for: profile) else { return }
+    func start() -> Bool {
+        guard transmitter == nil else { return true }
+        guard retiringTransmitter == nil, let known = Self.highestNumber(for: profile) else { return false }
         let defaults = UserDefaults.standard
         defaults.libreSensorUID = profile.sensorUID
         defaults.librePatchInfo = profile.patchInfo
@@ -101,6 +100,7 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
         defaults.libreActiveSensorUnlockCount = profile.startingCounter(reserved: known)
         defaults.libre1DerivedAlgorithmParameters = profile.parameters
         startTransmitter(peripheralID: nil)
+        return true
     }
 
     /// Validate the local provisions before opening the stock central, which owns future counter advances.

@@ -256,7 +256,13 @@ extension DirectWatchAutoHandover {
 
     /// Starts another collection of this Watch once this radio is gone. Until its request is submitted, nothing would wake the app
     /// again, so the app stays awake. `attempt` returns nil while it can't start yet, and false when it isn't wanted any more.
-    func startOther(_ attempt: @escaping @MainActor () -> Bool?) async -> Bool {
+    /// Returns nil when there is nothing to wait for.
+    func startOther(_ attempt: @escaping @MainActor () -> Bool?) -> Task<Bool, Never>? {
+        if !isStopping, attempt() != nil { return nil }
+        return Task { await startLater(attempt) }
+    }
+
+    private func startLater(_ attempt: @escaping @MainActor () -> Bool?) async -> Bool {
         await withCheckedContinuation { continuation in
             beforeSuspension { [self] in
                 await waitUntilStopped()

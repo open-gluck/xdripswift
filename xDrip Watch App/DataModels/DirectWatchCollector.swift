@@ -87,10 +87,8 @@ struct DirectWatchConfiguredRadioRecovery {
     var connection: DirectWatchSingleLinkConnection { get }
     var onConnectionChange: ((DirectWatchSingleLinkConnection.State) -> Void)? { get set }
     var canReset: Bool { get }
-    /// False while something that it needs can't be read.
-    var canStart: Bool { get }
-
-    func start()
+    /// False while something that it needs can't be read, so that it has to be tried again.
+    func start() -> Bool
     func resume(peripheralID: UUID?) -> Bool
     func setBackfillStart(_ startedAt: Date)
     func readCurrentPeripheralID(_ receive: @escaping @MainActor (UUID) -> Void)
@@ -103,7 +101,6 @@ struct DirectWatchConfiguredRadioRecovery {
 }
 
 extension DirectWatchSingleLinkRadio {
-    var canStart: Bool { true }
     func setBackfillStart(_ startedAt: Date) {}
 }
 
@@ -1167,28 +1164,22 @@ extension DirectWatchSingleLinkRadio {
 
     /// Two radios of this Watch must not use the same sensor at once.
     private func startAfterAutoHandover(_ radio: any DirectWatchSingleLinkRadio, for id: DirectWatchPolicyControls.Grant.ID) {
-        let start = { [self] in
-            radio.start()
-            guard var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart == true else { return }
-            restart.awaitsStart = nil
+        startingRadio = autoHandover.startOther { [weak self] in
+            guard let self, let grant = self.liveSingleLinkGrant, grant.id == id, grant.radio === radio else { return false }
+            // A return that comes first either ends this grant or fails, and then the radio is still needed.
+            guard !self.retiringSingleLinkGrant, radio.start() else { return nil }
             // If this fails, a relaunch starts it again, which does no harm.
-            _ = saveSingleLinkRestart(restart)
-            liveSingleLinkGrant?.restart = restart
+            self.setAwaitsStart(nil, for: id)
+            return true
         }
-        guard autoHandover.isStopping || !radio.canStart else { return start() }
-        if var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart != true {
-            restart.awaitsStart = true
-            if saveSingleLinkRestart(restart) { liveSingleLinkGrant?.restart = restart }
-        }
-        startingRadio = Task { [autoHandover] in
-            await autoHandover.startOther { [weak self] in
-                guard let self, let grant = self.liveSingleLinkGrant, grant.id == id, grant.radio === radio else { return false }
-                // A return that comes first either ends this grant or fails, and then the radio is still needed.
-                guard !self.retiringSingleLinkGrant, radio.canStart else { return nil }
-                start()
-                return true
-            }
-        }
+        if startingRadio != nil { setAwaitsStart(true, for: id) }
+    }
+
+    private func setAwaitsStart(_ awaitsStart: Bool?, for id: DirectWatchPolicyControls.Grant.ID) {
+        guard var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart != awaitsStart else { return }
+        restart.awaitsStart = awaitsStart
+        _ = saveSingleLinkRestart(restart)
+        liveSingleLinkGrant?.restart = restart
     }
 
     /// Nil when the manual collection already asks for the sensor. Otherwise the iPhone gets its answer only after that.

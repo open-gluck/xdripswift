@@ -1014,7 +1014,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             controller.turnOff("manual collection started")
             XCTAssertTrue(controller.isStopping)
             var attempts = 0
-            let isStarted = await controller.startOther {
+            let start = controller.startOther {
                 attempts += 1
                 // The numbers can't be read at first.
                 XCTAssertFalse(controller.isStopping, "two radios at once")
@@ -1022,6 +1022,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
                 events.append("started")
                 return true
             }
+            let isStarted = await start?.value
             events.append("answered")
             XCTAssertEqual(isStarted, hasTime)
             for _ in 0..<100 where !events.contains("started") || !events.contains("may sleep") { try await Task.sleep(for: .milliseconds(10)) }
@@ -1029,8 +1030,14 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             XCTAssertEqual(radio.ends, 1)
             XCTAssertEqual(events.filter { $0 == "started" }.count, 1, "also when the time was over")
             if hasTime { XCTAssertEqual(events.filter { $0 != "may sleep" }, ["awake", "started", "submitting", "answered"]) }
-            let isWanted = await controller.startOther { false }
-            XCTAssertFalse(isWanted)
+            XCTAssertNil(controller.startOther { false })
+            XCTAssertNil(controller.startOther { true }, "without another radio it starts and answers at once")
+            // The start itself can fail, also then. It must not be answered as started.
+            var canRead = false
+            let retried = try XCTUnwrap(controller.startOther { canRead ? true : nil })
+            canRead = true
+            let isRetried = await retried.value
+            XCTAssertTrue(isRetried)
         }
     }
 
