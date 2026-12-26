@@ -605,7 +605,6 @@ extension DirectWatchLibre2Radio: DirectWatchAutoHandoverRadio {
 
 /// Reports what happens, and leaves each connect request to the controller. It never scans.
 private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2DiagnosticTransmitter {
-    private let numbers: DirectWatchAutoHandover.NumberStore
     private let report: @Sendable (DirectWatchAutoHandover.RadioEvent) -> Void
     // Only used on the Bluetooth queue.
     private var anchor: DirectWatchAutoHandover.Anchor
@@ -621,8 +620,6 @@ private final class DirectWatchAutoHandoverTransmitter: DirectWatchLibre2Diagnos
         self.anchor = anchor
         self.phoneNumber = phoneNumber
         self.mayUnlock = mayUnlock
-        numbers = .init(directory: DirectWatchLibre2Radio.counterURL(for: profile).deletingLastPathComponent(),
-                        sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
         report = { [weak radio] event in DispatchQueue.main.async { radio?.onEvent?(event) } }
         // One identifier for every sensor, so that a request left by an earlier one is found and cancelled.
         super.init(peripheralID: peripheralID, profile: profile, radio: radio, restorationIdentifier: "xdrip.watch.auto-handover", log: log)
@@ -744,6 +741,7 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
 
     private let journalLog: @MainActor @Sendable (String) -> Void
     private let counterURL: URL
+    fileprivate let numbers: DirectWatchAutoHandover.NumberStore
     private let writeUUID = CBUUID(string: "F001")
     fileprivate weak var discoveryManager: CBCentralManager?
     private var filteredDiscoveryActive = false
@@ -757,6 +755,7 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
     ) {
         journalLog = log
         counterURL = DirectWatchLibre2Radio.counterURL(for: profile)
+        numbers = .init(directory: counterURL.deletingLastPathComponent(), sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
         super.init(
             address: peripheralID?.uuidString, name: nil, bluetoothTransmitterDelegate: radio, cGMLibre2TransmitterDelegate: radio,
             sensorSerialNumber: profile.binding.deviceID, cGMTransmitterDelegate: radio,
@@ -764,6 +763,9 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
             restorationIdentifier: restorationIdentifier ?? "xdrip.watch.libre2.\(profile.binding.deviceID)"
         )
     }
+
+    /// After a relaunch, the current number can come from older settings.
+    override func nextUnlockCounter(after current: UInt16, sensorUID: Data) -> UInt16? { numbers.nextManualNumber(after: current) }
 
     override func reserveNextUnlockCounter(_ counter: UInt16) -> Bool {
         do {

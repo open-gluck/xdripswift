@@ -80,6 +80,14 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try FileManager.default.createDirectory(at: store.url, withIntermediateDirectories: false)
         XCTAssertThrowsError(try highest())
         XCTAssertEqual(store.highestReadable(), 44)
+        // But it doesn't unlock before it knows both. A damaged file must not lock the sensor out for good.
+        XCTAssertNil(store.nextManualNumber(after: 50))
+        try FileManager.default.removeItem(at: store.url)
+        XCTAssertEqual(store.nextManualNumber(after: 40), 45)
+        XCTAssertEqual(store.nextManualNumber(after: 50), 51)
+        XCTAssertNil(store.nextManualNumber(after: .max))
+        try Data("x".utf8).write(to: store.url)
+        XCTAssertEqual(store.nextManualNumber(after: 40), 45)
     }
 
     func testTheLatestReadingDoesNotDependOnTheClock() {

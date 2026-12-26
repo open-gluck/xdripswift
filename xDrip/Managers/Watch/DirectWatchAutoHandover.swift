@@ -263,6 +263,12 @@ enum DirectWatchAutoHandover {
             return max(last?.number ?? 0, highest ?? 0)
         }
 
+        /// The next number of a manual collection. Nil while a file can't be read, because a higher number may be in it.
+        func nextManualNumber(after current: UInt16) -> UInt16? {
+            guard let highest = try? max(current, saved().highest), highest < UInt16.max else { return nil }
+            return highest + 1
+        }
+
         func raise(to number: UInt16) throws {
             if number > (try saved()).highest { try DirectWatchSettings.writeJSONAtomically(number, to: highestURL) }
         }
