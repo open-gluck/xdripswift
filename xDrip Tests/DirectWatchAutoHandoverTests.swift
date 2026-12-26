@@ -1128,6 +1128,11 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(record.anchor, anchor)
         record.apply(.init(sensorMinute: 5_001, receivedAt: at(1)), at: at(1))
         XCTAssertEqual(record.anchor?.sensorMinute, 5_001)
+        // The clock was set back by an hour. A late message is older, and the next one is newer.
+        record.apply(.init(sensorMinute: 4_900, receivedAt: at(-61)), at: at(-59))
+        XCTAssertEqual(record.anchor?.sensorMinute, 5_001)
+        record.apply(.init(sensorMinute: 5_003, receivedAt: at(-57)), at: at(-57))
+        XCTAssertEqual(record.anchor?.sensorMinute, 5_003)
     }
 
     func testAnUnreadableRecordIsAnErrorAndAMissingOneIsNot() throws {

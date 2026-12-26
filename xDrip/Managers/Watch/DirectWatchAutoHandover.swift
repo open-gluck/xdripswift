@@ -805,10 +805,9 @@ enum DirectWatchAutoHandover {
             clearDelay()
         }
 
-        /// Takes the iPhone's anchor when it is newer, or when the clock was set back since the saved one.
+        /// Takes the iPhone's anchor when it is newer. The sensor's minutes only go up, while a clock can be set back.
         mutating func apply(_ next: Anchor, at now: Date) {
-            guard !Self.isInFuture(next.receivedAt, now),
-                  anchor.map({ next.receivedAt > $0.receivedAt || Self.isInFuture($0.receivedAt, now) }) ?? true else { return }
+            guard !Self.isInFuture(next.receivedAt, now), anchor.map({ next.sensorMinute > $0.sensorMinute }) ?? true else { return }
             anchor = next
         }
 
