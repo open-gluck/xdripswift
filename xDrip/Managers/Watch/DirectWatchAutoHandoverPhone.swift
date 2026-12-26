@@ -315,7 +315,8 @@ extension DirectWatchAutoHandover {
         // Another Watch gets its own generation, so that reports of the earlier one can't be mistaken for its own.
         let isSameCollection = old?.isEnabled == true && old?.sensorUID == profile.sensorUID && !startsAgain
             && Self.profile(of: old)?.binding.watchID == profile.binding.watchID
-        guard !isSameCollection || old?.profile != data || numbers.current?.sensorUID != profile.sensorUID else { return }
+        let numbersAreOn = numbers.current.map { $0.sensorUID == profile.sensorUID && !$0.awaitsWatchOff } == true
+        guard !isSameCollection || old?.profile != data || !numbersAreOn else { return }
         // First the numbers: the Watch must not start while the iPhone still counts in the stock way.
         guard numbers.turnOn(sensorUID: profile.sensorUID, unlockCode: profile.unlockCode,
                              stockNumber: readStockNumber(profile.sensorUID, profile.unlockCode),
