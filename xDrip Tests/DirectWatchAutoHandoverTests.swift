@@ -31,6 +31,60 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
 
     // MARK: - Numbers
 
+    func testAnOldDexcomSetupDoesNotEndANewerMode() {
+        func mode(_ isEnabled: Bool) -> DirectWatchAutoHandover.Mode {
+            .init(generation: UUID(), revision: 10, isEnabled: isEnabled, sensorUID: Data([1]), profile: Data())
+        }
+        func isOutdated(_ isEnabled: Bool?, _ isConfigured: Bool?, _ revision: Double, _ mode: DirectWatchAutoHandover.Mode?) -> Bool {
+            DirectWatchAutoHandover.isOutdatedSetup(isEnabled: isEnabled, isConfigured: isConfigured, revision: revision, activeMode: mode)
+        }
+        XCTAssertTrue(isOutdated(true, true, 9, mode(true)))
+        XCTAssertTrue(isOutdated(false, true, 9, mode(true)), "a paused one, too")
+        XCTAssertFalse(isOutdated(true, true, 11, mode(true)), "the user set it up later")
+        XCTAssertFalse(isOutdated(false, false, 9, mode(true)), "it only says that there is none")
+        XCTAssertFalse(isOutdated(true, true, 9, mode(false)))
+        XCTAssertFalse(isOutdated(true, true, 9, nil))
+    }
+
+    func testTheWatchKnowsItsHighestNumberFromEveryPlace() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let uid = Data([1, 2, 3, 4, 5, 6, 7, 8])
+        func highest() throws -> UInt16 { try DirectWatchAutoHandover.highestWatchNumber(directory: directory, sensorUID: uid, unlockCode: 42, defaults: defaults).number }
+        XCTAssertEqual(try highest(), 0)
+        let manual = DirectWatchAutoHandover.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42)
+        try JSONEncoder().encode(UInt16(20)).write(to: manual)
+        XCTAssertEqual(try highest(), 20)
+        let store = DirectWatchAutoHandover.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+        try DirectWatchSettings.writeJSONAtomically(DirectWatchAutoHandover.Reservation(number: 31, minute: 15), to: store.url)
+        XCTAssertEqual(try highest(), 31)
+        defaults.libreActiveSensorUnlockCount = 40
+        XCTAssertEqual(try highest(), 31, "of another sensor")
+        defaults.libreSensorUID = uid
+        XCTAssertEqual(try highest(), 40)
+        // A damaged file doesn't hide the others, and one that can't be read now is not the same as none.
+        try Data("x".utf8).write(to: manual)
+        XCTAssertEqual(try highest(), 40)
+        try FileManager.default.removeItem(at: manual)
+        try FileManager.default.createDirectory(at: manual, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try highest())
+    }
+
+    func testTheLatestReadingDoesNotDependOnTheClock() {
+        func reading(_ minute: Int, at seconds: Double, isHistory: Bool = false, prefix: String = "libre2:01:") -> DirectWatchBgReading {
+            .init(id: "\(prefix)\(minute)", physicalSensorSessionId: "session", timeStamp: Date(timeIntervalSince1970: seconds), mgDl: 100,
+                  overlapWindow: 30, watchCollectedAt: nil, watchBackfilled: isHistory)
+        }
+        // The clock went back by 100 s after minute 11.
+        let readings = [reading(11, at: 660), reading(12, at: 620), reading(13, at: 700, isHistory: true), reading(99, at: 900, prefix: "other:")]
+        XCTAssertEqual(DirectWatchAutoHandover.latestLiveReading(in: readings, prefix: "libre2:01:"), readings[1])
+        XCTAssertNil(DirectWatchAutoHandover.latestLiveReading(in: [], prefix: "libre2:01:"))
+    }
+
     func testNumbersKeepTheirParityAndRiseAcrossDevices() throws {
         let phone = try Auto.nextNumber(after: nil, anchor: anchor, at: start, device: .phone).get()
         let watch = try Auto.nextNumber(after: nil, anchor: anchor, at: at(1), device: .watch).get()
@@ -432,6 +486,25 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             read(&record, minute)
         }
         return minute
+    }
+
+    func testAnIPhoneThatCanCollectGetsTheSensorAlsoWithoutDelays() {
+        var record = record()
+        let minute = breakDelays(&record)
+        // The iPhone got the sensor after none of the three releases, so this is the longest hold.
+        XCTAssertTrue(record.apply(news(at: minute + 59), at: at(minute + 59)))
+        XCTAssertFalse(releases(record, minute + 59))
+        XCTAssertTrue(releases(record, minute + 60))
+        XCTAssertFalse(record.releaseDecision(at: at(minute + 60), isLow: true).releases)
+        XCTAssertFalse(releases(record, minute + 200), "old news is none")
+        record.release(at: at(minute + 60))
+        XCTAssertEqual(record.nextRequest(at: at(minute + 60)), .notBefore(at(minute + 62.25)))
+        // After a success it is the shortest one again.
+        XCTAssertTrue(record.apply(news(at: minute + 80, reading: minute + 80), at: at(minute + 80)))
+        _ = record.connected(at: at(minute + 90))
+        read(&record, minute + 90)
+        XCTAssertTrue(record.apply(news(at: minute + 100, reading: minute + 80), at: at(minute + 100)))
+        XCTAssertTrue(releases(record, minute + 100))
     }
 
     func testRepeatedEarlyConnectionsStopReleasesForADay() {

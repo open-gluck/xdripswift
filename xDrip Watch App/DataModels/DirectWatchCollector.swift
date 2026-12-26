@@ -486,11 +486,11 @@ extension DirectWatchSingleLinkRadio {
     private func startFromArchive() {
         if !storageFailed {
             uploadCoordinator.reconcileStagedReadings(in: readings)
+            // The app can have ended after the iPhone confirmed readings and before their uploads were given back.
+            uploadCoordinator.giveBack(in: readings, except: pendingIDs)
         }
         configuredRadio.applyConfiguration()
         if configuration == nil && isConfigured { status = TextsDirectWatch.suspendedCheckPhone }
-            // The app can have ended after the iPhone confirmed readings and before their uploads were given back.
-            uploadCoordinator.giveBack(in: readings, except: pendingIDs)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
         log("Direct to Watch collector 11 launched, app build=\(build), handover version \(DirectWatchAutoHandover.version), pending=\(pendingCount), \(configuredRadio.recoveryDiagnostics)")
         if isPaused {
@@ -1029,14 +1029,14 @@ extension DirectWatchSingleLinkRadio {
         guard !singleLinkBlocksConfiguredRadio, let revision = payload["directWatchRevision"] as? Double else { return false }
         let enabled = payload["directWatchEnabled"] as? Bool
         let configured = payload["directWatchConfigured"] as? Bool
-        let returnedGrantID = returnedUploadGrantID
-        let isReturnedSetup = enabled == false && configured != true && returnedGrantID != nil
-        let holdsReturnedSettings = isReturnedSetup || (returnedGrantID != nil && !isConfigured && configuration == nil)
         guard !DirectWatchAutoHandover.isOutdatedSetup(isEnabled: enabled, isConfigured: configured, revision: revision,
                                                        activeMode: autoHandover.saved?.record.mode) else {
             log("Configuration ignored, the automatic handover was turned on later")
             return false
         }
+        let returnedGrantID = returnedUploadGrantID
+        let isReturnedSetup = enabled == false && configured != true && returnedGrantID != nil
+        let holdsReturnedSettings = isReturnedSetup || (returnedGrantID != nil && !isConfigured && configuration == nil)
         let receivedNightscout = DirectWatchNightscoutUploader.configuration(in: payload)
         if let grantID = receivedNightscout?.returnedGrantID {
             guard isReturnedSetup, grantID == returnedGrantID else { return false }
@@ -1220,7 +1220,8 @@ extension DirectWatchSingleLinkRadio {
             }
         }
         autoHandover.isLow = { [weak self] in
-            guard let self, let reading = self.currentReadings().first(where: { !$0.isWatchBackfill }) else { return false }
+            guard let self, let prefix = self.autoHandover.profile?.readingIDPrefix,
+                  let reading = DirectWatchAutoHandover.latestLiveReading(in: self.readings, prefix: prefix) else { return false }
             return self.isLow(reading, at: .now)
         }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }

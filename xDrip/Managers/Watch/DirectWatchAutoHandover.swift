@@ -13,7 +13,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 15
+    static let version = 16
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -192,17 +192,17 @@ enum DirectWatchAutoHandover {
         return .success(.init(number: UInt16(number), minute: minute))
     }
 
+    /// By sensor minute, because the clock can be set back between two readings.
+    static func latestLiveReading(in readings: [DirectWatchBgReading], prefix: String) -> DirectWatchBgReading? {
+        readings.compactMap { reading in
+            reading.isWatchBackfill ? nil : sensorMinute(ofReadingID: reading.id, prefix: prefix).map { (minute: $0, reading: reading) }
+        }.max { $0.minute < $1.minute }?.reading
+    }
+
     /// Where a manual collection of the Watch keeps its last number.
     static func manualNumberURL(directory: URL, sensorUID: Data, unlockCode: UInt32) -> URL {
         directory.appendingPathComponent("direct-watch-libre2-counter-\(sensorUID.hexEncodedString())-\(unlockCode).json")
     }
-
-    /// Keeps the numbers of one sensor and unlock code. They are saved before use, so a crash can skip a number but never repeat one.
-    struct NumberStore {
-        let url: URL
-        /// The highest known number: on the Watch from a manual collection, on the iPhone from everything it used or was told.
-        private let highestURL: URL
-        private let ageURL: URL
 
     /// The highest number that this Watch knows for a sensor, from both kinds of collection. The settings are written later than the
     /// files, so a relaunch can lose them. Throws when a file can't be read now.
@@ -216,6 +216,13 @@ enum DirectWatchAutoHandover {
     static func liveWatchNumber(sensorUID: Data, defaults: UserDefaults = .standard) -> UInt16 {
         defaults.libreSensorUID == sensorUID ? defaults.libreActiveSensorUnlockCount : 0
     }
+
+    /// Keeps the numbers of one sensor and unlock code. They are saved before use, so a crash can skip a number but never repeat one.
+    struct NumberStore {
+        let url: URL
+        /// The highest known number: on the Watch from a manual collection, on the iPhone from everything it used or was told.
+        private let highestURL: URL
+        private let ageURL: URL
 
         struct SavedNumbers {
             /// The last one of this mode.
@@ -564,6 +571,13 @@ enum DirectWatchAutoHandover {
         isNewer || !isEnabled || (old == .ageUnknown && new != .ageUnknown)
     }
 
+    /// A Dexcom setup can arrive long after it was sent, and must not end a mode that was turned on later. The iPhone uses the time
+    /// for both revisions.
+    static func isOutdatedSetup(isEnabled: Bool?, isConfigured: Bool?, revision: Double, activeMode: Mode?) -> Bool {
+        guard let activeMode, activeMode.isEnabled else { return false }
+        return (isEnabled == true || isConfigured == true) && revision < activeMode.revision
+    }
+
     enum GeneralUploadSettings {
         case apply, ignore, forbid
         /// A general message says that uploads are off when there is no Dexcom setup. The automatic mode has its own upload
@@ -584,13 +598,6 @@ enum DirectWatchAutoHandover {
     /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.
     struct MeetingRequest: Codable, Equatable {
         static let key = "directWatchAutoMeeting"
-    /// A Dexcom setup can arrive long after it was sent, and must not end a mode that was turned on later. The iPhone uses the time
-    /// for both revisions.
-    static func isOutdatedSetup(isEnabled: Bool?, isConfigured: Bool?, revision: Double, activeMode: Mode?) -> Bool {
-        guard let activeMode, activeMode.isEnabled else { return false }
-        return (isEnabled == true || isConfigured == true) && revision < activeMode.revision
-    }
-
 
         let generation: UUID
         /// The Watch has seen the sensor, or stopped looking.
@@ -913,7 +920,8 @@ enum DirectWatchAutoHandover {
                 .init(releases: releases, reason: "\(reason), \(news.rawValue)", summary: "\(releases ? "release" : "keep"): \(reason); held \(Int(held)) s, "
                     + "\(news.rawValue)\(age), failed tries \(failedTries), costly returns \(costlyReturns)")
             }
-            guard !delayIsUnavailable(at: now) else { return decision(false, "delayed requests don't work") }
+            // An iPhone that can collect gets its chance also without them. After a failed try, the hold is longer.
+            guard news == .ready || !delayIsUnavailable(at: now) else { return decision(false, "delayed requests don't work") }
             let isUnhealthy = gap > Limits.maximumGapWhileConnected
             let steps: [TimeInterval]
             switch news {
