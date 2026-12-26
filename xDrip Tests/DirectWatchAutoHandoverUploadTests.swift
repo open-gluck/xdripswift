@@ -1442,6 +1442,17 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.share), [5, 20])
     }
+
+    /// The readings are hidden during their upload, and the address changes while they are being removed from the old one.
+    func testNothingIsDeletedAtANewAddress() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        let rows = (1...60).map { automaticRow(Double($0) * 5) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.duringNextPost { rows.forEach { $0.isSuppressedByFiveMinuteCadence = true } }
+        StubServer.duringNextDelete { self.defaults.nightscoutUrl = "https://second.invalid" }
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.deleteHosts, ["first.invalid"], "one of two requests")
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
@@ -1456,6 +1467,8 @@ private final class StubServer: URLProtocol {
         var nightscout: [Date: (id: String?, json: [String: Any])] = [:]
         var nightscoutPosts: [[Entry]] = []
         var hosts: Set<String> = []
+        var deleteHosts: [String] = []
+        var duringNextDelete: (() -> Void)?
         var share: Set<Date> = []
         var sharePosts: [[Date]] = []
         var holdsWatch = false
@@ -1472,6 +1485,8 @@ private final class StubServer: URLProtocol {
     static func reset() { lock.withLock { state = State() } }
     /// Runs on the main thread after the server has the next readings of the iPhone, and before the iPhone gets the answer.
     static func duringNextPost(_ action: @escaping () -> Void) { lock.withLock { state.duringNextPost = action } }
+    static func duringNextDelete(_ action: @escaping () -> Void) { lock.withLock { state.duringNextDelete = action } }
+    static var deleteHosts: [String] { lock.withLock { state.deleteHosts } }
     static func neverAccept(_ dates: Date...) { lock.withLock { state.neverAccepted = Set(dates) } }
     static func expireShareSession() { lock.withLock { state.isShareSessionExpired = true } }
     static func forget() { lock.withLock { (state.nightscoutPosts, state.hosts) = ([], []) } }
@@ -1513,6 +1528,7 @@ private final class StubServer: URLProtocol {
             if state.mode == .otherEntries { return (200, Data(#"[{"type":"sgv","date":1000},null]"#.utf8)) }
             if isShare { return answerShare(path, body) }
             if request.httpMethod == "DELETE" {
+                state.deleteHosts.append(request.url?.host ?? "")
                 // Like Nightscout, it looks for the time and type, and not for an id.
                 let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let dates = query.filter { $0.name == "find[date][$in][]" }.compactMap { Double($0.value ?? "") }.map { Date(timeIntervalSince1970: $0 / 1000) }
@@ -1579,6 +1595,13 @@ private final class StubServer: URLProtocol {
             let action = Self.lock.withLock { () -> (() -> Void)? in
                 defer { Self.state.duringNextPost = nil }
                 return Self.state.duringNextPost
+            }
+            if let action { DispatchQueue.main.sync(execute: action) }
+        }
+        if request.httpMethod == "DELETE" {
+            let action = Self.lock.withLock { () -> (() -> Void)? in
+                defer { Self.state.duringNextDelete = nil }
+                return Self.state.duringNextDelete
             }
             if let action { DispatchQueue.main.sync(execute: action) }
         }
