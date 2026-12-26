@@ -716,6 +716,19 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    func testADamagedNumberFileAfterTheClockWasSetBack() throws {
+        try withNumbers { directory, numbers in
+            XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+            numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: at(5_000))
+            XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(5_000)), .number(10_000))
+            XCTAssertTrue(numbers.turnOff())
+            XCTAssertEqual(numbers.watchIsOff(sensorUID: uid, lastNumber: 10_201), 10_201)
+            try Data("broken".utf8).write(to: Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))
+            // Its age is now five minutes less than when the Watch used its last number.
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, at: at(5_096)), .number(10_202))
+        }
+    }
+
     func testADamagedNumberFileOnlyRefusesWhenNothingElseIsKnown() throws {
         try withNumbers { directory, _ in
             try Data("broken".utf8).write(to: Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))

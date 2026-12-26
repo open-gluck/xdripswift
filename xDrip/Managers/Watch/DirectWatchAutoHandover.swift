@@ -270,7 +270,11 @@ enum DirectWatchAutoHandover {
         }
 
         func raise(to number: UInt16) throws {
-            if number > (try saved()).highest { try DirectWatchSettings.writeJSONAtomically(number, to: highestURL) }
+            let saved = try saved()
+            guard number > saved.highest else { return }
+            try DirectWatchSettings.writeJSONAtomically(number, to: highestURL)
+            // In both files, because one of them can be damaged later.
+            if let last = saved.last { try DirectWatchSettings.writeJSONAtomically(Reservation(number: number, minute: last.minute), to: url) }
         }
 
         func reserve(otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device) -> Result<Reservation, NumberRefusal> {
