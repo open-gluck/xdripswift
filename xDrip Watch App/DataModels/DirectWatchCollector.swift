@@ -375,6 +375,8 @@ extension DirectWatchSingleLinkRadio {
     }
     private var singleLinkBlocksConfiguredRadio: Bool { DirectWatchSingleLinkPolicy.blocksConfiguredRadio(watchGrant) }
     private var requestedNotifications = false
+    /// False until watchOS says so.
+    private var notificationsAllowed = false
     private let storeURL = DirectWatchCompatibility.collectorStoreURL(in: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
     private let logURL = DirectWatchCompatibility.logURL(in: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
 
@@ -1231,7 +1233,8 @@ extension DirectWatchSingleLinkRadio {
         autoHandover.isLow = { [weak self] in self?.isLow(at: .now) ?? false }
         autoHandover.canAlertLow = { [weak self] in
             guard let self else { return false }
-            return self.isLow(at: .now, urgentEnabled: self.urgentLowNotificationsEnabled, lowEnabled: self.lowNotificationsEnabled)
+            return self.notificationsAllowed && DirectWatchAlertPolicy.mayNotify(collecting: true, lastPhoneContact: self.lastPhoneContactAt, now: .now)
+                && self.isLow(at: .now, urgentEnabled: self.urgentLowNotificationsEnabled, lowEnabled: self.lowNotificationsEnabled)
         }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
         autoHandover.onChange = { [weak self] in
@@ -1612,6 +1615,7 @@ extension DirectWatchSingleLinkRadio {
         requestedNotifications = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] allowed, error in
             DispatchQueue.main.async {
+                self?.notificationsAllowed = allowed
                 self?.log("Local notifications allowed=\(allowed), error=\(error?.localizedDescription ?? "none")")
                 if allowed { self?.updateMissedReadingNotification() }
             }
@@ -1799,6 +1803,11 @@ extension DirectWatchSingleLinkRadio {
             if isAutomatic { updateMissedReadingNotification() } else { clearNotifications(ConstantsDirectWatch.notificationIDs) }
             // A low must be noticed also when it can't be saved.
             alertIfLow(reading, alerts: alerts)
+            // The user can have changed it since the launch. It counts for the next reading.
+            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+                let isAllowed = settings.authorizationStatus == .authorized
+                DispatchQueue.main.async { self?.notificationsAllowed = isAllowed }
+            }
             return false
         }
         if isAutomatic || ownership.nightscout || ownership.dexcomShare {
