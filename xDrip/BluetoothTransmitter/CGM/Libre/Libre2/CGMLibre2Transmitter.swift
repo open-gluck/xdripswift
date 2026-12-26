@@ -525,9 +525,9 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         }
     }
 
-    override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
+    override var connectionStartDelay: Int {
         let remaining = max(min(letsGoUntil?.timeIntervalSinceNow ?? 0, DirectWatchAutoHandover.Limits.meetingPause), refusalPacing.startDelay)
-        submitConnection(to: peripheral, using: central, startDelay: max(0, Int(remaining.rounded(.up))))
+        return max(0, Int(remaining.rounded(.up)))
     }
 
     override func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {

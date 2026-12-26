@@ -393,8 +393,11 @@ class BluetoothTransmitter: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     /// Every connect request of this class goes through here. Subclasses can delay or postpone it.
     func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
-        submitConnection(to: peripheral, using: central)
+        submitConnection(to: peripheral, using: central, startDelay: connectionStartDelay)
     }
+
+    /// In seconds, for the next connect request.
+    var connectionStartDelay: Int { 0 }
 
     /// With a start delay in seconds, the system waits that long before it looks for the peripheral.
     final func submitConnection(to peripheral: CBPeripheral, using central: CBCentralManager, startDelay: Int = 0) {
@@ -713,7 +716,9 @@ class BluetoothTransmitter: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         if peripheral.state == .disconnected {
             trace("in stopScanAndconnect, trying to connect", log: log, category: ConstantsLog.categoryBlueToothTransmitter, type: .info, troubleshooting: .detailed(.bluetooth(.connecting)))
             
-            scheduleConnectTimeout(forgetDeviceOnTimeout: forgetDeviceOnTimeout)
+            // The system carries out a delayed request in its own time. The timeout would cancel it and start again without an end.
+            if connectionStartDelay == 0 { scheduleConnectTimeout(forgetDeviceOnTimeout: forgetDeviceOnTimeout) }
+            else { cancelConnectionTimer() }
             
             if let centralManager { requestConnection(to: peripheral, using: centralManager) }
             
