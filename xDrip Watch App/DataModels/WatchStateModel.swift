@@ -215,8 +215,8 @@ private struct WatchAGPProfilePoint {
                 }
                 merged.append((reading.timeStamp, reading.effectiveGlucoseInMgDl, true))
             }
-            // A chart from the future was made before the clock was set back. Its readings can look newer than the current one.
-            let latestPhoneDate = phoneReadingsGeneratedAt > now.timeIntervalSince1970 + 60 ? directWatchCollector.latestMeasurement(at: now) : .distantFuture
+            // After the clock was set back, readings from before can look newer than the current one, also those of a new chart.
+            let latestPhoneDate = phoneReadingsGeneratedAt > now.timeIntervalSince1970 + 60 ? directWatchCollector.latestMeasurement(at: now) : now.addingTimeInterval(60)
             merged = merged.filter { point in
                 point.date > earliest && (point.fromWatch || point.date <= latestPhoneDate) && (point.fromWatch || !watchOwnedBounds.contains { $0.contains(point.date) })
             }.sorted { $0.date > $1.date }
