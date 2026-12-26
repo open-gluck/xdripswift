@@ -254,8 +254,10 @@ struct DexcomShareBackfillReading {
     func uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: Date?) {
         reconcileConfiguration()
         // Also while nothing may be sent, so that a later change of the account is noticed.
-        _ = checkAutomaticReadings(configuration.backfillDestination, Date(timeIntervalSinceNow: -Self.lookback), false)
+        let isDestinationChecked = checkAutomaticReadings(configuration.backfillDestination, Date(timeIntervalSinceNow: -Self.lookback), false)
         guard canUpload else { return }
+        // Otherwise this upload would pass a reading that only the old account has, and never return to it.
+        guard isDestinationChecked || !BgReadingsAccessor.hasUploadState(for: .dexcomShare) else { return }
         guard uploadTask == nil else {
             needsAnotherUploadPass = true
             return

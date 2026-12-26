@@ -312,14 +312,18 @@ class BgPostProcessingManager {
             ? bgReadings.filter { $0.isSuppressedByFiveMinuteCadence }
             : []
 
+        // The normal storage in Apple Health brings the newest reading, but not when it is from an automatic handover.
+        let newestOfWatch = shouldRewriteFullDownstreamWindow ? [latestVisibleBgReading].compactMap { $0 }.filter(\.isAutomaticWatchReading) : []
+        if !downstreamReadingsToDelete.isEmpty { healthKitManager?.deleteBgReadingsFromHealthKit(bgReadingIDs: downstreamReadingsToDelete.map { $0.id }) }
+        let readingsForHealthKit = downstreamReadingsToReplace + newestOfWatch
+        if !readingsForHealthKit.isEmpty { healthKitManager?.replaceBgReadingsInHealthKit(bgReadings: readingsForHealthKit) }
+
         if downstreamReadingsToReplace.count > 0 || downstreamReadingsToDelete.count > 0 {
             nightscoutSyncManager?.replaceBgReadingsInNightscout(
                 bgReadings: downstreamReadingsToReplace,
                 bgReadingsToDelete: downstreamReadingsToDelete,
                 blocksDirectLiveUpload: shouldRewriteFullDownstreamWindow
             )
-            healthKitManager?.deleteBgReadingsFromHealthKit(bgReadingIDs: downstreamReadingsToDelete.map { $0.id })
-            healthKitManager?.replaceBgReadingsInHealthKit(bgReadings: downstreamReadingsToReplace)
             return BgPostProcessingResult(shouldProcessDownstream: shouldProcessDownstream, rewroteDownstreamHistory: true)
         }
 

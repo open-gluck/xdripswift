@@ -130,11 +130,8 @@ import Foundation
 
     var hasNoSettings: Bool { nightscoutUploader.hasNoSettings || dexcomShareUploader.hasNoSettings }
 
-    /// Of the settings that both uploaders have saved, unless they are from a manual handover.
-    var settingsRevision: Double? {
-        let (nightscout, dexcomShare) = (nightscoutUploader.settingsRevision, dexcomShareUploader.settingsRevision)
-        return nightscout == dexcomShare ? nightscout : nil
-    }
+    /// Of the settings that each uploader has saved. Nil for those of a manual handover.
+    var settingsRevisions: [Double?] { [nightscoutUploader.settingsRevision, dexcomShareUploader.settingsRevision] }
 
     func compareQueues(with readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
         reconcileStagedReadings(in: readings)

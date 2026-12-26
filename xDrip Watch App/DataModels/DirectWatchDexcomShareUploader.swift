@@ -443,7 +443,7 @@ import Security
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
             let answer = try await sendRequest(request)
-            pause.requestEnded(hasAnswer: true)
+            pause.requestEnded(hasAnswer: !DirectWatchUploadPause.isOutage(answer))
             return answer
         } catch {
             pause.requestEnded(hasAnswer: false)

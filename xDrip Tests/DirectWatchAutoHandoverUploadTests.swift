@@ -1225,6 +1225,25 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await settle()
     }
 
+    /// The user applies a change to the last hour, and the five-minute readings then end with the newest one.
+    func testAppleHealthGetsANewestReadingThatBecomesVisible() throws {
+        let keys = [UserDefaults.Key.timeStampLatestHealthKitStoreBgReading, .storeReadingsInHealthkit, .storeReadingsInHealthkitAuthorized].map(\.rawValue)
+        let before = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
+        defaults.storeReadingsInHealthkit = true
+        defaults.useFiveMinuteReadings = true
+        let rows = (0...11).map { automaticRow(Double($0)) }
+        for row in rows where ![1, 6, 11].contains(minutes([row.timeStamp])[0].rounded()) { row.isSuppressedByFiveMinuteCadence = true }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let health = HealthKitManager(coreDataManager: core, isInitialized: true)
+        defaults.removeObject(forKey: "pendingHealthKitReplacements")
+        let manager = BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nil, healthKitManager: health, readSavedWatchCollectionHandover: { nil })
+        _ = manager.processBgReadings(processingStartDateOverride: minutesAgo(10), fiveMinuteReadingsStartTimeStampOverride: minutesAgo(10), allowHistoricalDownstreamRewrite: true)
+        XCTAssertFalse(rows[0].isSuppressedByFiveMinuteCadence)
+        let waiting = Set((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys)
+        XCTAssertEqual(waiting, Set([0, 5, 10].map { rows[$0].id }))
+    }
+
     /// The clock was set back, so two minutes of the sensor have the same time.
     func testTwoSensorMinutesWithTheSameTimeAreBothSaved() async throws {
         func reading(_ sensorMinute: Int) -> DirectWatchBgReading {
@@ -1985,31 +2004,79 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
-    /// The Watch is alone for a while. Each waiting reading would fail on its own.
-    func testWithoutANetworkTheWatchTriesOnlyOnce() async throws {
-        defaults.nightscoutUseSchedule = true
-        defaults.nightscoutSchedule = "0"
-        defaults.dexcomShareUploadUseSchedule = true
-        defaults.dexcomShareUploadSchedule = "0"
-        sendSettings()
+    /// The Watch is alone for a while, or the services are down. Each waiting reading would fail on its own.
+    func testWithoutANetworkOrServiceTheWatchTriesOnlyOnce() async throws {
         let waiting = (1...20).map { Double($0) * 5 + 5 }
-        for minute in waiting.reversed() { collect(minute) }
-        XCTAssertEqual(StubServer.requests, 0)
-        StubServer.mode = .down
-        defaults.nightscoutUseSchedule = false
-        defaults.dexcomShareUploadUseSchedule = false
-        sendSettings()
-        try await watchUploads()
-        // Nightscout is also asked whether the reading arrived.
-        XCTAssertLessThanOrEqual(StubServer.requestsOfWatch, 3)
-        StubServer.mode = .up
-        collect(5)
-        try await watchUploads()
-        // The two that failed keep their own delay.
-        XCTAssertGreaterThanOrEqual(StubServer.nightscout.count, 20)
-        XCTAssertGreaterThanOrEqual(StubServer.share.count, 20)
-        try await syncAll()
-        assertServer([5] + waiting)
+        for mode in [StubServer.Mode.down, .outage] {
+            try startOver()
+            defaults.nightscoutUseSchedule = true
+            defaults.nightscoutSchedule = "0"
+            defaults.dexcomShareUploadUseSchedule = true
+            defaults.dexcomShareUploadSchedule = "0"
+            sendSettings()
+            for minute in waiting.reversed() { collect(minute) }
+            XCTAssertEqual(StubServer.requests, 0)
+            StubServer.mode = mode
+            defaults.nightscoutUseSchedule = false
+            defaults.dexcomShareUploadUseSchedule = false
+            sendSettings()
+            try await watchUploads()
+            // Nightscout is also asked whether the reading arrived. During an outage, the login of Dexcom Share works.
+            XCTAssertLessThanOrEqual(StubServer.requestsOfWatch, mode == .down ? 3 : 5)
+            StubServer.mode = .up
+            collect(5)
+            try await watchUploads()
+            // The two that failed keep their own delay.
+            XCTAssertGreaterThanOrEqual(StubServer.nightscout.count, 20)
+            XCTAssertGreaterThanOrEqual(StubServer.share.count, 20)
+            try await syncAll()
+            assertServer([5] + waiting)
+        }
+    }
+
+    func testAnAnswerAboutOneRequestIsNoOutage() {
+        func isOutage(_ status: Int, _ body: String = "") -> Bool {
+            DirectWatchUploadPause.isOutage((Data(body.utf8), HTTPURLResponse(url: directory, statusCode: status, httpVersion: nil, headerFields: nil)!))
+        }
+        XCTAssertTrue([429, 500, 503].allSatisfy { isOutage($0) })
+        XCTAssertTrue(isOutage(500, "[]"))
+        XCTAssertFalse([200, 400, 401].contains { isOutage($0) })
+        XCTAssertFalse(isOutage(500, #"{"Code":"DuplicateEgvPosted"}"#))
+    }
+
+    /// The app of the Watch ended after the first service had saved the new settings.
+    func testAServiceWithOlderSettingsSendsNothingAfterALaunch() throws {
+        let old = defaults.double(forKey: DirectWatchSettings.revisionKey)
+        defaults.dexcomShareAccountName = "second"
+        DirectWatchSettings.advanceRevision()
+        let settings = DirectWatchSingleLinkPhoneCoordinator.makeAutomaticSettings(
+            alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), watchCollectionAdjustment: nil)
+        var payload: [String: Any] = [:]
+        payload[DirectWatchUploadSettings.nightscoutConfigurationKey] = try JSONEncoder().encode(settings.nightscout)
+        payload[DirectWatchUploadSettings.nightscoutCredentialsKey] = try JSONEncoder().encode(XCTUnwrap(settings.credentials))
+        XCTAssertTrue(watch.nightscoutUploader.receiveConfiguration(payload, requirePersistence: true))
+        watch = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
+                                             dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
+        XCTAssertEqual(watch.settingsRevisions, [settings.nightscout.revision, old])
+        XCTAssertEqual(watch.singleLinkReadyServices(revision: settings.nightscout.revision), [.nightscout])
+    }
+
+    /// Then the normal upload would pass a reading that only the old destination has.
+    func testTheIPhoneWaitsWhenItCannotCheckAChangedDestination() async throws {
+        let rows = [ownRow(20, isLive: false), ownRow(10)]
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertTrue(nightscout.checkAutomaticDestination() && share.checkAutomaticDestination())
+        BgReadingsAccessor.markAsSent(rows[0], nightscout: true, dexcomShare: true, isAutomatic: true)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        // Without its values it can't be saved, and nothing else can.
+        let broken = NSEntityDescription.insertNewObject(forEntityName: "Calibration", into: core.mainManagedObjectContext)
+        defaults.nightscoutUrl = "https://second.invalid"
+        defaults.dexcomShareAccountName = "second"
+        try await phoneUploads()
+        assertServer([])
+        core.mainManagedObjectContext.delete(broken)
+        try await phoneUploads()
+        assertServer([10, 20])
     }
 
     func testTheWatchSendsOnlyTheLastEightHoursToDexcomShare() async throws {
@@ -2102,10 +2169,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let restarted = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
                                                      dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
         XCTAssertTrue(restarted.hasNoSettings, "the Watch asks the iPhone for them")
-        XCTAssertNil(restarted.settingsRevision)
+        XCTAssertEqual(restarted.settingsRevisions, [nil, nil])
         startWatch()
         XCTAssertFalse(watch.hasNoSettings)
-        XCTAssertEqual(watch.settingsRevision, defaults.double(forKey: DirectWatchSettings.revisionKey))
+        XCTAssertEqual(watch.settingsRevisions, Array(repeating: defaults.double(forKey: DirectWatchSettings.revisionKey), count: 2))
         XCTAssertTrue(watch.nightscoutUploader.isReady && watch.dexcomShareUploader.isReady)
         for name in names {
             XCTAssertEqual(try Data(contentsOf: watchDirectory.appendingPathComponent(name + ".damaged")), Data("broken".utf8))

@@ -1653,8 +1653,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         guard shouldAllowNightscoutBgWrites() else { return }
 
         // First, because the new address also needs some readings that the old one got from the Watch.
-        _ = checkAutomaticDestination(beforeImport: false)
+        let isDestinationChecked = checkAutomaticDestination(beforeImport: false)
         uploadAutomaticReadings()
+        // Otherwise this upload would pass a reading that only the old address has, and never return to it.
+        guard isDestinationChecked || !BgReadingsAccessor.hasUploadState(for: .nightscout) else { return }
 
         // Retry corrections even when there are no new readings left to upload.
         if bgReadingsReplacementTask == nil, !replacementsOfUploadedReadings().isEmpty {

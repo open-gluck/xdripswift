@@ -425,11 +425,11 @@ extension DirectWatchAutoHandover {
         onChange()
     }
 
-    /// At launch. The app can have ended after the uploaders saved newer settings and before this did. They are used at once, and the
-    /// iPhone sends all settings again.
-    func compareUploadSettings(with revision: Double?) {
-        guard isEnabled, var next = saved, let old = next.uploadRevision, old != revision else { return }
-        if let revision, revision > old { next.uploadRevision = revision }
+    /// At launch. The app can have ended after one or both uploaders saved newer settings and before this did. The newest ones count at
+    /// once, so an uploader with older ones sends nothing. The iPhone sends all settings again.
+    func compareUploadSettings(with revisions: [Double?]) {
+        guard isEnabled, var next = saved, let old = next.uploadRevision, revisions.contains(where: { $0 != old }) else { return }
+        next.uploadRevision = revisions.compactMap { $0 }.reduce(old, max)
         next.settingsAt = nil
         keep(next)
     }

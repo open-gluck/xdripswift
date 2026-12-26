@@ -417,7 +417,9 @@ import Security
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         do {
             let answer = try await sendRequest(request)
-            pause.requestEnded(hasAnswer: true)
+            let isOutage = DirectWatchUploadPause.isOutage(answer)
+            // While it accepts no entries, it can still answer questions about them.
+            if isOutage || request.httpMethod == "POST" { pause.requestEnded(hasAnswer: !isOutage) }
             return answer
         } catch {
             pause.requestEnded(hasAnswer: false)
