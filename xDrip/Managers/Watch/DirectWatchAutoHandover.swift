@@ -347,6 +347,8 @@ enum DirectWatchAutoHandover {
         private var latest: (sensorUID: Data, anchor: Anchor, readingAt: Date?)?
         /// The highest number this iPhone was told, per sensor and unlock code. It counts also while it can't be saved.
         private var known: [URL: UInt16] = [:]
+        /// The sensor minute of the last number. Without it, numbers that can't be saved would get ahead of those of the Watch.
+        private var usedMinutes: [URL: UInt16] = [:]
         private var loadFailed = false
         /// The file was read but makes no sense. Only then may it be replaced. Otherwise a later read can still work.
         private var isDamaged = false
@@ -491,9 +493,10 @@ enum DirectWatchAutoHandover {
                 let anchor: Anchor?
                 do { anchor = isCurrent ? state?.anchor : try store.ageWithUnknownNumber() } catch { return .refused(.storage) }
                 if let anchor {
+                    if let minute = anchor.minute(at: now), usedMinutes[store.url] == minute { return .refused(.minuteAlreadyUsed) }
                     switch store.reserve(otherKnownNumber: max(highest, stockNumber), anchor: anchor, at: now, device: .phone) {
                     case .success(let reservation):
-                        known[store.url] = reservation.number
+                        (known[store.url], usedMinutes[store.url]) = (reservation.number, reservation.minute)
                         return .number(reservation.number)
                     case .failure(let refusal): return .refused(refusal)
                     }

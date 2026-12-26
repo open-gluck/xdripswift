@@ -98,6 +98,23 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertNil(String(decoding: saved, as: UTF8.self).range(of: settings.base64EncodedString()))
     }
 
+    /// Its number couldn't be saved, and the app starts again. The transmitter still has it in the settings.
+    func testTheWatchHearsANumberThatIsOnlyInTheSettings() throws {
+        let first = phone()
+        first.setOn(true)
+        XCTAssertNil(try message().phoneNumber)
+        numbers.watchUsed(10_001, sensorUID: uid, unlockCode: 42)
+        stockNumber = 10_402
+        now = at(20)
+        numbers = Auto.PhoneNumbers(directory: directory)
+        phone().refresh()
+        XCTAssertEqual(try message().phoneNumber, 10_402)
+        stockNumber = 0
+        now = at(40)
+        phone().refresh()
+        XCTAssertEqual(try message().phoneNumber, 10_001)
+    }
+
     func testNewsIsSentForChangesAndOtherwiseEveryFifteenMinutes() throws {
         let phone = phone()
         phone.setOn(true)

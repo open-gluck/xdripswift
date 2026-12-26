@@ -928,6 +928,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             numbers.watchUsed(2_401, sensorUID: uid, unlockCode: 42)
             XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 2_401, "for the Watch")
             XCTAssertEqual(numbers.next(after: 2_000, sensorUID: uid, unlockCode: 42, at: at(5)), .number(2_402))
+            XCTAssertEqual(numbers.next(after: 2_402, sensorUID: uid, unlockCode: 42, at: at(5)), .refused(.minuteAlreadyUsed))
             XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 2_402, "for the Watch")
             // The app starts again and only has the number from its settings.
             XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 2_402, sensorUID: uid, unlockCode: 42, at: at(6)), .number(2_404))
