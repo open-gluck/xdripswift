@@ -294,13 +294,18 @@ public class HealthKitManager: NSObject {
         guard let visible = try? Set(coreDataManager.mainManagedObjectContext.fetch(request).map(\.id)) else { return [] }
         let stored = stored.filter { visible.contains($0.id) }
         let storedIDs = Set(stored.map(\.id))
-        let waiting = readings.filter { pendingHealthKitReplacements[$0.id] != nil && !timeStampsOfBgReadingsCurrentlyBeingSaved.contains($0.timeStamp) }
+        let minutesApart = UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes
+        // Next to a save that is still running, it stays in the list until it is known whether that one succeeded.
+        let waiting = readings.filter { reading in
+            pendingHealthKitReplacements[reading.id] != nil && !timeStampsOfBgReadingsCurrentlyBeingSaved.contains {
+                $0 == reading.timeStamp || (!storedIDs.contains(reading.id) && abs($0.timeIntervalSince(reading.timeStamp)) < minutesApart * 60)
+            }
+        }
         // Storing one again only changes its value.
         let chosen = waiting.filter { reading in
             stored.contains { $0.id == reading.id && abs($0.value - (pendingHealthKitReplacements[reading.id] ?? 0)) > 0.01 }
         } + BgReading.spaced(
-            waiting.filter { !storedIDs.contains($0.id) }, by: \.timeStamp, taken: stored.map(\.date) + timeStampsOfBgReadingsCurrentlyBeingSaved,
-            minutesApart: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes)
+            waiting.filter { !storedIDs.contains($0.id) }, by: \.timeStamp, taken: stored.map(\.date), minutesApart: minutesApart)
         let leftOut = Set(waiting.map(\.id)).subtracting(chosen.map(\.id))
         if !leftOut.isEmpty { pendingHealthKitReplacements = pendingHealthKitReplacements.filter { !leftOut.contains($0.key) } }
         return chosen
