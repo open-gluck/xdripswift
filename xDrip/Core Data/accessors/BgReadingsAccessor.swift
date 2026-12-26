@@ -55,6 +55,8 @@ class BgReadingsAccessor: ObservableObject {
         var changedAt: Date?
         /// The periods in which the iPhone uploaded without a longer interruption.
         var uploads: [DateInterval] = []
+        /// Rows of the iPhone that count as sent only because the Watch sent its copy in an automatic handover.
+        var sentByWatch: Set<Date>? = []
         /// In minutes, between two uploads of the same period.
         static let longestPause = 6.0
 
@@ -92,6 +94,10 @@ class BgReadingsAccessor: ObservableObject {
                 // Nightscout's copy of a hidden one may have been deleted since. Otherwise it would keep its neighbours out.
                 if service == .nightscout, row.isAutomaticWatchReading, row.isSuppressedByFiveMinuteCadence { continue }
             }
+            if isAutomatic, !row.isAutomaticWatchReading, !row[keyPath: sentFlag(of: service)], var state = savedState(of: service) {
+                state.sentByWatch = (state.sentByWatch ?? []).union([row.timeStamp])
+                defaults.set(try? JSONEncoder().encode(state), forKey: stateKey(of: service))
+            }
             row[keyPath: sentFlag(of: service)] = true
         }
     }
@@ -110,11 +116,9 @@ class BgReadingsAccessor: ObservableObject {
         var state = saved ?? .init(destination: digest)
         // Without a saved state, nobody knows who got them.
         if saved?.destination != digest {
-            rows.filter { row in
-                // Of the other rows, those that the normal upload hasn't reached yet. The Watch sent them to the old destination, and
-                // the normal upload now takes them to the new one.
-                row.isAutomaticWatchReading || (saved != nil && row.timeStamp > lastUpload ?? .distantPast)
-            }.forEach { $0[keyPath: Self.sentFlag(of: service)] = false }
+            // Those of a manual handover keep their flag, as without an automatic one.
+            rows.filter { $0.isAutomaticWatchReading || saved?.sentByWatch?.contains($0.timeStamp) == true }
+                .forEach { $0[keyPath: Self.sentFlag(of: service)] = false }
             guard coreDataManager.saveChangesSynchronously() else { return nil }
             if saved != nil { state = .init(destination: digest, ignoredUpload: lastUpload, changedAt: Date()) }
         }
@@ -123,6 +127,7 @@ class BgReadingsAccessor: ObservableObject {
             if let lastUpload { state.add(lastUpload) }
         }
         state.uploads.removeAll { $0.end < earliest }
+        state.sentByWatch = state.sentByWatch?.filter { $0 >= earliest }
         if state != saved { defaults.set(try? JSONEncoder().encode(state), forKey: key) }
         return (rows, state.uploads, state.changedAt ?? .distantPast)
     }

@@ -125,12 +125,17 @@ import Security
         return !storageReadFailed
     }
 
+    /// They were in a queue that was damaged. Not while it can't be read for a moment.
+    var hasNoSettings: Bool { !storageReadFailed && store.configuration == nil }
+
     private func readStore() {
         do {
             store = try JSONDecoder().decode(Store.self, from: Data(contentsOf: storeURL))
             storageReadFailed = false
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // First launch has no outbox yet.
+            store = Store()
+            storageReadFailed = false
         } catch is DecodingError where DirectWatchSettings.setAside(storeURL) {
             // It would never be readable. The iPhone uploads what was not sent.
             store = Store()

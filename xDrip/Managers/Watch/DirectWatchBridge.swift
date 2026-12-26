@@ -409,12 +409,13 @@ struct DirectWatchRefusedReadings {
 
 /// Without a network, every waiting reading would fail on its own. One attempt is enough to notice whether it is back.
 struct DirectWatchUploadPause {
+    static let longest: TimeInterval = 15 * 60
     private var failures = 0
     private(set) var until: Date?
 
     mutating func requestEnded(hasAnswer: Bool, at now: Date = .now) {
         failures = hasAnswer ? 0 : failures + 1
-        until = hasAnswer ? nil : now.addingTimeInterval(min(15 * 60, DirectWatchUploadRetry.delay(afterFailures: failures)))
+        until = hasAnswer ? nil : now.addingTimeInterval(min(Self.longest, DirectWatchUploadRetry.delay(afterFailures: failures)))
     }
 
     /// For a new reading or changed settings.

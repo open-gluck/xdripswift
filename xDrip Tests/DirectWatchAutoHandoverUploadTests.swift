@@ -1569,6 +1569,104 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(defaults.timeStampLatestDexcomShareUploadedBgReading, newest.timeStamp)
     }
 
+    /// The iPhone recovered a reading, the Watch sent its copy, and the iPhone's upload went on. Then the account changes.
+    func testARecoveredReadingAlsoGetsToTheNewShareAccount() async throws {
+        defaults.nightscoutEnabled = false
+        let row = ownRow(20, isLive: false)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertTrue(share.checkAutomaticDestination())
+        row.recordWatchCollection(at: Date(), collectedAt: row.timeStamp, allowsSharedCollection: false)
+        BgReadingsAccessor.markAsSent(row, nightscout: false, dexcomShare: true, isAutomatic: true)
+        ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [5], "the Watch sent the other one")
+        StubServer.reset()
+        defaults.dexcomShareAccountName = "second"
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [20])
+    }
+
+    func testAReadingOfAManualHandoverStaysWithTheWatchAfterAnAddressChange() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        let manual = ownRow(20)
+        BgReadingsAccessor.markAsSent(manual, nightscout: true, dexcomShare: false, isAutomatic: false)
+        ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        defaults.nightscoutUrl = "https://second.invalid"
+        try await phoneUploads()
+        XCTAssertTrue(manual.watchNightscoutOwned)
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [5])
+    }
+
+    /// Dexcom Share has one reading of the request already. While the others are sent one by one, there is an outage.
+    func testAnOutageWhileReadingsAreSentOneByOneRepeatsNone() async throws {
+        defaults.nightscoutEnabled = false
+        let known = ownRow(30)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        defaults.timeStampLatestDexcomShareUploadedBgReading = known.timeStamp.addingTimeInterval(-60)
+        for minute in [20.0, 10, 5] { ownRow(minute) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.reportsKnownFirst()
+        StubServer.duringNextPost { StubServer.duringNextPost { StubServer.duringNextPost { StubServer.mode = .outage } } }
+        try await phoneUploads()
+        XCTAssertTrue((2 ... 3).contains(StubServer.share.count), "it stopped in the middle")
+        StubServer.mode = .up
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [5, 10, 20, 30])
+        let posts = StubServer.sharePosts.flatMap { $0 }
+        XCTAssertEqual(posts.count, Set(posts).count)
+    }
+
+    /// It failed often before. Once the network is back, it must not wait for an hour.
+    func testWithoutANetworkAReadingWaitsAtMostFifteenMinutes() async throws {
+        defaults.nightscoutEnabled = false
+        sendSettings()
+        StubServer.mode = .down
+        collect(10)
+        try await settle()
+        let url = watchDirectory.appendingPathComponent("DirectWatchDexcomShareOutbox.json")
+        func change(_ action: (inout [String: Any]) -> Void) throws {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var deliveries = try XCTUnwrap(json["deliveries"] as? [String: [String: Any]])
+            for id in deliveries.keys { action(&deliveries[id]!) }
+            json["deliveries"] = deliveries
+            try JSONSerialization.data(withJSONObject: json).write(to: url)
+        }
+        try change { $0["failures"] = 10; $0["retryAt"] = nil }
+        startWatch()
+        let requests = StubServer.requests
+        try await watchUploads()
+        XCTAssertGreaterThan(StubServer.requests, requests)
+        var delays: [TimeInterval] = []
+        try change { delays.append(Date(timeIntervalSinceReferenceDate: $0["retryAt"] as? Double ?? .infinity).timeIntervalSinceNow) }
+        XCTAssertEqual(delays.count, 1)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(delays.first), 15 * 60)
+        XCTAssertGreaterThan(try XCTUnwrap(delays.first), 10 * 60)
+    }
+
+    /// The queue couldn't be read at launch, and then there is none.
+    func testTheWatchUploadsWhenThereIsNoQueueAfterAReadError() async throws {
+        try startOver()
+        let urls = ["DirectWatchNightscoutOutbox.json", "DirectWatchDexcomShareOutbox.json"].map(watchDirectory.appendingPathComponent)
+        for url in urls {
+            try Data("{}".utf8).write(to: url)
+            try setReadable(false, url)
+        }
+        startWatch()
+        for url in urls {
+            try setReadable(true, url)
+            try FileManager.default.removeItem(at: url)
+        }
+        watch.readQueuesAgain(in: [], pendingIDs: [])
+        sendSettings()
+        collect(10)
+        try await watchUploads()
+        assertServer([10])
+    }
+
     func testAPassingRefusalNextToAKnownReadingLosesNothing() async throws {
         defaults.nightscoutEnabled = false
         let known = ownRow(30)
@@ -1883,7 +1981,12 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await settle()
         for name in names { try Data("broken".utf8).write(to: watchDirectory.appendingPathComponent(name)) }
         StubServer.mode = .up
+        XCTAssertFalse(watch.hasNoSettings)
+        let restarted = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
+                                                     dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
+        XCTAssertTrue(restarted.hasNoSettings, "the Watch asks the iPhone for them")
         startWatch()
+        XCTAssertFalse(watch.hasNoSettings)
         XCTAssertTrue(watch.nightscoutUploader.isReady && watch.dexcomShareUploader.isReady)
         for name in names {
             XCTAssertEqual(try Data(contentsOf: watchDirectory.appendingPathComponent(name + ".damaged")), Data("broken".utf8))

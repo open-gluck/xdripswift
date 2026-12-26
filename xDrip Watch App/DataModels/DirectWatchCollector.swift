@@ -1394,7 +1394,7 @@ extension DirectWatchSingleLinkRadio {
     }
 
     private var autoHandoverReport: [String: Any] {
-        archive.isRead ? autoHandover.report()?.payload ?? [:] : [:]
+        archive.isRead ? autoHandover.report(hasNoUploadSettings: uploadCoordinator.hasNoSettings)?.payload ?? [:] : [:]
     }
 
     /// The iPhone waits for the report that the mode is off. It must also arrive when the iPhone is away now.

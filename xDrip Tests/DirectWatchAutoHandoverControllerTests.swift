@@ -1178,6 +1178,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(controller.alerts, alerts(true))
         XCTAssertEqual(controller.saved?.uploadRevision, 7)
         XCTAssertNil(controller.report()?.needsSettings)
+        XCTAssertEqual(controller.report(hasNoUploadSettings: true)?.needsSettings, true, "an uploader lost them")
         XCTAssertFalse(controller.acceptsSettings(of: message(mode, measuredAt: at(8.5)), isComplete: false))
         controller.uploadSettingsReplaced()
         XCTAssertNil(controller.saved?.uploadRevision)

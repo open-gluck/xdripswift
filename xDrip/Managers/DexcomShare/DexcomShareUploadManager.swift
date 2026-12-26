@@ -62,6 +62,8 @@ struct DexcomShareBackfillReading {
     private var refusedReadings = DirectWatchRefusedReadings()
     /// Own readings that were refused once when they were sent one by one. That can also be a passing problem.
     private var refusedOnce = Set<String>()
+    /// So that an outage in the middle doesn't start all over again.
+    private var sentOneByOne = Set<String>()
     /// Invalidates responses started before the account, mode or enable setting changed.
     private var generation = UUID()
     private var configuration: Configuration
@@ -296,6 +298,7 @@ struct DexcomShareBackfillReading {
         needsAnotherUploadPass = false
         refusedReadings = .init()
         refusedOnce = []
+        sentOneByOne = []
         state.reset()
         return true
     }
@@ -466,13 +469,17 @@ struct DexcomShareBackfillReading {
                     // second chance with the next upload. After that, it must not hold back the others.
                     var refusal: ShareError?
                     for reading in readings where readings.count > 1 {
+                        let time = reading["ST"] as? String ?? ""
+                        guard !sentOneByOne.contains(time) else { continue }
                         do {
                             try await postReadings([reading], configuration: config, generation: currentGeneration, token: &token)
+                            sentOneByOne.insert(time)
                         } catch let error as ShareError where error.isAboutReadings {
-                            if refusedOnce.insert(reading["ST"] as? String ?? "").inserted { refusal = error }
+                            if refusedOnce.insert(time).inserted { refusal = error }
                         }
                     }
                     if let refusal { throw refusal }
+                    if readings.count > 1 { (refusedOnce, sentOneByOne) = ([], []) }
                     break
                 }
                 if ["SessionNotValid", "SessionIdNotFound"].contains(error.code), !retriedSession {

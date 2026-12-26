@@ -128,6 +128,8 @@ import Foundation
         if isRead.contains(true) { compareQueues(with: readings, pendingIDs: pendingIDs) }
     }
 
+    var hasNoSettings: Bool { nightscoutUploader.hasNoSettings || dexcomShareUploader.hasNoSettings }
+
     func compareQueues(with readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
         reconcileStagedReadings(in: readings)
         // The app can have ended after the iPhone confirmed readings and before their uploads were given back.

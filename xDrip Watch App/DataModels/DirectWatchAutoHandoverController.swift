@@ -425,8 +425,8 @@ extension DirectWatchAutoHandover {
         onChange()
     }
 
-    /// Sent to the iPhone with other messages.
-    func report(from defaults: UserDefaults = .standard) -> Auto.WatchReport? {
+    /// Sent to the iPhone with other messages. The uploaders keep their settings, and can lose them alone.
+    func report(from defaults: UserDefaults = .standard, hasNoUploadSettings: Bool = false) -> Auto.WatchReport? {
         saveAgain()
         guard let saved, !loadFailed else { return nil }
         let mode = saved.record.mode
@@ -435,7 +435,7 @@ extension DirectWatchAutoHandover {
         let isStopped = !isEnabled && !saved.mayHavePendingRequest && !needsSave && isCertain
         return Auto.WatchReport(generation: mode.generation, revision: mode.revision, isEnabled: !isStopped,
                                 sensorUID: mode.sensorUID, lastNumber: lastNumber, state: state ?? .off,
-                                needsSettings: isEnabled && saved.settingsAt == nil ? true : nil)
+                                needsSettings: isEnabled && (saved.settingsAt == nil || hasNoUploadSettings) ? true : nil)
     }
 
     /// The highest number known for the sensor, for the radio and for the iPhone. Not certain while a file can't be read.

@@ -121,12 +121,17 @@ import Security
         return !storageReadFailed
     }
 
+    /// They were in a queue that was damaged. Not while it can't be read for a moment.
+    var hasNoSettings: Bool { !storageReadFailed && store.configuration == nil }
+
     private func readStore() {
         do {
             store = try JSONDecoder().decode(Store.self, from: Data(contentsOf: storeURL))
             storageReadFailed = false
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // First launch has no outbox yet.
+            store = Store()
+            storageReadFailed = false
         } catch is DecodingError where DirectWatchSettings.setAside(storeURL) {
             // It would never be readable. The iPhone uploads what was not sent.
             store = Store()
@@ -503,7 +508,10 @@ import Security
         current.failures += 1
         current.error = message
         current.authenticationBlocked = authentication
-        current.retryAt = authentication ? nil : Date().addingTimeInterval(DirectWatchUploadRetry.delay(afterFailures: current.failures))
+        // Without a network, it must not wait longer than the uploader itself.
+        let longestDelay = pause.until == nil ? DirectWatchUploadRetry.maximumDelay : DirectWatchUploadPause.longest
+        let delay = min(longestDelay, DirectWatchUploadRetry.delay(afterFailures: current.failures))
+        current.retryAt = authentication ? nil : Date().addingTimeInterval(delay)
         store.deliveries[delivery.payload.sampleID] = current
         store.lastError = message
         _ = save()
