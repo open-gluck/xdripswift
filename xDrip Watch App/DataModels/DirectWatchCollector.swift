@@ -523,7 +523,8 @@ extension DirectWatchSingleLinkRadio {
         if let grant = activeSingleLink, grant.restart.awaitsStart == true { startAfterAutoHandover(grant.radio, for: grant.id) }
         if returnedUploadGrantID != nil { uploadCoordinator.retryPendingUploads() }
         // Old automatic high and sensor alerts are no longer part of the Watch alert settings.
-        clearNotifications(collectionIsEnabled && !storageFailed
+        // The one about missed readings stays while something collects. The automatic mode also does that without storage.
+        clearNotifications((collectionIsEnabled && !storageFailed) || autoHandover.isEnabled
                            ? ConstantsDirectWatch.glucoseNotificationIDs + ConstantsDirectWatch.sensorNotificationIDs
                            : ConstantsDirectWatch.notificationIDs)
     }

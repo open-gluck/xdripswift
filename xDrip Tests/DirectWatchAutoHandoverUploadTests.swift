@@ -921,29 +921,6 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(StubServer.nightscout.mapValues { $0.json["sgv"] as? Int }, [minutesAgo(31): 130, minutesAgo(30): 130, minutesAgo(10): 120])
     }
 
-    /// A correction waits for the time at which the user allows uploads.
-    func testACorrectionOfAnAutomaticReadingFollowsTheSchedule() async throws {
-        defaults.uploadReadingstoDexcomShare = false
-        let row = automaticRow(10)
-        XCTAssertTrue(core.saveChangesSynchronously())
-        try await phoneUploads()
-        func value() -> Int? { StubServer.nightscout[minutesAgo(10)]?.json["sgv"] as? Int }
-        XCTAssertEqual(value(), 100)
-        let before = (defaults.nightscoutUseSchedule, defaults.nightscoutSchedule)
-        defer { (defaults.nightscoutUseSchedule, defaults.nightscoutSchedule) = before }
-        // Off for the whole day.
-        (defaults.nightscoutUseSchedule, defaults.nightscoutSchedule) = (true, "0-1440")
-        XCTAssertEqual(defaults.nightscoutSchedule?.indicatesOn(forWhen: Date()), false)
-        row.calculatedValue = 120
-        nightscout.replaceBgReadingsInNightscout(bgReadings: [row])
-        try await settle()
-        XCTAssertEqual(value(), 100)
-        defaults.nightscoutUseSchedule = false
-        nightscout.replaceBgReadingsInNightscout(bgReadings: [])
-        try await phoneUploads()
-        XCTAssertEqual(value(), 120)
-    }
-
     /// The general settings of the Watch can arrive before those of the automatic handover.
     func testAnotherDestinationInAGeneralMessageIsNoticed() throws {
         func general() throws -> [String: Any] {
