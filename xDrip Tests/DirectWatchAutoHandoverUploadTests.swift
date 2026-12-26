@@ -127,9 +127,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         watch.receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
     }
 
-    private func collect(_ minutes: Double, isHistory: Bool = false, isReachable: Bool = false, at time: Date = .now) {
+    private func collect(_ minutes: Double, isHistory: Bool = false, isReachable: Bool = false, at time: Date = .now, adjustment: WatchCollectionAdjustment? = nil) {
         var reading = DirectWatchBgReading(id: "test-\(minutes)", physicalSensorSessionId: "session", timeStamp: minutesAgo(minutes), mgDl: 100,
                                            overlapWindow: 30, watchCollectedAt: minutesAgo(minutes), watchBackfilled: isHistory, isAutomatic: true)
+        reading.watchAdjustment = adjustment?.result(for: reading)
         let leftOut = watch.stageAutomaticReading(reading, alongside: readings, phoneReachable: isReachable, services: [.nightscout, .dexcomShare], spacing: spacing, now: time)
         (reading.watchNightscoutOwned, reading.watchDexcomShareOwned) = (leftOut.nightscout, leftOut.dexcomShare)
         readings.append(reading)
@@ -1268,6 +1269,34 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             let new = 65 + (newOffset ?? 0)
             XCTAssertEqual(values, [90: 80, 30: new, 3: new, 1: new], "the one from before the change keeps its value")
         }
+    }
+
+    /// The Watch had already sent them. Followers must not see the old values either.
+    func testNightscoutGetsTheNewAdjustmentAlsoForReadingsTheWatchSent() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        sendSettings()
+        addLibre2()
+        let manager = BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil, readSavedWatchCollectionHandover: { nil })
+        phone = RootApplicationCoordinator(importingWith: core, activeSensor: sensor, nightscout: nightscout, dexcomShare: share, postProcessing: manager)
+        func values() -> [Double: Int] {
+            Dictionary(uniqueKeysWithValues: StubServer.nightscout.map { (minutes([$0.key])[0], $0.value.json["sgv"] as? Int ?? 0) })
+        }
+        XCTAssertTrue(apply(offset: 15, from: minutesAgo(120), manager))
+        let old = try XCTUnwrap(manager.watchCollectionAdjustment(forSensorID: sensor.id))
+        for minute in [90.0, 20, 15, 10] { collect(minute, adjustment: old) }
+        try await watchUploads()
+        XCTAssertEqual(values(), [90: 115, 20: 115, 15: 115, 10: 115])
+        XCTAssertTrue(apply(offset: nil, from: minutesAgo(60), manager))
+        // The same message can arrive twice before the upload.
+        let batch = try XCTUnwrap(nextBatch())
+        for _ in 0..<2 { XCTAssertEqual(try importOnPhone(batch).count, 4) }
+        try await settle()
+        XCTAssertEqual(values(), [90: 115, 20: 100, 15: 100, 10: 100])
+        let posts = StubServer.nightscoutPosts.count
+        XCTAssertEqual(try importOnPhone(batch).count, 4)
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscoutPosts.count, posts)
+        XCTAssertTrue(rows().filter(\.isAutomaticWatchReading).allSatisfy(\.watchNightscoutOwned))
     }
 
     /// The newest reading of the Watch, which Nightscout has already.
