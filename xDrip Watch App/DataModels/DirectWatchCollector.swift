@@ -305,6 +305,7 @@ extension DirectWatchSingleLinkRadio {
     private let configuredRadio: any DirectWatchConfiguredRadio
     private let singleLinkRadioFactory: any DirectWatchSingleLinkRadioFactory.Type
     private var isSyncPlanned = false
+    private var stateAtFrameSync: DirectWatchAutoHandover.WatchState?
     private var liveSyncID: UUID?
     private var liveSyncStartedAt: Date?
     private var liveSyncTimeout: Timer?
@@ -1472,9 +1473,11 @@ extension DirectWatchSingleLinkRadio {
             log("Bluetooth background task completed, single-link collection active")
             return
         }
+        stateAtFrameSync = nil
         await autoHandover.handleWake()
         guard collectionIsEnabled else {
-            sync()
+            // The iPhone heard all of it with the reading of this wake.
+            if stateAtFrameSync == nil || stateAtFrameSync != autoHandover.state { sync() }
             log("Bluetooth background task completed, collection inactive")
             return
         }
@@ -1835,8 +1838,10 @@ extension DirectWatchSingleLinkRadio {
         guard !isSyncPlanned else { return }
         isSyncPlanned = true
         DispatchQueue.main.async { [weak self] in
-            self?.isSyncPlanned = false
-            self?.sync()
+            guard let self else { return }
+            self.isSyncPlanned = false
+            self.stateAtFrameSync = self.autoHandover.state
+            self.sync()
         }
     }
 
