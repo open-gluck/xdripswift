@@ -750,7 +750,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.readSensorTime = { (self.at(-5_000), $0 == "session" ? self.at(-3) : nil) }
         XCTAssertEqual(phone.sort([good], activeSensorID: "next").earlier.count, 1)
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
-        let outside: [(start: Date, end: Date?)?] = [(at(-5_000), at(-5)), (at(-5_000), at(-3) - 1), (at(-2), nil), nil]
+        let outside: [(start: Date, end: Date?)?] = [(at(-5_000), at(-5)), (at(-5_000), at(-3) - 1), nil]
         for sensor in outside {
             phone.readSensorTime = { _ in sensor }
             XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
@@ -759,6 +759,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.readSensorTime = { _ in (self.at(-2), nil) }
         XCTAssertEqual(phone.sort([good], activeSensorID: "session").active?.readings, [good], "the clock was set back")
         XCTAssertTrue(phone.sort([good], activeSensorID: "session").refused.isEmpty)
+        XCTAssertEqual(phone.sort([good], activeSensorID: "next").earlier.first?.readings, [good], "also when it arrives after the next sensor started")
         phone.readSensorTime = { _ in throw CancellationError() }
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
@@ -798,6 +799,8 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         for bad in [reading("libre2:00:", old.physicalSensorSessionId), reading(old.readingIDPrefix, old.readingIDPrefix + "gone")] {
             XCTAssertEqual(phone.sort([bad], activeSensorID: "next").refused, [bad.id])
         }
+        phone.readSensorTime = { _ in (self.at(-2), self.at(-1)) }
+        XCTAssertEqual(phone.sort([good], activeSensorID: "next").refused, [good.id], "before the sensor's start, and nothing proves it")
         let sorted = phone.sort([good], activeSensorID: "session")
         XCTAssertTrue(sorted.active == nil && sorted.earlier.isEmpty && sorted.refused.isEmpty, "the mode still has to learn the active sensor")
     }
