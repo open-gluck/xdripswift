@@ -274,7 +274,9 @@ enum DirectWatchAutoHandover {
             guard number > saved.highest else { return }
             try DirectWatchSettings.writeJSONAtomically(number, to: highestURL)
             // In both files, because one of them can be damaged later.
-            if let last = saved.last { try DirectWatchSettings.writeJSONAtomically(Reservation(number: number, minute: last.minute), to: url) }
+            // Without a last number, minute zero says that no minute was used. A damaged file stays, because a higher number may be lost.
+            guard saved.last != nil || !saved.isDamaged else { return }
+            try DirectWatchSettings.writeJSONAtomically(Reservation(number: number, minute: saved.last?.minute ?? 0), to: url)
         }
 
         func reserve(otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device) -> Result<Reservation, NumberRefusal> {

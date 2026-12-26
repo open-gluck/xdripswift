@@ -751,6 +751,20 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    /// The Watch used a number before the iPhone needed its first one.
+    func testADamagedNumberFileBeforeTheFirstNumber() throws {
+        for isReservation in [true, false] {
+            try withNumbers { directory, numbers in
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+                numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: at(5_000))
+                numbers.watchUsed(10_001, sensorUID: uid, unlockCode: 42)
+                let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+                try Data("broken".utf8).write(to: isReservation ? store.url : Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))
+                XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, at: at(4_995)), .number(10_002))
+            }
+        }
+    }
+
     func testADamagedNumberFileOnlyRefusesWhenNothingElseIsKnown() throws {
         try withNumbers { directory, _ in
             try Data("broken".utf8).write(to: Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))
