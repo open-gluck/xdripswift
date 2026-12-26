@@ -230,18 +230,18 @@ public class HealthKitManager: NSObject {
     /// They also wait while the storage is off. Storing a reading again replaces it.
     func takeOverWatchReadings(_ readings: [BgReading]) {
         let stored = max(UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? .distantPast, timeStampsOfBgReadingsCurrentlyBeingSaved.max() ?? .distantPast)
-        let late = readings.filter { $0.timeStamp <= stored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence }
-            .sorted { $0.timeStamp > $1.timeStamp }
-            .filter(minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes,
-                    lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
-        guard !late.isEmpty else { return }
-        // Those of earlier imports can still wait, or are being stored. `isExtraWatchReading` looks at what is stored.
+        // Those of earlier imports can still wait, or are being stored. Before storing, the query looks at what is already there.
         let request = BgReading.fetchRequest()
         request.predicate = NSPredicate(format: "id IN %@", Array(pendingHealthKitReplacements.keys))
         let waiting = ((try? coreDataManager.mainManagedObjectContext.fetch(request)) ?? []).map { (id: $0.id, date: $0.timeStamp) }
             + timeStampsOfBgReadingsCurrentlyBeingSaved.map { (id: "", date: $0) }
-        let spaced = late.filter { Self.hasRoom(id: $0.id, date: $0.timeStamp, among: waiting) }
-        pendingHealthKitReplacements.merge(spaced.map { ($0.id, $0.historicalValue) }) { $1 }
+        let late = readings.filter { $0.timeStamp <= stored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence
+            && Self.hasRoom(id: $0.id, date: $0.timeStamp, among: waiting) }
+            .sorted { $0.timeStamp > $1.timeStamp }
+            .filter(minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes,
+                    lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
+        guard !late.isEmpty else { return }
+        pendingHealthKitReplacements.merge(late.map { ($0.id, $0.historicalValue) }) { $1 }
     }
 
     /// False when another reading is too close. A reading that is there already may be stored again.

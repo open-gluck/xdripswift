@@ -496,6 +496,12 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         manager.takeOverWatchReadings([rows[12]])
         manager.takeOverWatchReadings([rows[10]])
         XCTAssertEqual(Set(try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements")).keys), Set(queued.keys))
+        // Two batches that overlap choose the same readings.
+        defaults.removeObject(forKey: "pendingHealthKitReplacements")
+        let overlapping = HealthKitManager(coreDataManager: core)
+        overlapping.takeOverWatchReadings(Array(rows[11...]))
+        overlapping.takeOverWatchReadings(Array(rows[10...]))
+        XCTAssertEqual(Set(try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements")).keys), Set([rows[11].id, rows[16].id]))
         let stored = [(id: rows[10].id, date: rows[10].timeStamp)]
         XCTAssertFalse(HealthKitManager.hasRoom(id: rows[12].id, date: rows[12].timeStamp, among: stored))
         XCTAssertTrue(HealthKitManager.hasRoom(id: rows[10].id, date: rows[10].timeStamp, among: stored), "its value can change")
