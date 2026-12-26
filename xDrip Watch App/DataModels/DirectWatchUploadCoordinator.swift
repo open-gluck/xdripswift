@@ -155,6 +155,7 @@ import Foundation
         if let credentials = settings.dexcomShareCredentials {
             payload[DirectWatchUploadSettings.dexcomShareCredentialsKey] = try? encoder.encode(credentials)
         }
+        if let spacing = settings.uploadSpacing { nightscoutUploader.spaceAutomaticDeliveries(minutesApart: spacing.nightscoutMinutes) }
         let nightscoutAccepted = nightscoutUploader.receiveConfiguration(payload, requirePersistence: true)
         let shareAccepted = dexcomShareUploader.receiveConfiguration(payload, requirePersistence: true)
         let isAccepted = (nightscoutAccepted || !settings.nightscout.enabled) && (shareAccepted || settings.dexcomShare?.enabled != true)
