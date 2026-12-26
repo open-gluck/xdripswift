@@ -42,8 +42,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let dictionaryRepresentationForNightscoutUpload: [String: Any]
         let revision = UUID()
         var obeysUploadSchedule = false
-        /// Taken over from the Watch. The normal upload skips these, so they don't wait for it.
-        var isFromWatch = false
     }
     
     // MARK: - public properties
@@ -130,6 +128,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// cannot overtake an earlier exact deletion or value update.
     private var bgReadingsReplacementTask: Task<Void, Never>?
     private var bgReadingsReplacementTaskIdentifier: String?
+    private var automaticReadingsTask: Task<Void, Never>?
     private var bgReadingsReplacementBlocksDirectLiveUpload = false
     private var pendingDirectBgUploadAfterReplacement = false
     private var pendingDirectBgUploadLastConnectionStatusChangeTimeStamp: Date?
@@ -144,8 +143,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             guard let date = entry["timestamp"] as? Date,
                   let payload = entry["payload"] as? [String: Any] else { continue }
             readings[date] = BgReadingReplacementPayload(timeStamp: date, dictionaryRepresentationForNightscoutUpload: payload,
-                                                         obeysUploadSchedule: entry["obeysUploadSchedule"] as? Bool ?? false,
-                                                         isFromWatch: entry["isFromWatch"] as? Bool ?? false)
+                                                         obeysUploadSchedule: entry["obeysUploadSchedule"] as? Bool ?? false)
         }
         return readings
     }()
@@ -159,11 +157,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.historicalBgQueueKey)
             return
         }
-        let entries = pendingHistoricalBgReplacements.values.map { (reading: BgReadingReplacementPayload) -> [String: Any] in
-            var entry: [String: Any] = ["timestamp": reading.timeStamp, "payload": reading.dictionaryRepresentationForNightscoutUpload,
-                                        "obeysUploadSchedule": reading.obeysUploadSchedule]
-            if reading.isFromWatch { entry["isFromWatch"] = true }
-            return entry
+        let entries = pendingHistoricalBgReplacements.values.map {
+            ["timestamp": $0.timeStamp, "payload": $0.dictionaryRepresentationForNightscoutUpload,
+             "obeysUploadSchedule": $0.obeysUploadSchedule] as [String: Any]
         }
         UserDefaults.standard.set(["destination": destination, "entries": entries], forKey: Self.historicalBgQueueKey)
     }
@@ -468,16 +464,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // that whole delayed path caused crashes when the dictionary payload was
         // rebuilt later on.
         let dateFormatter = Date.ISODateFormatter()
-        // When the five-minute setting is applied to the history, other readings are shown than the ones that were sent.
-        let shownInstead = bgReadingsToDelete.isEmpty ? [] : Set(BgReading.automaticReadingsToUpload(
-            bgReadings, among: bgReadings, sent: \.watchNightscoutOwned,
-            taken: Set(bgReadings.filter { !$0.isAutomaticWatchReading }.map(\.timeStamp)), minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes))
         // The Watch owns delivery of its adjusted value. Local smoothing may still update the iPhone's history.
         func iPhoneCanRewrite(_ reading: BgReading) -> Bool {
             // Nightscout gets the first value of an automatic reading from its own upload.
-            if reading.isAutomaticWatchReading {
-                return reading.watchNightscoutOwned || pendingHistoricalBgReplacements[reading.timeStamp] != nil || shownInstead.contains(reading)
-            }
+            if reading.isAutomaticWatchReading { return reading.watchNightscoutOwned }
             return !(reading.watchNightscoutOwned && reading.watchAdjustedValue != nil)
         }
         let bgReadingsToReplace = bgReadings
@@ -488,8 +478,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                 var dictionaryRepresentation = $0.dictionaryRepresentationForNightscoutUpload(reuseDateFormatter: dateFormatter)
                 // Preserve Nightscout's sysTime + type upsert behavior.
                 dictionaryRepresentation.removeValue(forKey: "_id")
-                return BgReadingReplacementPayload(timeStamp: $0.timeStamp, dictionaryRepresentationForNightscoutUpload: dictionaryRepresentation,
-                                                   isFromWatch: $0.isAutomaticWatchReading)
+                return BgReadingReplacementPayload(timeStamp: $0.timeStamp, dictionaryRepresentationForNightscoutUpload: dictionaryRepresentation)
             }
         let bgReadingTimeStampsToDelete = Set(bgReadingsToDelete
             .filter(iPhoneCanRewrite)
@@ -507,50 +496,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil,
               UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil,
               shouldAllowNightscoutBgWrites() else { return }
-        if queueRecoveredReadings(readings), historicalBgUploadScheduleAllowsWrites { enqueueBgReadingReplacements([]) }
-    }
-
-    /// Queues automatic readings that Nightscout doesn't have, with the current spacing. The queue also waits while uploads are
-    /// off, but no longer than the normal upload looks back.
-    func takeOverWatchReadings(_ readings: [BgReading], among nearby: [BgReading]) {
-        guard UserDefaults.standard.nightscoutUrl != nil else { return }
-        let earliest = Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload)
-        pendingHistoricalBgReplacements = pendingHistoricalBgReplacements.filter { !$0.value.isFromWatch || $0.key > earliest }
-        var taken = pendingHistoricalBgDestination == bgUploadDestination ? Set(pendingHistoricalBgReplacements.keys) : []
-        // Of the iPhone's own readings, only the last one it uploaded is known for sure. Most others were left out.
-        if let last = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading { taken.insert(last) }
-        _ = queueRecoveredReadings(BgReading.automaticReadingsToUpload(
-            readings, among: nearby, sent: \.watchNightscoutOwned, taken: taken,
-            minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes), isFromWatch: true)
-    }
-
-    /// Nil when they can't be read now.
-    private func automaticReadings(from first: Date, to last: Date = .distantFuture) -> [BgReading]? {
-        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
-        request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@ AND id BEGINSWITH %@", first as NSDate, last as NSDate,
-                                        BgReading.automaticWatchIDPrefix)
-        return try? coreDataManager.mainManagedObjectContext.fetch(request)
-    }
-
-    /// Nightscout has these. False when that can't be saved now, and then they are sent again.
-    private func markAsSent(_ payloads: [BgReadingReplacementPayload]) -> Bool {
-        let dates = Set(payloads.filter(\.isFromWatch).map(\.timeStamp))
-        guard let first = dates.min(), let last = dates.max() else { return true }
-        guard let readings = automaticReadings(from: first, to: last) else { return false }
-        for reading in readings where dates.contains(reading.timeStamp) && !reading.watchNightscoutOwned { reading.watchNightscoutOwned = true }
-        return coreDataManager.saveChangesSynchronously()
-    }
-
-    /// The new site has none of the readings that were sent to the old one.
-    private func offerAutomaticReadingsAgain() {
-        let earliest = Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload)
-        guard let readings = automaticReadings(from: earliest), !readings.isEmpty else { return }
-        for reading in readings where reading.watchNightscoutOwned { reading.watchNightscoutOwned = false }
-        coreDataManager.saveChanges()
-        takeOverWatchReadings(readings, among: bgReadingsAccessor.getBgReadings(from: earliest, to: nil, on: coreDataManager.mainManagedObjectContext))
-    }
-
-    private func queueRecoveredReadings(_ readings: [BgReading], isFromWatch: Bool = false) -> Bool {
         let formatter = Date.ISODateFormatter()
         let payloads = readings.filter {
             $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence && !$0.watchNightscoutOwned
@@ -562,11 +507,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             // Use the same timestamp and type upsert as historical replacements.
             payload.removeValue(forKey: "_id")
             return BgReadingReplacementPayload(timeStamp: reading.timeStamp, dictionaryRepresentationForNightscoutUpload: payload,
-                                               obeysUploadSchedule: true, isFromWatch: isFromWatch)
+                                               obeysUploadSchedule: true)
         }
-        guard !payloads.isEmpty else { return false }
-        trace("Nightscout queued %{public}d recovered %{public}@ readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager,
-              type: .info, payloads.count, isFromWatch ? "Watch" : "G7")
+        guard !payloads.isEmpty else { return }
+        trace("Nightscout queued %{public}d recovered G7 readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager,
+              type: .info, payloads.count)
         let destination = bgUploadDestination
         if pendingHistoricalBgDestination != destination {
             pendingHistoricalBgReplacements.removeAll()
@@ -574,7 +519,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
         for payload in payloads { pendingHistoricalBgReplacements[payload.timeStamp] = payload }
         saveHistoricalBgQueue()
-        return true
+        if historicalBgUploadScheduleAllowsWrites { enqueueBgReadingReplacements([]) }
     }
 
     private var historicalBgUploadScheduleAllowsWrites: Bool {
@@ -632,11 +577,14 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             await self.deleteBgReadingEntriesAtNightscout(timeStamps: deletions)
             let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
             let scheduleAllowsWrites = self.historicalBgUploadScheduleAllowsWrites
+            // Nightscout has these already, although the iPhone's own uploads are older.
+            let sentLater = Set(self.bgReadingsAccessor.sentAutomaticReadings(since: max(latestUploaded, self.earliestAutomaticReading),
+                                                                              sent: \.watchNightscoutOwned).map(\.timeStamp))
             let eligible = self.pendingHistoricalBgReplacements.values
-                .filter { ($0.timeStamp < latestUploaded || $0.isFromWatch) && (!$0.obeysUploadSchedule || scheduleAllowsWrites) }
+                .filter { ($0.timeStamp < latestUploaded || sentLater.contains($0.timeStamp)) && (!$0.obeysUploadSchedule || scheduleAllowsWrites) }
                 .sorted { $0.timeStamp < $1.timeStamp }
             if await self.uploadBgReadingsReplacementChunksToNightscout(bgReadings: eligible, destination: destination),
-               self.pendingHistoricalBgDestination == destination, self.bgUploadDestination == destination, self.markAsSent(eligible) {
+               self.pendingHistoricalBgDestination == destination, self.bgUploadDestination == destination {
                 for reading in eligible where self.pendingHistoricalBgReplacements[reading.timeStamp]?.revision == reading.revision {
                     self.pendingHistoricalBgReplacements.removeValue(forKey: reading.timeStamp)
                 }
@@ -679,7 +627,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                             self.pendingHistoricalBgDestination = nil
                             self.saveHistoricalBgQueue()
                             UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading = nil
-                            self.offerAutomaticReadingsAgain()
+                            self.bgReadingsAccessor.offerAutomaticReadingsAgain(since: self.earliestAutomaticReading, sent: \.watchNightscoutOwned)
                         }
                     }
                     // apikey or nightscout api key change is triggered by user, should not be done within 200 ms
@@ -1690,10 +1638,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // master Nightscout BG upload switch immediately stops all BG writes.
         guard shouldAllowNightscoutBgWrites() else { return }
 
+        uploadAutomaticReadings()
+
         // Retry corrections even when there are no new readings left to upload.
         let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
         if bgReadingsReplacementTask == nil,
-           pendingHistoricalBgReplacements.values.contains(where: { $0.timeStamp < latestUploaded || $0.isFromWatch }) {
+           pendingHistoricalBgReplacements.keys.contains(where: { $0 < latestUploaded }) {
             enqueueBgReadingReplacements([])
         }
 
@@ -1781,6 +1731,49 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
     }
     
+    private var earliestAutomaticReading: Date { Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload) }
+
+    /// Readings of an automatic handover that the Watch didn't send. The normal upload skips them, so its cursor says nothing about them.
+    func uploadAutomaticReadings() {
+        guard automaticReadingsTask == nil, UserDefaults.standard.nightscoutUrl != nil,
+              UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil else { return }
+        automaticReadingsTask = Task { @MainActor [weak self] in
+            // One request at a time. After each one, the next readings are chosen with the settings of that moment.
+            while await self?.uploadNextAutomaticReadings() == true {}
+            self?.automaticReadingsTask = nil
+        }
+    }
+
+    /// Returns false when there is nothing left to do now.
+    @MainActor private func uploadNextAutomaticReadings() async -> Bool {
+        // A rebuilt history first deletes what it no longer shows.
+        _ = await bgReadingsReplacementTask?.result
+        guard UserDefaults.standard.nightscoutEnabled, shouldAllowNightscoutBgWrites(), historicalBgUploadScheduleAllowsWrites else { return false }
+        let readings = bgReadingsAccessor.automaticReadingsToUpload(
+            since: earliestAutomaticReading, sent: \.watchNightscoutOwned, lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading,
+            minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes
+        ).prefix(ConstantsNightscout.maxReadingsToUpload).map { (reading: $0, value: $0.historicalValue) }
+        guard !readings.isEmpty else { return false }
+        let formatter = Date.ISODateFormatter()
+        let payloads = readings.map { entry -> [String: Any] in
+            let trend = bgReadingsAccessor.historicalUploadTrend(for: entry.reading)
+            var payload = entry.reading.dictionaryRepresentationForNightscoutUpload(
+                reuseDateFormatter: formatter, direction: BgReading.slopeName(slope: trend.slope, hidden: trend.hidden))
+            // The Watch may have sent it too. Nightscout replaces an entry with the same time and type, but not with another id.
+            payload.removeValue(forKey: "_id")
+            return payload
+        }
+        let destination = bgUploadDestination
+        guard await uploadDataAsync(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath),
+              bgUploadDestination == destination else { return false }
+        // During the request it can be deleted, or get another value, which is then sent again.
+        for entry in readings where entry.reading.managedObjectContext != nil && entry.reading.historicalValue == entry.value {
+            entry.reading.watchNightscoutOwned = true
+        }
+        trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, readings.count)
+        return coreDataManager.saveChangesSynchronously()
+    }
+
     /// common functionality to upload data to nightscout
     /// - parameters:
     ///     - dataToUpload : data to upload

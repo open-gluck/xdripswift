@@ -9,24 +9,20 @@ public class BgReading: NSManagedObject {
 
     var isAutomaticWatchReading: Bool { id.hasPrefix(Self.automaticWatchIDPrefix) }
 
-    /// The automatic readings that a service doesn't have and should get, oldest first. `nearby` holds everything around them,
-    /// and `taken` the times of other readings that the service has or gets. A reading that is too close to another one is left
-    /// out. That is not saved, so the next call decides it again.
-    static func automaticReadingsToUpload(_ readings: [BgReading], among nearby: [BgReading], sent: KeyPath<BgReading, Bool>,
-                                          taken: Set<Date> = [], minutesApart: Double) -> [BgReading] {
-        let taken = (nearby.filter { $0[keyPath: sent] }.map(\.timeStamp) + taken).sorted()
+    /// Leaves out what is too close to `taken` or to an earlier reading. The result is oldest first.
+    static func spaced<Reading>(_ readings: [Reading], by date: KeyPath<Reading, Date>, taken: [Date], minutesApart: Double) -> [Reading] {
+        let taken = taken.sorted()
         var next = 0
         var last = Date.distantPast
-        return readings.filter {
-            $0.isAutomaticWatchReading && !$0[keyPath: sent] && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0
-        }.sorted { $0.timeStamp < $1.timeStamp }.filter { reading in
-            while next < taken.count, taken[next] <= reading.timeStamp {
+        return readings.sorted { $0[keyPath: date] < $1[keyPath: date] }.filter { reading in
+            let date = reading[keyPath: date]
+            while next < taken.count, taken[next] <= date {
                 last = max(last, taken[next])
                 next += 1
             }
-            guard reading.timeStamp.timeIntervalSince(last) >= minutesApart * 60,
-                  next == taken.count || taken[next].timeIntervalSince(reading.timeStamp) >= minutesApart * 60 else { return false }
-            last = reading.timeStamp
+            guard date.timeIntervalSince(last) >= minutesApart * 60,
+                  next == taken.count || taken[next].timeIntervalSince(date) >= minutesApart * 60 else { return false }
+            last = date
             return true
         }
     }
@@ -447,6 +443,7 @@ public struct BgReadingSnapshot: Sendable, Hashable {
     public let id: String
     public let deviceName: String?
     var isLibre2Gen2: Bool { deviceName == CGMTransmitterType.Libre2Gen2.rawValue }
+    var isAutomaticWatchReading: Bool { id.hasPrefix(BgReading.automaticWatchIDPrefix) }
     public let calibrationSnapshot: CalibrationSnapshot?
     public let sensorID: String?
     public let objectID: NSManagedObjectID

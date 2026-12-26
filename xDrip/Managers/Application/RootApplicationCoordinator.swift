@@ -1162,10 +1162,9 @@ import AppIntents
                                                                        receivedAt: Date(), context: context) else { continue }
                 // The five-minute setting belongs to the active sensor. `handleSourceContextChanged` turned it off when that one
                 // started, so these rows are not hidden here.
-                if let first = result.rows.map(\.timeStamp).min(), let last = result.rows.map(\.timeStamp).max() {
-                    takeOverWatchUploads(of: result.rows, among: try context.fetch(Self.requestForUploads(from: first, to: last)))
-                }
                 guard coreDataManager.saveChangesSynchronously() else { continue }
+                healthKitManager?.takeOverWatchReadings(result.rows)
+                nightscoutSyncManager?.uploadAutomaticReadings()
                 saved += result.confirmed
                 guard !result.inserted.isEmpty else { continue }
                 statisticsManager?.invalidate()
@@ -1228,21 +1227,6 @@ import AppIntents
         return (entries.map(\.reading.id), inserted, rows)
     }
 
-    /// Everything that can be too close to a reading in this time.
-    private static func requestForUploads(from first: Date, to last: Date) -> NSFetchRequest<BgReading> {
-        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
-        request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@", first.addingTimeInterval(-5 * 60) as NSDate,
-                                        last.addingTimeInterval(5 * 60) as NSDate)
-        return request
-    }
-
-    /// The iPhone uploads what the Watch didn't send. Call this before the rows are confirmed, and before a normal upload.
-    /// Dexcom Share finds them itself.
-    private func takeOverWatchUploads(of rows: [BgReading], among nearby: [BgReading]) {
-        nightscoutSyncManager?.takeOverWatchReadings(rows, among: nearby)
-        healthKitManager?.takeOverWatchReadings(rows.filter(\.isAutomaticWatchReading))
-    }
-
     private func importActiveSensorReadings(_ readings: [DirectWatchBgReading]) -> [String] {
         guard UserDefaults.standard.isMaster, let sensor = activeSensor, let coreDataManager, let bgReadingsAccessor else {
             if !readings.isEmpty {
@@ -1296,9 +1280,7 @@ import AppIntents
 
     /// Returns the readings that are saved.
     func persistWatchReadings(_ batch: DirectWatchImportBatch, sensor: Sensor,
-                              coreDataManager: CoreDataManager, bgReadingsAccessor: BgReadingsAccessor,
-                              fetchForUploads: ((NSFetchRequest<BgReading>) -> [BgReading]?)? = nil) -> [String] {
-        let fetchRows = fetchForUploads ?? { try? coreDataManager.mainManagedObjectContext.fetch($0) }
+                              coreDataManager: CoreDataManager, bgReadingsAccessor: BgReadingsAccessor) -> [String] {
         // Phone receipt time explains provenance. Watch acquisition time alone determines
         // backfill, so an hour of offline delivery does not label normal samples as backfill.
         let receivedAt = Date()
@@ -1315,27 +1297,13 @@ import AppIntents
             return (reading, glucose, bounds)
         }
         guard let overlap = WatchImportOverlap(ranges: prepared.map({ ($0.glucose, $0.bounds) })) else { return [] }
-        let automatic = prepared.filter { $0.reading.isAutomatic == true }
+        let automaticDates = Set(prepared.filter { $0.reading.isAutomatic == true }.map(\.reading.timeStamp))
         var data = prepared.map(\.glucose).sorted { $0.timeStamp > $1.timeStamp }
         let live = !batch.historyOnly && prepared.contains {
             !$0.reading.isWatchBackfill && receivedAt.timeIntervalSince($0.reading.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter
         }
-        var needsTakeOver = !automatic.isEmpty
-        var takeOverFailed = false
-        let takeOverUploads = { [self] in
-            guard needsTakeOver else { return }
-            needsTakeOver = false
-            guard let rows = fetchRows(Self.requestForUploads(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound)) else {
-                takeOverFailed = true
-                return
-            }
-            takeOverWatchUploads(of: rows.filter { row in row.sensor == sensor && automatic.contains { overlap.matches(row.timeStamp, for: $0.glucose) } }, among: rows)
-        }
         processNewGlucoseData(glucoseData: &data, sensorAge: nil, allowLiveDownstream: live,
-                              watchImportOverlap: overlap, watchImportSource: batch.source, automaticDates: Set(automatic.map(\.reading.timeStamp)),
-                              beforeUploads: takeOverUploads)
-        // Not done yet when there was no new row, for example after a crash between saving a reading and its uploads.
-        takeOverUploads()
+                              watchImportOverlap: overlap, watchImportSource: batch.source, automaticDates: automaticDates)
         // A saved duplicate is also acknowledged: it confirms secondary Watch collection
         // without replacing the source/value already supplied by the iPhone.
         guard coreDataManager.saveChangesSynchronously() else {
@@ -1345,10 +1313,13 @@ import AppIntents
         let stored = bgReadingsAccessor.getBgReadings(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound,
             on: coreDataManager.mainManagedObjectContext, includingSuppressed: true, includingEndpoints: true)
             .filter { $0.sensor == sensor && $0.rawData != 0 }
-        // Without its uploads, an automatic reading is not confirmed. The Watch sends it again.
-        let confirmed = prepared.filter { entry in !(takeOverFailed && entry.reading.isAutomatic == true)
-            && stored.contains { overlap.matches($0.timeStamp, for: entry.glucose) } }
+        let confirmed = prepared.filter { entry in stored.contains { overlap.matches($0.timeStamp, for: entry.glucose) } }
             .map { $0.reading }
+        // Before the Watch hears that they are saved.
+        if !automaticDates.isEmpty {
+            healthKitManager?.takeOverWatchReadings(stored)
+            nightscoutSyncManager?.uploadAutomaticReadings()
+        }
         if !confirmed.isEmpty {
             dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp())
         }
@@ -1376,7 +1347,7 @@ import AppIntents
     ///     - sensorAge : should be present only if it's the first reading(s) being processed for a specific sensor and is needed if it's a transmitterType that returns true to the function canDetectNewSensor
     private func processNewGlucoseData(glucoseData: inout [GlucoseData], sensorAge: TimeInterval?, allowLiveDownstream: Bool = true,
                                        watchImportOverlap: WatchImportOverlap? = nil, watchImportSource: DirectWatchImportBatch.Source? = nil,
-                                       automaticDates: Set<Date> = [], beforeUploads: () -> Void = {}) {
+                                       automaticDates: Set<Date> = []) {
         // Handoff suspends the phone transmitter. A verified Watch source is already calibrated.
         let cgmTransmitter = watchImportSource == nil ? bluetoothPeripheralManager?.getCGMTransmitter() : nil
         guard let calibrationsAccessor, let coreDataManager,
@@ -1486,7 +1457,7 @@ import AppIntents
                             statisticsManager?.invalidate()
                         }
                         // After an automatic handover, the iPhone uploads its own copy itself.
-                        if matchingReading.valueIsFromWatch || !automaticDates.contains(glucose.timeStamp) {
+                        if matchingReading.isAutomaticWatchReading || !automaticDates.contains(glucose.timeStamp) {
                             if glucose.watchNightscoutOwned { matchingReading.watchNightscoutOwned = true }
                             if glucose.watchDexcomShareOwned { matchingReading.watchDexcomShareOwned = true }
                         }
@@ -1595,12 +1566,11 @@ import AppIntents
                         from: first.addingTimeInterval(-5 * 60), to: last.addingTimeInterval(5 * 60), on: coreDataManager.mainManagedObjectContext))
                 }
                 let shouldProcessDownstream = bgPostProcessingManager?.processLatestReadings(
-                    previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp, neverUploaded: Set(automaticReadings)
+                    previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp
                 ).shouldProcessDownstream ?? BgReadingDownstreamPolicy.shouldProcess(
                     previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp,
                     currentVisibleReadingTimeStamp: latestVisibleReadingTimeStamp()
                 )
-                beforeUploads()
                 for accepted in acceptedReadings {
                     TroubleshootingLogStore.shared.record(.standard(.glucoseAccepted(
                         mgDl: accepted.reading.finalValue,

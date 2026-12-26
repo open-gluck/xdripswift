@@ -25,6 +25,35 @@ class BgReadingsAccessor: ObservableObject {
 
     func saveChanges() { coreDataManager.saveChanges() }
 
+    /// The readings of an automatic handover that a service doesn't have and should get now, oldest first. The rows themselves are
+    /// the queue: this is decided again before each upload. Of the iPhone's own readings, only the last upload is known for sure.
+    func automaticReadingsToUpload(since earliest: Date, sent: KeyPath<BgReading, Bool>, lastUpload: Date?, minutesApart: Double) -> [BgReading] {
+        // One interval more, for the neighbours of the first one.
+        let nearby = automaticOrSentReadings(since: earliest.addingTimeInterval(-minutesApart * 60))
+        let waiting = nearby.filter {
+            $0.timeStamp >= earliest && $0.isAutomaticWatchReading && !$0[keyPath: sent] && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0
+        }
+        return BgReading.spaced(waiting, by: \.timeStamp, taken: nearby.filter { $0[keyPath: sent] }.map(\.timeStamp) + [lastUpload].compactMap { $0 },
+                                minutesApart: minutesApart)
+    }
+
+    /// The service has a new address or account, which has none of them.
+    func offerAutomaticReadingsAgain(since earliest: Date, sent: ReferenceWritableKeyPath<BgReading, Bool>) {
+        sentAutomaticReadings(since: earliest, sent: sent).forEach { $0[keyPath: sent] = false }
+        saveChanges()
+    }
+
+    func sentAutomaticReadings(since earliest: Date, sent: KeyPath<BgReading, Bool>) -> [BgReading] {
+        automaticOrSentReadings(since: earliest).filter { $0.isAutomaticWatchReading && $0[keyPath: sent] }
+    }
+
+    private func automaticOrSentReadings(since earliest: Date) -> [BgReading] {
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "timeStamp >= %@ AND (id BEGINSWITH %@ OR watchNightscoutOwned == YES OR watchDexcomShareOwned == YES)",
+                                        earliest as NSDate, BgReading.automaticWatchIDPrefix)
+        return (try? coreDataManager.mainManagedObjectContext.fetch(request)) ?? []
+    }
+
 
     /// - Gives 2 latest readings with calculatedValue != 0, minimum time between the two readings specified by minimumTimeIntervalInMinutes
     ///

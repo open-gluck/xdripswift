@@ -163,15 +163,10 @@ struct DexcomShareBackfillReading {
                                          latestReading: latest.timeStamp, evaluatedWatchReadings: evaluated)
         }
 
-        func readings(since earliest: Date) -> [BgReading] {
-            bgReadingsAccessor.getLatestBgReadings(limit: nil, fromDate: earliest, forSensor: nil, ignoreRawData: true,
-                                                   ignoreCalculatedValue: false, includingSuppressed: true)
-        }
         makeAutomaticReadings = { earliest in
-            let all = readings(since: earliest)
-            return BgReading.automaticReadingsToUpload(all, among: all, sent: \.watchDexcomShareOwned,
-                                                       taken: Set([UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading].compactMap { $0 }),
-                                                       minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes).map { reading in
+            bgReadingsAccessor.automaticReadingsToUpload(since: earliest, sent: \.watchDexcomShareOwned,
+                                                         lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading,
+                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes).map { reading in
                 DexcomShareBackfillReading(measuredAt: reading.timeStamp, payload: payload(for: reading)) {
                     // It can be deleted during the request.
                     guard reading.managedObjectContext != nil else { return }
@@ -180,12 +175,7 @@ struct DexcomShareBackfillReading {
                 }
             }
         }
-        offerAutomaticReadingsAgain = { earliest in
-            for reading in readings(since: earliest) where reading.isAutomaticWatchReading && reading.watchDexcomShareOwned {
-                reading.watchDexcomShareOwned = false
-            }
-            bgReadingsAccessor.saveChanges()
-        }
+        offerAutomaticReadingsAgain = { bgReadingsAccessor.offerAutomaticReadingsAgain(since: $0, sent: \.watchDexcomShareOwned) }
     }
 
     /// Inject networking and value snapshots for focused tests without accessing real accounts or Core Data.
