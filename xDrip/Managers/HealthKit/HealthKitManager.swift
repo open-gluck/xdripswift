@@ -6,6 +6,8 @@ import UIKit
 
 extension Notification.Name {
     static let bgReadingsDeletedByUser = Notification.Name("bgReadingsDeletedByUser")
+    /// The object has the new readings of an automatic handover, as IDs and values.
+    static let automaticReadingsRestored = Notification.Name("automaticReadingsRestored")
 }
 
 public class HealthKitManager: NSObject {
@@ -77,6 +79,7 @@ public class HealthKitManager: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(storeBgReadings), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(storeBgReadings), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(bgReadingsDeletedByUser(_:)), name: .bgReadingsDeletedByUser, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(automaticReadingsRestored(_:)), name: .automaticReadingsRestored, object: nil)
         
         // do first store
         storeBgReadings()
@@ -174,7 +177,8 @@ public class HealthKitManager: NSObject {
     }
 
     func retryPendingBgReplacements() {
-        if !pendingHealthKitReplacements.isEmpty, UIApplication.shared.isProtectedDataAvailable {
+        if !pendingHealthKitReplacements.isEmpty, UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized,
+           UIApplication.shared.isProtectedDataAvailable {
             // Reload current values, not stale smoothed snapshots saved before a restart.
             // Deleted/suppressed readings must not be resurrected by a delayed retry.
             let request = BgReading.fetchRequest()
@@ -366,6 +370,13 @@ public class HealthKitManager: NSObject {
         deleteBgReadingsFromHealthKit(bgReadingIDs: bgReadingIDs)
     }
     
+    /// The normal storage skips these readings. While Apple Health is off, they wait.
+    @objc private func automaticReadingsRestored(_ notification: Notification) {
+        guard let values = notification.object as? [String: Double] else { return }
+        pendingHealthKitReplacements.merge(values) { $1 }
+        retryPendingBgReplacements()
+    }
+
     // MARK: - observe function
     
     /// when UserDefaults storeReadingsInHealthkitAuthorized or storeReadingsInHealthkit changes, then reinitialize the property healthKitInitialized

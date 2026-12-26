@@ -1435,6 +1435,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     func testARestoredAutomaticReadingIsNotMarkedAsSent() async throws {
         let row = automaticRow(20)
         (row.watchNightscoutOwned, row.watchDexcomShareOwned) = (true, true)
+        automaticRow(18).isSuppressedByFiveMinuteCadence = true
         XCTAssertTrue(core.saveChangesSynchronously())
         let service = BackupService(coreDataManager: core)
         let archive = try await service.createBackup(options: BackupOptions(
@@ -1442,9 +1443,16 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: archive.url.deletingLastPathComponent()) }
         let inspection = try service.inspectBackup(at: archive.url, passphrase: "test")
         let other = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
-        _ = try await BackupService(coreDataManager: other).restore(inspection: inspection, mode: .fillGaps, restoresSettings: false,
-                                                                    restoredAccountCategories: [])
-        let restored = try XCTUnwrap(other.mainManagedObjectContext.fetch(BgReading.fetchRequest()).first)
+        // The normal storage of Apple Health skips it. A second restore doesn't offer it again.
+        let health = HealthKitManager(coreDataManager: other, isInitialized: false)
+        for (mode, expected) in [(BackupMergeMode.fillGaps, [row.id]), (.replaceRange, []), (.fillGaps, [])] {
+            defaults.removeObject(forKey: "pendingHealthKitReplacements")
+            _ = try await BackupService(coreDataManager: other).restore(inspection: inspection, mode: mode, restoresSettings: false,
+                                                                        restoredAccountCategories: [])
+            XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), expected, mode.rawValue)
+        }
+        withExtendedLifetime(health) {}
+        let restored = try XCTUnwrap(other.mainManagedObjectContext.fetch(BgReading.fetchRequest()).first { $0.id == row.id })
         XCTAssertTrue(restored.isAutomaticWatchReading)
         XCTAssertFalse(restored.watchNightscoutOwned || restored.watchDexcomShareOwned)
     }

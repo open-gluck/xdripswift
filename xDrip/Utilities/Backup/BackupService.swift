@@ -425,12 +425,12 @@ final class BackupService: @unchecked Sendable {
             if mode == .replaceRange {
                 try self.deleteExistingData(in: payload, context: context)
             }
-            let bgCounts: (added: Int, skipped: Int, firstAddedAt: Date?)
+            let bgCounts: (added: Int, skipped: Int, firstAddedAt: Date?, newAutomatic: [String: Double])
             let treatmentCounts: (added: Int, skipped: Int)
             let deviceStatusCounts: (added: Int, skipped: Int)
             let profileCounts: (added: Int, skipped: Int)
             if !restoresHistory {
-                bgCounts = (0, payload.bgReadings.count, nil)
+                bgCounts = (0, payload.bgReadings.count, nil, [:])
                 treatmentCounts = (0, payload.treatments.count)
                 deviceStatusCounts = (0, payload.deviceStatuses?.count ?? 0)
                 profileCounts = (0, payload.profiles?.count ?? 0)
@@ -479,6 +479,7 @@ final class BackupService: @unchecked Sendable {
                 }
             }
             restoreStoredValues(accountValues)
+            if !counts.0.newAutomatic.isEmpty { NotificationCenter.default.post(name: .automaticReadingsRestored, object: counts.0.newAutomatic) }
         }
         let accountStatuses = Dictionary(uniqueKeysWithValues: BackupAccountCategory.allCases.map { category in
             let isAvailable = inspection.availableAccountCategories.contains(category)
@@ -879,9 +880,9 @@ final class BackupService: @unchecked Sendable {
         calibrations: [String: Calibration],
         preservesLocalMetadata: Bool,
         context: NSManagedObjectContext
-    ) throws -> (added: Int, skipped: Int, firstAddedAt: Date?) {
+    ) throws -> (added: Int, skipped: Int, firstAddedAt: Date?, newAutomatic: [String: Double]) {
         let sortedReadings = readings.sorted { $0.timeStamp < $1.timeStamp }
-        guard let first = sortedReadings.first?.timeStamp, let last = sortedReadings.last?.timeStamp else { return (0, 0, nil) }
+        guard let first = sortedReadings.first?.timeStamp, let last = sortedReadings.last?.timeStamp else { return (0, 0, nil, [:]) }
         let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
         let existing = try context.fetch(request)
         var ids = Set<String>()
@@ -903,6 +904,7 @@ final class BackupService: @unchecked Sendable {
         var added = 0
         var skipped = 0
         var firstAddedAt: Date?
+        var newAutomatic = [(String, Double)]()
         for record in sortedReadings {
             while next < timestamps.count && timestamps[next] < record.timeStamp { next += 1 }
             let previous = next > 0 ? timestamps[next - 1] : nil
@@ -973,11 +975,15 @@ final class BackupService: @unchecked Sendable {
                 reading.watchNightscoutOwned = record.watchNightscoutOwned == true && !reading.isAutomaticWatchReading
                 reading.watchDexcomShareOwned = record.watchDexcomShareOwned == true && !reading.isAutomaticWatchReading
             }
+            // Apple Health had the ones that were here before, and the user can have deleted them there.
+            if reading.isAutomaticWatchReading, replacements[record.id] == nil, !reading.isSuppressedByFiveMinuteCadence, reading.calculatedValue > 0 {
+                newAutomatic.append((record.id, reading.historicalValue))
+            }
             ids.insert(record.id)
             added += 1
             firstAddedAt = min(firstAddedAt ?? record.timeStamp, record.timeStamp)
         }
-        return (added, skipped, firstAddedAt)
+        return (added, skipped, firstAddedAt, Dictionary(uniqueKeysWithValues: newAutomatic.suffix(HealthKitManager.maximumMissedReadings)))
     }
 
     private func restoreTreatments(
