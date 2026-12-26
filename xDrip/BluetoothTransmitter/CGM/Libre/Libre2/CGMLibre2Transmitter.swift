@@ -519,10 +519,14 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         runOnCentralQueue { [weak self] in
             guard let self, self.letsGoUntil != nil else { return }
             self.letsGoUntil = nil
-            // Without a request yet, the disconnect callback asks without a delay.
-            guard self.getConnectionStatus() == .connecting, let id = self.deviceAddress.flatMap(UUID.init(uuidString:)) else { return }
-            Task { _ = await self.retryKnownPeripheralConnection(id) }
+            self.replaceDelayedRequest()
         }
+    }
+
+    /// Without a request yet, the disconnect callback asks without a delay.
+    private func replaceDelayedRequest() {
+        guard getConnectionStatus() == .connecting, let id = deviceAddress.flatMap(UUID.init(uuidString:)) else { return }
+        Task { _ = await self.retryKnownPeripheralConnection(id) }
     }
 
     override var connectionStartDelay: Int {
@@ -987,6 +991,13 @@ extension CGMLibre2Transmitter: LibreNFCDelegate {
             UserDefaults.standard.libreSensorUID = sensorUID
             UserDefaults.standard.librePatchInfo = patchInfo
             UserDefaults.standard.libreActiveSensorUnlockCount = 0
+            #if os(iOS)
+            // The scan can have repaired what the pause was for.
+            let isPaused = self.letsGoUntil != nil || self.refusalPacing.startDelay > 0
+            self.letsGoUntil = nil
+            self.refusalPacing.reset()
+            if isPaused { self.replaceDelayedRequest() }
+            #endif
 
             var calibrationFRAM = fram
             if fromSetup || sensorType.decryptIfPossibleAndNeeded(rxBuffer: &calibrationFRAM, headerLength: 0, log: self.log,
