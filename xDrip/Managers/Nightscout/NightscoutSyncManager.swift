@@ -466,10 +466,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // that whole delayed path caused crashes when the dictionary payload was
         // rebuilt later on.
         let dateFormatter = Date.ISODateFormatter()
+        // After a change of the address, the new one doesn't have the automatic readings yet.
+        let isDestinationChecked = bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
+                                                                      lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading) != nil
         // The Watch owns delivery of its adjusted value. Local smoothing may still update the iPhone's history.
         func iPhoneCanRewrite(_ reading: BgReading) -> Bool {
             // Nightscout gets the first value of an automatic reading from its own upload.
-            if reading.isAutomaticWatchReading { return reading.watchNightscoutOwned }
+            if reading.isAutomaticWatchReading { return isDestinationChecked && reading.watchNightscoutOwned }
             return !(reading.watchNightscoutOwned && reading.watchAdjustedValue != nil)
         }
         let bgReadingsToReplace = bgReadings
@@ -485,7 +488,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let bgReadingTimeStampsToDelete = Set(bgReadingsToDelete
             .filter(iPhoneCanRewrite)
             .map(\.timeStamp)).sorted()
-        let hidden = bgReadingsToDelete.filter { $0.isAutomaticWatchReading && $0.watchNightscoutOwned }
+        let hidden = bgReadingsToDelete.filter { $0.isAutomaticWatchReading && iPhoneCanRewrite($0) }
         if !hidden.isEmpty {
             hidden.forEach { $0.watchNightscoutOwned = false }
             coreDataManager.saveChanges()
