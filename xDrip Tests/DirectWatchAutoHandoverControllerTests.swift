@@ -661,7 +661,11 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testASensorThatWatchOSForgotCanBeMetAgain() async throws {
         let controller = try started()
+        // The search starts with this change, because the app can be open already.
+        var toMeet: [String?] = []
+        controller.onChange = { [unowned controller] in toMeet.append(controller.sensorToMeet?.name) }
         send(.sensorUnknown, 1)
+        XCTAssertEqual(toMeet, ["ABBOTTTESTSERIAL"])
         let sensor = try XCTUnwrap(controller.sensorToMeet)
         controller.sensorMet(UUID(), generation: sensor.generation)
         for _ in 0..<100 where radios.count < 2 { try await Task.sleep(for: .milliseconds(20)) }

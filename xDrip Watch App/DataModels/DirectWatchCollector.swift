@@ -1229,7 +1229,11 @@ extension DirectWatchSingleLinkRadio {
             return self.isLow(reading, at: .now)
         }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
-        autoHandover.onChange = { [weak self] in self?.objectWillChange.send() }
+        autoHandover.onChange = { [weak self] in
+            self?.objectWillChange.send()
+            // watchOS may say only after the app was opened that it doesn't know the sensor.
+            if self?.autoHandover.state == .notMet { self?.meetSensorIfNeeded() }
+        }
         autoHandover.onStopped = { [weak self] in self?.sendAutoHandoverReport() }
         autoHandover.deliver = { [weak self] in self?.acceptAutoHandoverReading($0, episode: $1) ?? false }
         autoHandover.onEpisodeEnded = { [weak self] episode in
