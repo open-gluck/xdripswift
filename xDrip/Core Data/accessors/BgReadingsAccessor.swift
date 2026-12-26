@@ -86,6 +86,8 @@ class BgReadingsAccessor: ObservableObject {
             if isAutomatic {
                 // The iPhone's own row counts as sent once its upload has come that far. Then it also corrects it.
                 guard row.isAutomaticWatchReading || row.timeStamp > lastUpload ?? .distantPast else { continue }
+                // Nightscout's copy of a hidden one may have been deleted since. Otherwise it would keep its neighbours out.
+                if service == .nightscout, row.isAutomaticWatchReading, row.isSuppressedByFiveMinuteCadence { continue }
             }
             row[keyPath: sentFlag(of: service)] = true
         }
