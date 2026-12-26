@@ -1349,6 +1349,42 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    /// More readings are waiting than fit in one batch. The recovered ones are older than the live one, and must not arrive before it.
+    func testTheLiveReadingIsInTheFirstOfSeveralBatches() async throws {
+        for (recovered, live) in [(85.0, 55.0), (55, 85)] {
+            try startOver()
+            defaults.useFiveMinuteReadings = true
+            ownRow(79)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            func add(_ minutes: Double, _ mgDl: Double, isHistory: Bool, isAutomatic: Bool = true) {
+                readings.append(.init(id: "test-\(minutes)", physicalSensorSessionId: "session", timeStamp: minutesAgo(minutes), mgDl: mgDl, overlapWindow: 30,
+                                      watchCollectedAt: minutesAgo(isHistory ? 2 : minutes), watchBackfilled: isHistory, isAutomatic: isAutomatic))
+            }
+            add(2, live, isHistory: false)
+            for minute in [4.0, 6, 8] { add(minute, recovered, isHistory: true) }
+            for minute in 9...77 { add(Double(minute), 100, isHistory: false) }
+            pending = Set(readings.map(\.id))
+            var batches: [Int] = []
+            while let batch = nextBatch() {
+                let ids = try importOnPhone(batch)
+                batches.append(ids.count)
+                guard !ids.isEmpty else { break }
+                confirm(ids)
+                let newest = rows().filter { !$0.isSuppressedByFiveMinuteCadence }.max { $0.timeStamp < $1.timeStamp }
+                XCTAssertEqual(newest?.timeStamp, minutesAgo(2))
+                XCTAssertEqual(newest?.finalValue, live)
+            }
+            XCTAssertEqual(batches, [72, 1])
+            XCTAssertTrue(pending.isEmpty)
+            XCTAssertEqual(rows().count, 74)
+            // A manual handover still sends the oldest ones first.
+            for index in readings.indices { readings[index].isAutomatic = nil }
+            let manual = DirectWatchSingleLinkPolicy.pendingSyncBatch(readings, pendingIDs: Set(readings.map(\.id)), deferredIDs: [], preferredSensorID: nil, now: Date())
+            XCTAssertEqual(manual.map(\.id), readings.suffix(72).map(\.id))
+            try await settle()
+        }
+    }
+
     /// The app can end after any save. Then no reading may stay visible that should be hidden.
     func testNoSaveHasReadingsThatAreHiddenLater() async throws {
         defaults.useFiveMinuteReadings = true
