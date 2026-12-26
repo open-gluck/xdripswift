@@ -122,10 +122,16 @@ import Foundation
         return services
     }
 
-    /// Until then the uploaders accept nothing.
-    func readQueuesAgain() {
-        nightscoutUploader.readStoreAgain()
-        dexcomShareUploader.readStoreAgain()
+    /// Until its queue can be read, an uploader accepts nothing. Then the queue is compared with the whole archive.
+    func readQueuesAgain(in readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
+        let isRead = [nightscoutUploader.readStoreAgain(), dexcomShareUploader.readStoreAgain()]
+        if isRead.contains(true) { compareQueues(with: readings, pendingIDs: pendingIDs) }
+    }
+
+    func compareQueues(with readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
+        reconcileStagedReadings(in: readings)
+        // The app can have ended after the iPhone confirmed readings and before their uploads were given back.
+        giveBack(in: readings, except: pendingIDs)
     }
 
     func restoreSingleLinkUploads(revision: Double?) {

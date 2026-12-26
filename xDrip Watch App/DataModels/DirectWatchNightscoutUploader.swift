@@ -116,11 +116,12 @@ import Security
         publish()
     }
 
-    /// Reading can fail for a moment, for example before the first unlock after a restart.
-    func readStoreAgain() {
-        guard storageReadFailed else { return }
+    /// Reading can fail for a moment, for example before the first unlock after a restart. Returns true when it works again.
+    func readStoreAgain() -> Bool {
+        guard storageReadFailed else { return false }
         readStore()
         publish()
+        return !storageReadFailed
     }
 
     private func readStore() {

@@ -484,11 +484,9 @@ extension DirectWatchSingleLinkRadio {
 
     /// Starts what the saved state asks for.
     private func startFromArchive() {
-        uploadCoordinator.readQueuesAgain()
         if !storageFailed {
-            uploadCoordinator.reconcileStagedReadings(in: readings)
-            // The app can have ended after the iPhone confirmed readings and before their uploads were given back.
-            uploadCoordinator.giveBack(in: readings, except: pendingIDs)
+            uploadCoordinator.readQueuesAgain(in: readings, pendingIDs: pendingIDs)
+            uploadCoordinator.compareQueues(with: readings, pendingIDs: pendingIDs)
         }
         configuredRadio.applyConfiguration()
         if configuration == nil && isConfigured { status = TextsDirectWatch.suspendedCheckPhone }
@@ -1261,8 +1259,8 @@ extension DirectWatchSingleLinkRadio {
         guard !hasOtherCollection else { return false }
         guard storedReading(withID: incoming.id) == nil else { return true }
         // The keychain can have been locked at launch.
+        if !storageFailed { uploadCoordinator.readQueuesAgain(in: readings, pendingIDs: pendingIDs) }
         if !uploadCoordinator.cloudUploadEnabled, let revision = autoHandover.saved?.uploadRevision {
-            uploadCoordinator.readQueuesAgain()
             uploadCoordinator.restoreSingleLinkUploads(revision: revision)
         }
         var reading = incoming
@@ -1285,6 +1283,8 @@ extension DirectWatchSingleLinkRadio {
             autoHandover.check("message")
             return
         }
+        // It would refuse the settings.
+        if !storageFailed { uploadCoordinator.readQueuesAgain(in: readings, pendingIDs: pendingIDs) }
         let missedReadingReference = autoHandover.missedReadingReference
         defer {
             // An unchanged one keeps its notification, which may already have been shown.

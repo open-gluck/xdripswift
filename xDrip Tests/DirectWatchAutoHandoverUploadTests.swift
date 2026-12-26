@@ -1394,22 +1394,31 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertFalse(restored.watchNightscoutOwned || restored.watchDexcomShareOwned)
     }
 
-    /// The app of the Watch can be started before the first unlock after a restart.
+    /// The app of the Watch can be started before the first unlock after a restart. Each queue recovers without the other one.
     func testTheWatchUploadsOnceItsQueuesCanBeRead() async throws {
-        let revision = defaults.double(forKey: DirectWatchSettings.revisionKey)
-        let urls = ["DirectWatchNightscoutOutbox.json", "DirectWatchDexcomShareOutbox.json"].map(watchDirectory.appendingPathComponent)
-        for url in urls { try setReadable(false, url) }
-        watch = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
-                                             dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
-        watch.restoreSingleLinkUploads(revision: revision)
-        XCTAssertFalse(watch.cloudUploadEnabled)
-        for url in urls { try setReadable(true, url) }
-        watch.readQueuesAgain()
-        watch.restoreSingleLinkUploads(revision: revision)
-        XCTAssertTrue(watch.cloudUploadEnabled)
-        collect(10)
-        try await settle()
-        assertServer([10])
+        let names = ["DirectWatchNightscoutOutbox.json", "DirectWatchDexcomShareOutbox.json"]
+        for unreadable in [names, [names[0]], [names[1]]] {
+            try startOver()
+            // The app ended before the uploaders heard that this one was saved.
+            let reading = DirectWatchBgReading(id: "test-20", physicalSensorSessionId: "session", timeStamp: minutesAgo(20), mgDl: 100, overlapWindow: 30,
+                                               watchCollectedAt: minutesAgo(20), isAutomatic: true)
+            _ = watch.stageAutomaticReading(reading, alongside: [], phoneReachable: false, services: [.nightscout, .dexcomShare], spacing: spacing)
+            (readings, pending) = ([reading], [reading.id])
+            let revision = defaults.double(forKey: DirectWatchSettings.revisionKey)
+            let urls = unreadable.map(watchDirectory.appendingPathComponent)
+            for url in urls { try setReadable(false, url) }
+            watch = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
+                                                 dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
+            watch.compareQueues(with: readings, pendingIDs: pending)
+            watch.restoreSingleLinkUploads(revision: revision)
+            XCTAssertEqual(watch.cloudUploadEnabled, unreadable.count == 1)
+            for url in urls { try setReadable(true, url) }
+            watch.readQueuesAgain(in: readings, pendingIDs: pending)
+            watch.restoreSingleLinkUploads(revision: revision)
+            collect(10)
+            try await settle()
+            assertServer([10, 20])
+        }
     }
 
     func testAnotherShareRegionCountsAlsoWhileUploadsAreOff() async throws {
