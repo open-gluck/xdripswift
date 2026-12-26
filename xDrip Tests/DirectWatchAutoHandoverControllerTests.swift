@@ -8,6 +8,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     private final class Radio: DirectWatchAutoHandoverRadio {
         var onEvent: ((Auto.RadioEvent) -> Void)?
+        var peripheralID: UUID?
         var requests: [Int] = []
         var began: [Bool] = []
         var disconnects = 0
@@ -54,8 +55,9 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     private func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
 
     private func controller() -> DirectWatchAutoHandoverController {
-        let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { [unowned self] _, _, _ in
+        let controller = DirectWatchAutoHandoverController(directory: directory, now: { [unowned self] in self.now }) { [unowned self] _, id, _ in
             let radio = Radio()
+            radio.peripheralID = id
             self.radios.append(radio)
             return radio
         }
@@ -314,6 +316,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testASilentLinkFoundAfterARelaunchIsClosed() throws {
         for event in [Auto.RadioEvent.requestNeeded(.connected), .stillStreaming] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             _ = try started()
             now = at(100)
             let relaunched = controller()
@@ -614,6 +617,32 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(radio.ends, 1)
         XCTAssertEqual(relaunched.saved?.mayHavePendingRequest, false)
+    }
+
+    /// The app ends before the request for the previous sensor is cancelled.
+    func testTheRequestForThePreviousSensorIsCancelledAfterARelaunch() async throws {
+        for isEnabled in [false, true] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let first = try started()
+            let (previous, next) = (try XCTUnwrap(savedRecord().peripheralID), UUID())
+            radio.onEnd = { try? await Task.sleep(for: .seconds(60)) }
+            receive(message(try savedRecord().mode, revision: 5, isEnabled: isEnabled, generation: UUID(), uid: Data(repeating: 9, count: 8)),
+                    by: first, knownPeripheralID: isEnabled ? next : nil)
+
+            let relaunched = controller()
+            relaunched.launch(isAllowed: true)
+            XCTAssertEqual(radio.peripheralID, previous)
+            XCTAssertEqual(radio.began, [false])
+            XCTAssertEqual(relaunched.report()?.isEnabled, true, "not stopped yet")
+            let count = radios.count
+            send(.requestNeeded(.connecting), 1)
+            for _ in 0..<100 where radios[count - 1].ends == 0 || (isEnabled && radios.count == count) { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(radios[count - 1].ends, 1)
+            XCTAssertNil(relaunched.saved?.formerSensor)
+            XCTAssertEqual(relaunched.report()?.isEnabled, isEnabled)
+            XCTAssertEqual(radios.count, isEnabled ? count + 1 : count)
+            if isEnabled { XCTAssertEqual(radio.peripheralID, next) }
+        }
     }
 
     func testANewGenerationEndsTheOldRadioFirst() async throws {

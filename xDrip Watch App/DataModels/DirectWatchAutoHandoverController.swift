@@ -58,6 +58,8 @@ extension DirectWatchAutoHandover {
         var record: Auto.WatchRecord
         /// watchOS can keep a request while the app is not running, and would relaunch the app for it.
         var mayHavePendingRequest = false
+        /// Set when that request is for the sensor before this one. It is cancelled first, also after a relaunch.
+        var formerSensor: FormerSensor?
         var alerts: Alerts?
         var adjustment: WatchCollectionAdjustment?
         /// Names the upload settings that belong to this mode. The settings themselves are kept by the uploaders.
@@ -67,6 +69,18 @@ extension DirectWatchAutoHandover {
         var alertsAt: Date?
         /// When the iPhone wrote all settings. Nil while this sensor has none of its own.
         var settingsAt: Date?
+
+        struct FormerSensor: Codable, Equatable {
+            let peripheralID: UUID
+            let profile: Data
+        }
+
+        mutating func replaceRecord(with next: Auto.WatchRecord) {
+            if mayHavePendingRequest, formerSensor == nil, let id = record.peripheralID, id != next.peripheralID {
+                formerSensor = .init(peripheralID: id, profile: record.mode.profile)
+            }
+            record = next
+        }
     }
 
     /// What arrives with a message from the iPhone. Nil means unchanged.
@@ -220,7 +234,10 @@ extension DirectWatchAutoHandover {
         // Also one that is still waiting to cancel. It would never use the new sensor.
         endRadio()
         var next = next
-        next.mayHavePendingRequest = saved?.mayHavePendingRequest ?? next.mayHavePendingRequest
+        if var old = saved {
+            old.replaceRecord(with: next.record)
+            (next.mayHavePendingRequest, next.formerSensor) = (old.mayHavePendingRequest, old.formerSensor)
+        }
         guard save(next) else { return false }
         loadFailed = false
         write("ON, \(next.record.canConnect ? "waiting for the sensor" : "NOT MET: the Watch has not met this sensor yet"), \(battery())")
@@ -342,8 +359,8 @@ extension DirectWatchAutoHandover {
             turnOff("the iPhone turned it off")
             // Keep the revision, so that the report confirms this message and an older one cannot turn it on again.
             guard var off = saved else { return }
-            off.record = next.record
-            off.record.turnOff()
+            next.record.turnOff()
+            off.replaceRecord(with: next.record)
             return keep(off)
         }
         if isNewer, !old.record.mode.isEnabled || old.record.mode.generation != mode.generation {
@@ -457,6 +474,10 @@ extension DirectWatchAutoHandover {
             return
         }
         guard radio == nil, var next = saved, isEnabled || next.mayHavePendingRequest else { return }
+        if let former = next.formerSensor, let radio = makeRadio(former.profile, former.peripheralID, { [weak self] in self?.log($0) }) {
+            write("cancelling the request for the previous sensor first")
+            return begin(radio, anchor: .init(sensorMinute: 0, receivedAt: now()), mayUnlock: false)
+        }
         if !isEnabled, next.record.peripheralID == nil { return requestIsGone() }
         // Without alerts, a low could stay unnoticed.
         if isEnabled, next.alerts == nil { return }
@@ -473,12 +494,16 @@ extension DirectWatchAutoHandover {
                 return
             }
         }
+        begin(radio, anchor: anchor, mayUnlock: isEnabled)
+    }
+
+    private func begin(_ radio: any DirectWatchAutoHandoverRadio, anchor: Auto.Anchor, mayUnlock: Bool) {
         (isLinkKnown, isSensorUnknown, isReleasing, connection, frame, lastReason) = (false, false, false, nil, nil, nil)
         isPaused = false
         pendingLoggedAt = nil
         self.radio = radio
         radio.onEvent = { [weak self] in self?.handle($0) }
-        radio.begin(anchor: anchor, phoneNumber: highestNumber().0, mayUnlock: isEnabled)
+        radio.begin(anchor: anchor, phoneNumber: highestNumber().0, mayUnlock: mayUnlock)
     }
 
     private func endRadio() {
@@ -503,6 +528,7 @@ extension DirectWatchAutoHandover {
     private func requestIsGone() {
         guard var next = saved else { return }
         next.mayHavePendingRequest = false
+        next.formerSensor = nil
         keep(next)
         guard !isEnabled else { return }
         write("pending request cancelled")
@@ -627,10 +653,12 @@ extension DirectWatchAutoHandover {
         guard var record = saved?.record else { return }
         let now = now()
         record.correctFutureTimes(at: now)
-        guard isEnabled else {
-            // Turned off before Bluetooth was ready. Only the pending request is left to cancel.
+        guard isEnabled, saved?.formerSensor == nil else {
+            // Turned off before Bluetooth was ready, or another sensor. Only the pending request is left to cancel.
             switch event {
-            case .requestNeeded, .sensorUnknown, .connected: endRadio()
+            case .requestNeeded, .sensorUnknown, .connected:
+                endRadio()
+                if isEnabled { startRadio() }
             default: break
             }
             return
