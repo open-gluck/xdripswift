@@ -776,16 +776,17 @@ private class DirectWatchLibre2DiagnosticTransmitter: CGMLibre2Transmitter {
     }
 
     /// Without a pause, it would connect and disconnect all the time.
-    override func requestConnection(to peripheral: CBPeripheral, using central: CBCentralManager) {
-        submitConnection(to: peripheral, using: central, startDelay: waitsBeforeConnection ? 60 : 0)
-    }
+    override var connectionStartDelay: Int { waitsBeforeConnection ? 60 : 0 }
 
     override func reserveNextUnlockCounter(_ counter: UInt16) -> Bool {
         do {
             try FileManager.default.createDirectory(at: counterURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(counter).write(to: counterURL, options: .atomic)
             return super.reserveNextUnlockCounter(counter)
-        } catch { return false }
+        } catch {
+            waitsBeforeConnection = true
+            return false
+        }
     }
 
     /// Returns true when the stock central receives a service-filtered scan request.

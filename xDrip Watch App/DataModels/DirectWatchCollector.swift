@@ -2114,9 +2114,10 @@ extension DirectWatchSingleLinkRadio {
         let batch = DirectWatchSingleLinkPolicy.pendingSyncBatch(
             readings, pendingIDs: pendingIDs, deferredIDs: Set(deferredSyncReadingIDs.keys), preferredSensorID: sensorID, now: now
         )
-        guard !batch.isEmpty, let data = encodeForPhone(batch) else { return nil }
-        let payload: [String: Any] = ["directWatchReadings": data, "directWatchWantsBatchFeedback": true]
-        return (batch.count, payload.merging(connectionEventPayload, uniquingKeysWith: { _, new in new })
+        guard !batch.isEmpty, let encoded = DirectWatchBgReading.encodeSyncBatch(
+            newestFirst: batch.map { uploadCoordinator.forPhone($0) }, maximumBytes: ConstantsDirectWatch.maximumSyncBatchBytes) else { return nil }
+        let payload: [String: Any] = ["directWatchReadings": encoded.data, "directWatchWantsBatchFeedback": true]
+        return (encoded.count, payload.merging(connectionEventPayload, uniquingKeysWith: { _, new in new })
             .merging(autoHandoverReport, uniquingKeysWith: { _, new in new }))
     }
 

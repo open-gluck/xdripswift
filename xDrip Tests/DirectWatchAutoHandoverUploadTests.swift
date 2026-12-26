@@ -145,7 +145,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     private func nextBatch() -> Data? {
         let batch = DirectWatchSingleLinkPolicy.pendingSyncBatch(readings, pendingIDs: pending, deferredIDs: [], preferredSensorID: nil, now: Date())
-        return batch.isEmpty ? nil : DirectWatchBgReading.encodeSyncBatch(batch.map { watch.forPhone($0) })
+        return batch.isEmpty ? nil : DirectWatchBgReading.encodeSyncBatch(
+            newestFirst: batch.map { watch.forPhone($0) }, maximumBytes: ConstantsDirectWatch.maximumSyncBatchBytes)?.data
     }
 
     private func importOnPhone(_ data: Data) throws -> [String] {
@@ -1330,6 +1331,34 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let uploaded = StubServer.nightscout.map { (minutes([$0.key])[0], Double($0.value.json["sgv"] as? Int ?? 0)) }
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: uploaded), expected)
         XCTAssertEqual(StubServer.nightscoutPosts.flatMap { $0 }.filter { $0.date == minutesAgo(90) }.count, 1, "its value was right")
+    }
+
+    /// After hours without the iPhone, 72 readings with everything that belongs to them are too large for one message.
+    func testManyReadingsArriveInMessagesThatAreSmallEnough() throws {
+        let all = (0..<300).map { minute -> DirectWatchBgReading in
+            let time = minutesAgo(Double(minute)).addingTimeInterval(0.123456)
+            return .init(id: "libre2:0102030405060708:\(20_000 - minute)", physicalSensorSessionId: "libre2:0102030405060708:\(UUID().uuidString)", timeStamp: time,
+                         mgDl: 123.456789012345, overlapWindow: 30, watchCollectedAt: time, watchBackfilled: false, collectionSessionId: UUID(),
+                         watchNightscoutOwned: true, watchDexcomShareOwned: true,
+                         watchAdjustment: .init(adjustedValue: 133.456789012345, offsetInMgDl: 10.123456789), isAutomatic: true,
+                         uploadDestinations: [String(repeating: "a", count: 64), String(repeating: "b", count: 64)])
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(DirectWatchBgReading.encodeSyncBatch(all.suffix(72))).count * 2, 65_536)
+        var waiting = Set(all.map(\.id))
+        var messages = 0
+        while !waiting.isEmpty, messages < 50 {
+            let batch = DirectWatchSingleLinkPolicy.pendingSyncBatch(all, pendingIDs: waiting, deferredIDs: [], preferredSensorID: nil, now: Date())
+            let (count, data) = try XCTUnwrap(DirectWatchBgReading.encodeSyncBatch(newestFirst: Array(batch), maximumBytes: ConstantsDirectWatch.maximumSyncBatchBytes))
+            XCTAssertLessThanOrEqual(data.count, ConstantsDirectWatch.maximumSyncBatchBytes)
+            let sent = try JSONDecoder().decode([DirectWatchBgReading].self, from: data)
+            XCTAssertEqual(sent.count, count)
+            XCTAssertTrue(sent.contains { $0.id == all.last { waiting.contains($0.id) }?.id }, "the oldest one")
+            if messages == 0 { XCTAssertTrue(sent.contains(all[0]), "the current one") }
+            waiting.subtract(sent.map(\.id))
+            messages += 1
+        }
+        XCTAssertTrue(waiting.isEmpty)
+        XCTAssertLessThan(messages, 15)
     }
 
     /// The newest reading of the Watch, which Nightscout has already.
