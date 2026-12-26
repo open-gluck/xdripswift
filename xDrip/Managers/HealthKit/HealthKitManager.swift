@@ -39,6 +39,9 @@ public class HealthKitManager: NSObject {
     /// Main-thread-only timestamps currently being written to HealthKit to prevent overlap across runs.
     private var timeStampsOfBgReadingsCurrentlyBeingSaved = Set<Date>()
 
+    /// Hidden or deleted readings whose samples are being removed. Only used on main.
+    private var idsBeingDeleted: Set<String> = []
+
     /// Main-thread-only replacement IDs and their latest requested values. Persist them so
     /// a locked phone or a restart cannot strand corrections outside the smoothing window.
     private var pendingHealthKitReplacements = UserDefaults.standard.dictionary(forKey: "pendingHealthKitReplacements") as? [String: Double] ?? [:] {
@@ -245,7 +248,8 @@ public class HealthKitManager: NSObject {
     }
 
     /// False when another reading is too close. A reading that is there already may be stored again.
-    static func hasRoom(id: String, date: Date, among others: [(id: String, date: Date)]) -> Bool {
+    static func hasRoom(id: String, date: Date, among others: [(id: String, date: Date)], deleting: Set<String> = []) -> Bool {
+        let others = others.filter { !deleting.contains($0.id) }
         guard !UserDefaults.standard.storeFrequentReadingsInHealthKit, !others.contains(where: { $0.id == id }) else { return true }
         return !others.contains { abs($0.date.timeIntervalSince(date)) < ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes * 60 }
     }
@@ -266,6 +270,8 @@ public class HealthKitManager: NSObject {
         else { return }
 
         let suppressedIDs = Set(bgReadingIDs)
+        idsBeingDeleted.formUnion(suppressedIDs)
+        let finish: () -> Void = { [weak self] in DispatchQueue.main.async { self?.idsBeingDeleted.subtract(suppressedIDs) } }
         pendingHealthKitReplacements = pendingHealthKitReplacements.filter { !suppressedIDs.contains($0.key) }
 
         let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: bgReadingIdMetadataKey, allowedValues: bgReadingIDs)
@@ -274,12 +280,13 @@ public class HealthKitManager: NSObject {
 
             if let error = error {
                 trace("failed query healthkit BG readings to delete, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, error.localizedDescription)
-                return
+                return finish()
             }
 
-            guard let samples = samples, samples.count > 0 else { return }
+            guard let samples = samples, samples.count > 0 else { return finish() }
 
             self.healthStore.delete(samples) { success, deleteError in
+                finish()
                 if !success, let deleteError = deleteError {
                     trace("failed delete healthkit BG readings, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, deleteError.localizedDescription)
                 }
@@ -333,6 +340,8 @@ public class HealthKitManager: NSObject {
             metadataPredicate = NSCompoundPredicate(orPredicateWithSubpredicates: [metadataPredicate, HKQuery.predicateForSamples(
                 withStart: bgReading.timeStamp.addingTimeInterval(-spacing), end: bgReading.timeStamp.addingTimeInterval(spacing), options: [])])
         }
+        // The samples of hidden readings can still be there. Their deletion was asked for first, but may end later.
+        let deleting = idsBeingDeleted
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [metadataPredicate, HKQuery.predicateForObjects(from: HKSource.default())])
         let sampleQuery = HKSampleQuery(sampleType: bloodGlucoseType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, error in
             guard let self = self else { return }
@@ -347,7 +356,7 @@ public class HealthKitManager: NSObject {
             }
             
             let stored = samples.map { (id: $0.metadata?[self.bgReadingIdMetadataKey] as? String ?? "", date: $0.startDate) }
-            if bgReading.valueIsFromWatch, !Self.hasRoom(id: bgReading.id, date: bgReading.timeStamp, among: stored) {
+            if bgReading.valueIsFromWatch, !Self.hasRoom(id: bgReading.id, date: bgReading.timeStamp, among: stored, deleting: deleting) {
                 DispatchQueue.main.async {
                     self.pendingHealthKitReplacements.removeValue(forKey: bgReading.id)
                     self.timeStampsOfBgReadingsCurrentlyBeingSaved.remove(bgReading.timeStamp)

@@ -732,6 +732,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertFalse(HealthKitManager.hasRoom(id: rows[12].id, date: rows[12].timeStamp, among: stored))
         XCTAssertTrue(HealthKitManager.hasRoom(id: rows[10].id, date: rows[10].timeStamp, among: stored), "its value can change")
         XCTAssertTrue(HealthKitManager.hasRoom(id: rows[15].id, date: rows[15].timeStamp, among: stored))
+        XCTAssertTrue(HealthKitManager.hasRoom(id: rows[12].id, date: rows[12].timeStamp, among: stored, deleting: [rows[10].id]), "it is being removed")
     }
 }
 
