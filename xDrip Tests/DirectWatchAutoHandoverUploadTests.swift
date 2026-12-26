@@ -1379,6 +1379,24 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(restored.isAutomaticWatchReading)
         XCTAssertFalse(restored.watchNightscoutOwned || restored.watchDexcomShareOwned)
     }
+
+    /// The app of the Watch can be started before the first unlock after a restart.
+    func testTheWatchUploadsOnceItsQueuesCanBeRead() async throws {
+        let revision = defaults.double(forKey: DirectWatchSettings.revisionKey)
+        let urls = ["DirectWatchNightscoutOutbox.json", "DirectWatchDexcomShareOutbox.json"].map(watchDirectory.appendingPathComponent)
+        for url in urls { try setReadable(false, url) }
+        watch = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
+                                             dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
+        watch.restoreSingleLinkUploads(revision: revision)
+        XCTAssertFalse(watch.cloudUploadEnabled)
+        for url in urls { try setReadable(true, url) }
+        watch.readQueuesAgain()
+        watch.restoreSingleLinkUploads(revision: revision)
+        XCTAssertTrue(watch.cloudUploadEnabled)
+        collect(10)
+        try await settle()
+        assertServer([10])
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom

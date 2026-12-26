@@ -484,6 +484,7 @@ extension DirectWatchSingleLinkRadio {
 
     /// Starts what the saved state asks for.
     private func startFromArchive() {
+        uploadCoordinator.readQueuesAgain()
         if !storageFailed {
             uploadCoordinator.reconcileStagedReadings(in: readings)
             // The app can have ended after the iPhone confirmed readings and before their uploads were given back.

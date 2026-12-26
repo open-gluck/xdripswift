@@ -107,15 +107,27 @@ import Security
         let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         storeURL = base.appendingPathComponent("DirectWatchDexcomShareOutbox.json")
+        readStore()
+        publish()
+    }
+
+    /// Reading can fail for a moment, for example before the first unlock after a restart.
+    func readStoreAgain() {
+        guard storageReadFailed else { return }
+        readStore()
+        publish()
+    }
+
+    private func readStore() {
         do {
             store = try JSONDecoder().decode(Store.self, from: Data(contentsOf: storeURL))
+            storageReadFailed = false
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // First launch has no outbox yet.
         } catch {
             storageReadFailed = true
             store.lastError = "Saved Dexcom Share upload queue could not be read"
         }
-        publish()
     }
 
     // MARK: - Configuration and queue
