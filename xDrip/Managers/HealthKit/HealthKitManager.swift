@@ -28,7 +28,7 @@ public class HealthKitManager: NSObject {
     private var bgReadingsAccessor: BgReadingsAccessor
     
     /// is healthkit fully initiazed or not, that includes checking if healthkit is available, created successfully bloodGlucoseType, user authorized - value will get changed
-    private var healthKitInitialized = false
+    var healthKitInitialized = false
     
     /// bloodGlucoseType - optional because if hk not available it can be initialized
     private var bloodGlucoseType: HKQuantityType?
@@ -38,9 +38,6 @@ public class HealthKitManager: NSObject {
     
     /// Main-thread-only timestamps currently being written to HealthKit to prevent overlap across runs.
     private var timeStampsOfBgReadingsCurrentlyBeingSaved = Set<Date>()
-
-    /// Hidden or deleted readings whose samples are being removed. Only used on main.
-    private var idsBeingDeleted: Set<String> = []
 
     /// Main-thread-only replacement IDs and their latest requested values. Persist them so
     /// a locked phone or a restart cannot strand corrections outside the smoothing window.
@@ -148,7 +145,7 @@ public class HealthKitManager: NSObject {
         
         // get readings to store, limit to 2016 = maximum 1 week - just to avoid a huge array is being returned here, applying minimumTimeBetweenTwoReadingsInMinutes filter
         let bgReadingsToStore = bgReadingsAccessor.getLatestBgReadingSnapshots(limit: 2016, fromDate: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
-            .filter { !$0.isLibre2Gen2 }
+            .filter { !$0.isLibre2Gen2 && !$0.isAutomaticWatchReading }
             .filter(minimumTimeBetweenTwoReadingsInMinutes: storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes, lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: UserDefaults.standard.timeStampLatestHealthKitStoreBgReading)
         
         let bgReadingsToStoreAfterApplyingStrictBoundaryAndInFlightExclusion = bgReadingsToStore.filter {
@@ -222,36 +219,63 @@ public class HealthKitManager: NSObject {
         guard UIApplication.shared.isProtectedDataAvailable else { return }
         
         let latestStored = UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? .distantPast
-        for bgReading in eligibleReadings where bgReading.timeStamp < latestStored {
+        storeAutomaticReadings(eligibleReadings.filter(\.isAutomaticWatchReading), bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit)
+        for bgReading in eligibleReadings where bgReading.timeStamp < latestStored && !bgReading.isAutomaticWatchReading {
             // Reserve the whole query/delete/save operation, not just its final save.
             guard timeStampsOfBgReadingsCurrentlyBeingSaved.insert(bgReading.timeStamp).inserted else { continue }
             deleteExistingBgReadingsFromHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit)
         }
     }
 
-    /// Stores Watch readings that arrive after the normal storage has passed their time. The normal storage takes the others.
-    /// They also wait while the storage is off. Storing a reading again replaces it.
+    /// Readings of an automatic handover wait in the pending list until their own save succeeds. The normal storage skips them,
+    /// because it never returns to a reading that is older than the last one it stored.
     func takeOverWatchReadings(_ readings: [BgReading]) {
-        let stored = max(UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? .distantPast, timeStampsOfBgReadingsCurrentlyBeingSaved.max() ?? .distantPast)
-        // Those of earlier imports can still wait, or are being stored. Before storing, the query looks at what is already there.
-        let request = BgReading.fetchRequest()
-        request.predicate = NSPredicate(format: "id IN %@", Array(pendingHealthKitReplacements.keys))
-        let waiting = ((try? coreDataManager.mainManagedObjectContext.fetch(request)) ?? []).map { (id: $0.id, date: $0.timeStamp) }
-            + timeStampsOfBgReadingsCurrentlyBeingSaved.map { (id: "", date: $0) }
-        let late = readings.filter { $0.timeStamp <= stored && $0.calculatedValue > 0 && !$0.isSuppressedByFiveMinuteCadence
-            && Self.hasRoom(id: $0.id, date: $0.timeStamp, among: waiting) }
-            .sorted { $0.timeStamp > $1.timeStamp }
-            .filter(minimumTimeBetweenTwoReadingsInMinutes: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes,
-                    lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil)
-        guard !late.isEmpty else { return }
-        pendingHealthKitReplacements.merge(late.map { ($0.id, $0.historicalValue) }) { $1 }
+        guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized else { return }
+        let new = readings.filter { $0.isAutomaticWatchReading && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0 }
+        guard !new.isEmpty else { return }
+        pendingHealthKitReplacements.merge(new.map { ($0.id, $0.historicalValue) }) { $1 }
+        retryPendingBgReplacements()
     }
 
-    /// False when another reading is too close. A reading that is there already may be stored again.
-    static func hasRoom(id: String, date: Date, among others: [(id: String, date: Date)], deleting: Set<String> = []) -> Bool {
-        let others = others.filter { !deleting.contains($0.id) }
-        guard !UserDefaults.standard.storeFrequentReadingsInHealthKit, !others.contains(where: { $0.id == id }) else { return true }
-        return !others.contains { abs($0.date.timeIntervalSince(date)) < ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes * 60 }
+    /// Looks at what is stored around them before it chooses. After an error they stay in the pending list.
+    private func storeAutomaticReadings(_ readings: [BgReadingSnapshot], bloodGlucoseType: HKQuantityType, bloodGlucoseUnit: HKUnit) {
+        guard let first = readings.map(\.timeStamp).min(), let last = readings.map(\.timeStamp).max() else { return }
+        let spacing = ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes * 60
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForSamples(withStart: first.addingTimeInterval(-spacing), end: last.addingTimeInterval(spacing), options: []),
+            HKQuery.predicateForObjects(from: HKSource.default())
+        ])
+        healthStore.execute(HKSampleQuery(sampleType: bloodGlucoseType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard let samples, error == nil else {
+                    trace("failed query healthkit BG readings around those of the Watch, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, error?.localizedDescription ?? "missing query results")
+                    return
+                }
+                let stored = samples.map { (id: $0.metadata?[self.bgReadingIdMetadataKey] as? String ?? "", date: $0.startDate) }
+                for reading in self.automaticReadingsToStore(readings, stored: stored) {
+                    self.saveBgReadingInHealthKit(bgReading: reading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: false)
+                }
+            }
+        })
+    }
+
+    /// The others are too close to a stored or chosen one, and leave the pending list.
+    func automaticReadingsToStore(_ readings: [BgReadingSnapshot], stored: [(id: String, date: Date)]) -> [BgReadingSnapshot] {
+        let request = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "id IN %@ AND isSuppressedByFiveMinuteCadence == NO", stored.map(\.id))
+        // The samples of hidden and deleted readings are being removed.
+        guard let visible = try? Set(coreDataManager.mainManagedObjectContext.fetch(request).map(\.id)) else { return [] }
+        let stored = stored.filter { visible.contains($0.id) }
+        let storedIDs = Set(stored.map(\.id))
+        let waiting = readings.filter { pendingHealthKitReplacements[$0.id] != nil && !timeStampsOfBgReadingsCurrentlyBeingSaved.contains($0.timeStamp) }
+        // Storing one again only changes its value.
+        let chosen = waiting.filter { storedIDs.contains($0.id) } + BgReading.spaced(
+            waiting.filter { !storedIDs.contains($0.id) }, by: \.timeStamp, taken: stored.map(\.date) + timeStampsOfBgReadingsCurrentlyBeingSaved,
+            minutesApart: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes)
+        let leftOut = Set(waiting.map(\.id)).subtracting(chosen.map(\.id))
+        if !leftOut.isEmpty { pendingHealthKitReplacements = pendingHealthKitReplacements.filter { !leftOut.contains($0.key) } }
+        return chosen
     }
 
     /// Removes HealthKit samples for suppressed or user-deleted readings.
@@ -270,8 +294,6 @@ public class HealthKitManager: NSObject {
         else { return }
 
         let suppressedIDs = Set(bgReadingIDs)
-        idsBeingDeleted.formUnion(suppressedIDs)
-        let finish: () -> Void = { [weak self] in DispatchQueue.main.async { self?.idsBeingDeleted.subtract(suppressedIDs) } }
         pendingHealthKitReplacements = pendingHealthKitReplacements.filter { !suppressedIDs.contains($0.key) }
 
         let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: bgReadingIdMetadataKey, allowedValues: bgReadingIDs)
@@ -280,13 +302,12 @@ public class HealthKitManager: NSObject {
 
             if let error = error {
                 trace("failed query healthkit BG readings to delete, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, error.localizedDescription)
-                return finish()
+                return
             }
 
-            guard let samples = samples, samples.count > 0 else { return finish() }
+            guard let samples = samples, samples.count > 0 else { return }
 
             self.healthStore.delete(samples) { success, deleteError in
-                finish()
                 if !success, let deleteError = deleteError {
                     trace("failed delete healthkit BG readings, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, deleteError.localizedDescription)
                 }
@@ -317,6 +338,12 @@ public class HealthKitManager: NSObject {
                         
                         // doesn't matter which if the two settings got changed, it's ok to call initialize
                         storeBgReadings()
+                        // Those that arrived while it was off, as far back as the normal storage goes.
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self else { return }
+                            let earliest = max(UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? .distantPast, Date(timeIntervalSinceNow: -7 * 24 * 60 * 60))
+                            self.takeOverWatchReadings(self.bgReadingsAccessor.getBgReadings(from: earliest, to: nil, on: self.coreDataManager.mainManagedObjectContext))
+                        }
                     }
 
                 default:
@@ -333,15 +360,7 @@ public class HealthKitManager: NSObject {
     }
     
     private func deleteExistingBgReadingsFromHealthKit(bgReading: BgReadingSnapshot, bloodGlucoseType: HKQuantityType, bloodGlucoseUnit: HKUnit) {
-        var metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: bgReadingIdMetadataKey, allowedValues: [bgReading.id])
-        if bgReading.valueIsFromWatch {
-            // Also the neighbours, because a late reading of the Watch may be an extra one.
-            let spacing = ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes * 60
-            metadataPredicate = NSCompoundPredicate(orPredicateWithSubpredicates: [metadataPredicate, HKQuery.predicateForSamples(
-                withStart: bgReading.timeStamp.addingTimeInterval(-spacing), end: bgReading.timeStamp.addingTimeInterval(spacing), options: [])])
-        }
-        // The samples of hidden readings can still be there. Their deletion was asked for first, but may end later.
-        let deleting = idsBeingDeleted
+        let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: bgReadingIdMetadataKey, allowedValues: [bgReading.id])
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [metadataPredicate, HKQuery.predicateForObjects(from: HKSource.default())])
         let sampleQuery = HKSampleQuery(sampleType: bloodGlucoseType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, error in
             guard let self = self else { return }
@@ -355,18 +374,9 @@ public class HealthKitManager: NSObject {
                 return
             }
             
-            let stored = samples.map { (id: $0.metadata?[self.bgReadingIdMetadataKey] as? String ?? "", date: $0.startDate) }
-            if bgReading.valueIsFromWatch, !Self.hasRoom(id: bgReading.id, date: bgReading.timeStamp, among: stored, deleting: deleting) {
-                DispatchQueue.main.async {
-                    self.pendingHealthKitReplacements.removeValue(forKey: bgReading.id)
-                    self.timeStampsOfBgReadingsCurrentlyBeingSaved.remove(bgReading.timeStamp)
-                }
-                return
-            }
-
             // New samples are replaced atomically by HealthKit's sync metadata. Only
             // pre-fix samples need explicit deletion; retain modern samples if saving fails.
-            let legacySamples = samples.filter { $0.metadata?[HKMetadataKeySyncIdentifier] == nil && $0.metadata?[self.bgReadingIdMetadataKey] as? String == bgReading.id }
+            let legacySamples = samples.filter { $0.metadata?[HKMetadataKeySyncIdentifier] == nil }
             guard !legacySamples.isEmpty else {
                 self.saveBgReadingInHealthKit(bgReading: bgReading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: false)
                 return

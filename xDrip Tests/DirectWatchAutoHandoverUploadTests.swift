@@ -109,6 +109,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
                                              dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
         sendSettings()
         watch.reconcileStagedReadings(in: readings)
+        watch.giveBack(in: readings, except: pending)
+        watch.retryPendingUploads()
     }
 
     /// The iPhone's current settings reach the Watch.
@@ -282,16 +284,124 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(StubServer.nightscoutPosts.flatMap { $0 }.count, 2)
     }
 
-    func testAReadingIsNotConfirmedWhenItsUploadsCouldNotBeTakenOver() async throws {
+    /// The app of the Watch ended after the iPhone's answer was saved, and before the uploads were given back.
+    func testACrashOfTheWatchAfterTheAnswerSendsNothingTwice() async throws {
         StubServer.mode = .down
-        collect(20)
-        let batch = DirectWatchImportBatch(readings: try JSONDecoder().decode([DirectWatchBgReading].self, from: XCTUnwrap(nextBatch())),
-                                           source: .init(transmitterType: .Libre2, deviceName: "test"), historyOnly: false)
-        XCTAssertTrue(phone.persistWatchReadings(batch, sensor: sensor, coreDataManager: core, bgReadingsAccessor: accessor, fetchForUploads: { _ in nil }).isEmpty)
+        for minute in [30.0, 20] { collect(minute) }
+        try await watchUploads()
+        let ids = try importOnPhone(try XCTUnwrap(nextBatch()))
+        XCTAssertEqual(ids.count, 2)
+        try await settle()
+        pending.subtract(ids)
+        collect(10)
         StubServer.mode = .up
-        try await syncAll()
+        startWatch()
+        try await settle()
+        assertServer([10])
+        try await phoneUploads()
+        assertServer([10, 20, 30])
+        XCTAssertEqual(StubServer.nightscoutPosts.flatMap { $0 }.count, 3)
+        XCTAssertEqual(StubServer.sharePosts.flatMap { $0 }.count, 3)
+    }
+
+    /// The Watch packed the reading before its own upload ended, and the iPhone gets that message first. Both send the same time.
+    func testAMessageFromBeforeTheUploadIsSentAgain() async throws {
+        collect(20)
+        let packedEarly = try XCTUnwrap(nextBatch())
+        try await watchUploads()
+        assertServer([20])
+        _ = try importOnPhone(packedEarly)
         try await phoneUploads()
         assertServer([20])
+        XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [1, 1])
+        XCTAssertEqual(StubServer.sharePosts.map(\.count), [1, 1])
+    }
+
+    /// The news that the Watch sent it counts until the iPhone sends.
+    func testALateSentStillCounts() async throws {
+        collect(20)
+        let packedEarly = try XCTUnwrap(nextBatch())
+        try await watchUploads()
+        defaults.nightscoutUseSchedule = true
+        defaults.nightscoutSchedule = "0"
+        defaults.uploadReadingstoDexcomShare = false
+        _ = try importOnPhone(packedEarly)
+        try await phoneUploads()
+        _ = try importOnPhone(try XCTUnwrap(nextBatch()))
+        defaults.nightscoutUseSchedule = false
+        defaults.uploadReadingstoDexcomShare = true
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [1])
+        XCTAssertEqual(StubServer.sharePosts.map(\.count), [1])
+    }
+
+    /// The iPhone chooses when it sends, not when the readings arrive.
+    func testASettingThatChangesWhileReadingsWait() async throws {
+        for isFrequent in [false, true] {
+            try startOver()
+            defaults.storeFrequentReadingsInNightscout = !isFrequent
+            StubServer.mode = .down
+            for minute in stride(from: 10.0, through: 1, by: -1) { collect(minute) }
+            try await syncAll()
+            defaults.storeFrequentReadingsInNightscout = isFrequent
+            StubServer.mode = .up
+            try await phoneUploads()
+            assertServer(isFrequent ? (1...10).map(Double.init) : [5, 10], shareExpected: [5, 10])
+        }
+    }
+
+    func testARequestThatSucceededIsNotRepeatedAfterALaterOneFailed() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        for index in 1...301 { automaticRow(Double(index * 5)) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.failsAfterPosts = 1
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscout.count, 300)
+        StubServer.failsAfterPosts = nil
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscout.count, 301)
+        XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [300, 1])
+    }
+
+    /// Dexcom Share gets the last eight hours. The reading just before them still counts as a neighbour.
+    func testTheStartOfThePeriodKeepsTheSpacing() async throws {
+        automaticRow(481).watchDexcomShareOwned = true
+        for minute in [479.0, 478, 477, 470] { automaticRow(minute) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [470])
+    }
+
+    /// The choice is made on the main thread before each upload.
+    func testAWeekOfReadingsEachMinuteIsChosenQuickly() {
+        for minute in 1...(7 * 24 * 60 - 10) { automaticRow(Double(minute)).watchNightscoutOwned = minute % 5 == 0 }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let startedAt = Date()
+        let chosen = accessor.automaticReadingsToUpload(since: minutesAgo(7 * 24 * 60), sent: \.watchNightscoutOwned, lastUpload: nil, minutesApart: 4.75)
+        let seconds = Date().timeIntervalSince(startedAt)
+        print("CHOICE took \(seconds) s")
+        XCTAssertLessThanOrEqual(chosen.count, 1)
+        XCTAssertLessThan(seconds, 2)
+    }
+
+    /// The Watch doesn't upload, but knows the new account before it delivers its readings.
+    func testAChangedAccountWhileTheWatchMayNotUpload() async throws {
+        for changesAccount in [true, false] {
+            try startOver()
+            defaults.set(true, forKey: DirectWatchUploadSettings.enabledKey)
+            sendSettings()
+            collect(20)
+            try await watchUploads()
+            assertServer([20])
+            defaults.set(false, forKey: DirectWatchUploadSettings.enabledKey)
+            if changesAccount { defaults.dexcomShareAccountName = "other-\(UUID().uuidString)" }
+            try await settle()
+            sendSettings()
+            StubServer.reset()
+            try await syncAll()
+            try await phoneUploads()
+            XCTAssertEqual(minutes(StubServer.share), changesAccount ? [20] : [])
+        }
     }
 
     func testTheIPhoneUsesItsOwnCurrentSettings() async throws {
@@ -380,6 +490,13 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     private func rows() -> [BgReading] {
         accessor.getBgReadings(from: minutesAgo(8 * 24 * 60), to: now.addingTimeInterval(1), on: core.mainManagedObjectContext, includingSuppressed: true)
+    }
+
+    @discardableResult private func automaticRow(_ minutes: Double) -> BgReading {
+        let row = ownRow(minutes, isLive: false)
+        row.id = BgReading.automaticWatchIDPrefix + row.id
+        row.valueIsFromWatch = true
+        return row
     }
 
     private func ownRow(_ minutes: Double, isLive: Bool = true) -> BgReading {
@@ -493,9 +610,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let shown: Set<Double> = [3, 8, 13, 18]
         let stored = rows()
         for row in stored { row.isSuppressedByFiveMinuteCadence = !shown.contains(minutes([row.timeStamp])[0]) }
-        nightscout.replaceBgReadingsInNightscout(bgReadings: stored.filter { !$0.isSuppressedByFiveMinuteCadence },
+        // The newest one is left to the normal upload.
+        nightscout.replaceBgReadingsInNightscout(bgReadings: stored.filter { !$0.isSuppressedByFiveMinuteCadence && $0.timeStamp < minutesAgo(3.5) },
                                                  bgReadingsToDelete: stored.filter(\.isSuppressedByFiveMinuteCadence))
-        try await settle()
+        try await phoneUploads()
         XCTAssertTrue(shown.isSubset(of: minutes(StubServer.nightscout.keys)))
         XCTAssertEqual(Set(minutes(rows().filter(\.watchNightscoutOwned).map(\.timeStamp))), shown, "the others were deleted")
     }
@@ -544,8 +662,9 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             try await syncAll()
             try await phoneUploads()
             XCTAssertFalse(row.isAutomaticWatchReading)
+            XCTAssertFalse(row.watchNightscoutOwned || row.watchDexcomShareOwned, "a new address gets it, too")
             for dates in [Array(StubServer.nightscout.keys), Array(StubServer.share)] {
-                XCTAssertEqual(minutes(dates).map { ($0 * 10).rounded() / 10 }, [watchSent ? 20 : 20.1], "once, by one of them")
+                XCTAssertTrue(minutes(dates).map { ($0 * 10).rounded() / 10 }.contains(20.1))
             }
         }
     }
@@ -563,25 +682,29 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         assertServer([44, 49, 54, 59])
     }
 
-    func testTheSpacingBetweenAutomaticAndOtherReadings() {
-        func row(_ minutes: Double, isAutomatic: Bool = true, isSent: Bool = false, isHidden: Bool = false) -> BgReading {
-            let row = ownRow(minutes)
-            if isAutomatic { row.id = BgReading.automaticWatchIDPrefix + row.id }
-            row.watchNightscoutOwned = isSent
-            row.isSuppressedByFiveMinuteCadence = isHidden
-            return row
+    func testTheSpacingBetweenAutomaticAndOtherReadings() throws {
+        func chosen(_ build: () -> Void, lastUpload: Date? = nil) throws -> [Double] {
+            try startOver()
+            build()
+            XCTAssertTrue(core.saveChangesSynchronously())
+            return minutes(accessor.automaticReadingsToUpload(since: minutesAgo(60), sent: \.watchNightscoutOwned, lastUpload: lastUpload, minutesApart: 4.75).map(\.timeStamp))
         }
-        func chosen(_ readings: [BgReading], near others: [BgReading] = [], taken: Set<Date> = []) -> [Double] {
-            minutes(BgReading.automaticReadingsToUpload(readings, among: readings + others, sent: \.watchNightscoutOwned, taken: taken, minutesApart: 4.75).map(\.timeStamp))
-        }
-        let ten = (1...10).map { row(Double($0)) }
-        XCTAssertEqual(chosen(ten), [5, 10])
-        XCTAssertEqual(chosen(ten, near: [row(12, isSent: true)]), [2, 7])
-        XCTAssertEqual(chosen(ten, near: [row(12, isSent: true, isHidden: true)]), [2, 7], "Nightscout has it")
-        XCTAssertEqual(chosen(ten, near: [row(12, isAutomatic: false), row(11.5)]), [5, 10], "not known to be sent")
-        XCTAssertEqual(chosen(ten, near: [row(8, isSent: true)]), [3], "9 and 10 are just before it")
-        XCTAssertEqual(chosen(ten, taken: [minutesAgo(5)]), [10])
-        XCTAssertEqual(chosen([row(3, isAutomatic: false), row(9, isHidden: true), row(20, isSent: true)]), [])
+        func ten() { for minute in 1...10 { automaticRow(Double(minute)) } }
+        XCTAssertEqual(try chosen(ten), [5, 10])
+        XCTAssertEqual(try chosen { ten(); automaticRow(12).watchNightscoutOwned = true }, [2, 7])
+        XCTAssertEqual(try chosen {
+            ten()
+            let row = automaticRow(12)
+            (row.watchNightscoutOwned, row.isSuppressedByFiveMinuteCadence) = (true, true)
+        }, [2, 7], "Nightscout has it")
+        XCTAssertEqual(try chosen { ten(); _ = ownRow(12) }, [5, 10], "not known to be sent")
+        XCTAssertEqual(try chosen { for minute in 1...10 { automaticRow(Double(minute)).watchNightscoutOwned = minute == 8 } }, [3], "9 and 10 are just before it")
+        XCTAssertEqual(try chosen(ten, lastUpload: minutesAgo(5)), [10])
+        XCTAssertEqual(try chosen {
+            _ = ownRow(3)
+            automaticRow(9).isSuppressedByFiveMinuteCadence = true
+            automaticRow(20).watchNightscoutOwned = true
+        }, [])
     }
 
     func testTwoDaysWithoutTheIPhone() async throws {
@@ -700,39 +823,38 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(StubServer.nightscoutPosts.first { $0.contains { $0.date == minutesAgo(10) } }).allSatisfy(\.hasID), "the normal upload")
     }
 
-    func testAppleHealthOnlyQueuesWhatItsNormalStorageHasPassed() throws {
-        let key = UserDefaults.Key.timeStampLatestHealthKitStoreBgReading.rawValue
-        let before = defaults.object(forKey: key)
-        defer { defaults.set(before, forKey: key) }
-        let rows = (0..<20).map { index -> BgReading in
-            let row = BgReading(timeStamp: minutesAgo(Double(index)), sensor: sensor, calibration: nil, rawData: 100, deviceName: "test",
-                                nsManagedObjectContext: core.mainManagedObjectContext)
-            row.calculatedValue = 100
-            return row
-        }
-        defaults.timeStampLatestHealthKitStoreBgReading = nil
+    func testAppleHealthKeepsAutomaticReadingsUntilTheyAreStored() throws {
+        let keys = [UserDefaults.Key.timeStampLatestHealthKitStoreBgReading, .storeReadingsInHealthkit, .storeReadingsInHealthkitAuthorized, .storeFrequentReadingsInHealthKit].map(\.rawValue)
+        let before = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
+        defaults.storeFrequentReadingsInHealthKit = false
+        let rows = (0..<20).map { automaticRow(Double($0)) }
+        let own = ownRow(30)
+        XCTAssertTrue(core.saveChangesSynchronously())
         let manager = HealthKitManager(coreDataManager: core)
+        func waiting() -> Set<String> { Set((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys) }
+        defaults.storeReadingsInHealthkit = false
         manager.takeOverWatchReadings(rows)
-        XCTAssertNil(defaults.dictionary(forKey: "pendingHealthKitReplacements"))
+        XCTAssertTrue(waiting().isEmpty)
+        defaults.storeReadingsInHealthkit = true
+        manager.healthKitInitialized = true
+        // Also what is newer than everything that Apple Health has.
         defaults.timeStampLatestHealthKitStoreBgReading = minutesAgo(9.5)
-        manager.takeOverWatchReadings(rows)
-        let queued = try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements"))
-        XCTAssertEqual(Set(queued.keys), Set([rows[10].id, rows[15].id]))
-        // Sent again alone, or arriving later: next to one that waits.
-        manager.takeOverWatchReadings([rows[12]])
-        manager.takeOverWatchReadings([rows[10]])
-        XCTAssertEqual(Set(try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements")).keys), Set(queued.keys))
-        // Two batches that overlap choose the same readings.
-        defaults.removeObject(forKey: "pendingHealthKitReplacements")
-        let overlapping = HealthKitManager(coreDataManager: core)
-        overlapping.takeOverWatchReadings(Array(rows[11...]))
-        overlapping.takeOverWatchReadings(Array(rows[10...]))
-        XCTAssertEqual(Set(try XCTUnwrap(defaults.dictionary(forKey: "pendingHealthKitReplacements")).keys), Set([rows[11].id, rows[16].id]))
-        let stored = [(id: rows[10].id, date: rows[10].timeStamp)]
-        XCTAssertFalse(HealthKitManager.hasRoom(id: rows[12].id, date: rows[12].timeStamp, among: stored))
-        XCTAssertTrue(HealthKitManager.hasRoom(id: rows[10].id, date: rows[10].timeStamp, among: stored), "its value can change")
-        XCTAssertTrue(HealthKitManager.hasRoom(id: rows[15].id, date: rows[15].timeStamp, among: stored))
-        XCTAssertTrue(HealthKitManager.hasRoom(id: rows[12].id, date: rows[12].timeStamp, among: stored, deleting: [rows[10].id]), "it is being removed")
+        manager.takeOverWatchReadings(rows + [own])
+        XCTAssertEqual(waiting(), Set(rows.map(\.id)))
+
+        let snapshots = accessor.getLatestBgReadingSnapshots(limit: nil, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
+            .filter(\.isAutomaticWatchReading)
+        func chosen(_ snapshots: [BgReadingSnapshot], stored: [BgReading]) -> [Double] {
+            minutes(manager.automaticReadingsToStore(snapshots, stored: stored.map { ($0.id, $0.timeStamp) }).map(\.timeStamp))
+        }
+        // The newest one arrived first and is stored. None of the others may be lost because of it.
+        XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp >= minutesAgo(5) }, stored: [rows[0]]), [0, 5])
+        XCTAssertEqual(waiting(), Set(([0, 5] + (6..<20)).map { rows[$0].id }), "the ones that are too close don't wait any more")
+        rows[10].isSuppressedByFiveMinuteCadence = true
+        XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(12)...minutesAgo(8)).contains($0.timeStamp) }, stored: [rows[10]]), [12], "a hidden one is being removed")
+        defaults.storeFrequentReadingsInHealthKit = true
+        XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp <= minutesAgo(17) }, stored: []), [17, 18, 19])
     }
 }
 
@@ -753,6 +875,7 @@ private final class StubServer: URLProtocol {
         var holdsWatch = false
         var holdsWatchReads = false
         var held = 0
+        var failsAfterPosts: Int?
     }
     private static let lock = NSLock()
     private static var state = State()
@@ -762,6 +885,7 @@ private final class StubServer: URLProtocol {
     static var mode: Mode { get { lock.withLock { state.mode } } set { lock.withLock { state.mode = newValue } } }
     static var holdsWatch: Bool { get { lock.withLock { state.holdsWatch } } set { lock.withLock { state.holdsWatch = newValue } } }
     static var holdsWatchReads: Bool { get { lock.withLock { state.holdsWatchReads } } set { lock.withLock { state.holdsWatchReads = newValue } } }
+    static var failsAfterPosts: Int? { get { lock.withLock { state.failsAfterPosts } } set { lock.withLock { state.failsAfterPosts = newValue } } }
     static var held: Int { lock.withLock { state.held } }
     static var requests: Int { lock.withLock { state.requests } }
     static var nightscout: [Date: (id: String?, json: [String: Any])] { lock.withLock { state.nightscout } }
@@ -799,6 +923,7 @@ private final class StubServer: URLProtocol {
             }
             let entries = ((try? JSONSerialization.jsonObject(with: body)) as? [[String: Any]] ?? []).filter { $0["type"] as? String == "sgv" }
             guard !entries.isEmpty else { return (200, Data("[]".utf8)) }
+            if let limit = state.failsAfterPosts, state.nightscoutPosts.count >= limit { return (500, Data()) }
             state.hosts.insert(request.url?.host ?? "")
             state.nightscoutPosts.append(entries.compactMap { entry in date(entry).map { ($0, entry["_id"] != nil) } })
             for entry in entries {
