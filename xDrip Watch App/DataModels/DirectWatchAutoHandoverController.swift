@@ -104,6 +104,8 @@ extension DirectWatchAutoHandover {
     var battery: () -> String = { "" }
     /// The last live reading is below the low limit, also when the Watch itself doesn't alert.
     var isLow: () -> Bool = { false }
+    /// The same, but only when the Watch's own alert for it is on.
+    var canAlertLow: () -> Bool = { false }
     /// False while the Watch collects in another way, and nil while that can't be read.
     var isAllowed: () -> Bool? = { true }
     /// Runs something before the app is suspended. When there is no time left, it is cancelled and must finish at once.
@@ -864,8 +866,8 @@ extension DirectWatchAutoHandover {
         write("a \(reading.isWatchBackfill ? "recovered " : "")reading could not be saved")
         // Without storage the Watch would only keep the sensor from the iPhone. It tries again after the usual delay. Missing
         // history is no reason: the live reading before it was saved, and the next one shows whether the storage works. During a
-        // low the Watch keeps the sensor, because it can still alert.
-        if !reading.isWatchBackfill, !isLow() { release() }
+        // low the Watch keeps the sensor if its own alert is on. Otherwise only the iPhone can alert.
+        if !reading.isWatchBackfill, !canAlertLow() { release() }
     }
 
     private func decide(gap: TimeInterval) {

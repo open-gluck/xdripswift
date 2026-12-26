@@ -570,6 +570,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
     func testHistoryThatCannotBeStoredDoesNotReleaseTheSensor() throws {
         let controller = try started()
         controller.isLow = { true }
+        var canAlert = true
+        controller.canAlertLow = { canAlert }
         connect(0)
         frame(0)
         send(.sample(reading(16)), 16)
@@ -582,9 +584,9 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(radio.disconnects, 0)
         frame(17)
         XCTAssertTrue(controller.isHolding, "the Watch still alerts")
-        controller.isLow = { false }
+        canAlert = false
         frame(18)
-        XCTAssertFalse(controller.isHolding, "a live one can't be saved either")
+        XCTAssertFalse(controller.isHolding, "a live one can't be saved either, and only the iPhone can alert")
     }
 
     func testTurningOffCancelsTheRequest() async throws {

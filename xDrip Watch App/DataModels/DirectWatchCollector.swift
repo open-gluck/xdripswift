@@ -1228,10 +1228,10 @@ extension DirectWatchSingleLinkRadio {
                 finished.wait()
             }
         }
-        autoHandover.isLow = { [weak self] in
-            guard let self, let prefix = self.autoHandover.profile?.readingIDPrefix,
-                  let reading = DirectWatchAutoHandover.latestLiveReading(in: self.readings + [self.unsavedReading].compactMap { $0 }, prefix: prefix) else { return false }
-            return self.isLow(reading, at: .now)
+        autoHandover.isLow = { [weak self] in self?.isLow(at: .now) ?? false }
+        autoHandover.canAlertLow = { [weak self] in
+            guard let self else { return false }
+            return self.isLow(at: .now, urgentEnabled: self.urgentLowNotificationsEnabled, lowEnabled: self.lowNotificationsEnabled)
         }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
         autoHandover.onChange = { [weak self] in
@@ -1250,12 +1250,13 @@ extension DirectWatchSingleLinkRadio {
     }
 
     /// Uses the limits of the Watch's alerts, but not its switches: without readings the iPhone can't alert either.
-    private func isLow(_ reading: DirectWatchBgReading, at now: Date) -> Bool {
-        guard let alerts = alertSettings else { return false }
+    private func isLow(at now: Date, urgentEnabled: Bool = true, lowEnabled: Bool = true) -> Bool {
+        guard let alerts = alertSettings, let prefix = autoHandover.profile?.readingIDPrefix,
+              let reading = DirectWatchAutoHandover.latestLiveReading(in: readings + [unsavedReading].compactMap { $0 }, prefix: prefix) else { return false }
         return DirectWatchAlertPolicy.level(value: reading.effectiveGlucoseInMgDl,
                                             urgent: DirectWatchAlertEntry.current(in: alerts.urgentLowSchedule, at: now),
                                             low: DirectWatchAlertEntry.current(in: alerts.lowSchedule, at: now),
-                                            urgentEnabled: true, lowEnabled: true) != nil
+                                            urgentEnabled: urgentEnabled, lowEnabled: lowEnabled) != nil
     }
 
     /// Returns false only when the reading could not be saved.
