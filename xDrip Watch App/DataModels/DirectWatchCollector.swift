@@ -2150,8 +2150,9 @@ extension DirectWatchSingleLinkRadio {
         let previous = pendingIDs
         pendingIDs.subtract(ids)
         guard pendingIDs != previous else { return }
+        // Also when saving fails, because the iPhone uploads them from now on.
+        giveBackUploads(previous.subtracting(pendingIDs))
         if save() {
-            giveBackUploads(previous.subtracting(pendingIDs))
             scheduleDeferredSyncRetry()
             log("Phone acknowledged \(ids.count) readings, pending=\(pendingCount)")
             sendNextBatch()
@@ -2166,9 +2167,9 @@ extension DirectWatchSingleLinkRadio {
     private func dropRefusedReadings(_ refused: Set<String>) {
         guard !refused.isEmpty else { return }
         pendingIDs.subtract(refused)
+        giveBackUploads(refused)
         guard save() else { return pendingIDs.formUnion(refused) }
         log("The iPhone refused \(refused.count) readings for good, they are not sent any more")
-        giveBackUploads(refused)
         sendNextBatch()
     }
 

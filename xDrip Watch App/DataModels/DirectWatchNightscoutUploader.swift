@@ -483,8 +483,12 @@ import Security
     }
 
     private func nextDelivery(at date: Date, for returnedGrantID: DirectWatchPolicyControls.Grant.ID?) -> Delivery? {
-        func waits(_ delivery: Delivery) -> Int { pause.hasFailed && delivery.destination != store.configuration?.destination ? 1 : 0 }
-        return pendingDeliveries(for: returnedGrantID).lazy.filter { DirectWatchUploadRetry.isDue($0.retryAt, at: date) }
+        let pending = pendingDeliveries(for: returnedGrantID)
+        func isEarlier(_ delivery: Delivery) -> Bool { delivery.destination != store.configuration?.destination }
+        // After a failure at an earlier address, the current one goes first. Otherwise the earlier one would hold it up while it is down.
+        let hasEarlierFailed = pending.contains { isEarlier($0) && $0.error != nil }
+        func waits(_ delivery: Delivery) -> Int { hasEarlierFailed && isEarlier(delivery) ? 1 : 0 }
+        return pending.lazy.filter { DirectWatchUploadRetry.isDue($0.retryAt, at: date) }
             .min { (waits($0), $0.payload.date) < (waits($1), $1.payload.date) }
     }
 

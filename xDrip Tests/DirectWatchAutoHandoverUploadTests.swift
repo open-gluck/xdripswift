@@ -539,7 +539,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         return row
     }
 
-    private func ownRow(_ minutes: Double, isLive: Bool = true) -> BgReading {
+    @discardableResult private func ownRow(_ minutes: Double, isLive: Bool = true) -> BgReading {
         let row = BgReading(timeStamp: minutesAgo(minutes), sensor: sensor, calibration: nil, rawData: 100, deviceName: "test",
                             nsManagedObjectContext: core.mainManagedObjectContext)
         row.calculatedValue = 100
@@ -877,6 +877,31 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [3])
         XCTAssertEqual(minutes(StubServer.nightscout.keys), [10])
         XCTAssertFalse(sent[1].watchNightscoutOwned)
+    }
+
+    /// The Watch had sent it, too, and Nightscout got the correction before the slow request of the iPhone with the old value.
+    func testAReadingThatChangesDuringItsRequestIsSentAgain() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        let row = automaticRow(10)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.duringNextPost {
+            row.watchNightscoutOwned = true
+            row.calculatedValue = 120
+            _ = self.core.saveChangesSynchronously()
+        }
+        for _ in 0..<2 { try await phoneUploads() }
+        XCTAssertEqual(StubServer.nightscout.values.map { $0.json["sgv"] as? Int }, [120])
+        XCTAssertTrue(row.watchNightscoutOwned)
+        XCTAssertEqual(StubServer.nightscoutPosts.count, 2)
+    }
+
+    /// Apple Health gets a limited number at once, and its position then moves past the ones that were left out.
+    func testAutomaticReadingsTakeNoPlaceOfOthers() {
+        for minute in [50.0, 40, 30] { ownRow(minute) }
+        for minute in [20.0, 10] { automaticRow(minute) }
+        let snapshots = accessor.getLatestBgReadingSnapshots(limit: 3, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false,
+                                                             includingAutomatic: false)
+        XCTAssertEqual(minutes(snapshots.map(\.timeStamp)), [30, 40, 50])
     }
 
     /// The user stopped the sensor on the iPhone before the Watch delivered its last readings.

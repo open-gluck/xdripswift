@@ -1828,9 +1828,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         func isGone(_ reading: BgReading) -> Bool {
             reading.managedObjectContext == nil || reading.isDeleted || reading.isSuppressedByFiveMinuteCadence
         }
-        let unchanged = readings.filter { saved.contains($0.date.toMillisecondsAsInt64()) && !isGone($0.reading) && $0.reading.historicalValue == $0.value }
+        let present = readings.filter { saved.contains($0.date.toMillisecondsAsInt64()) && !isGone($0.reading) }
+        let unchanged = present.filter { $0.reading.historicalValue == $0.value }
         let gone = readings.filter { isGone($0.reading) }
-        unchanged.forEach { $0.reading.watchNightscoutOwned = true }
+        // The Watch can have reported meanwhile that it sent a changed one. Nightscout has the old value now all the same.
+        present.forEach { $0.reading.watchNightscoutOwned = $0.reading.historicalValue == $0.value }
         gone.filter { $0.reading.managedObjectContext != nil }.forEach { $0.reading.watchNightscoutOwned = false }
         trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, unchanged.count)
         // Otherwise the same ones would be sent again at once, without an end.

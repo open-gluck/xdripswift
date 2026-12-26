@@ -373,9 +373,9 @@ final class DirectWatchBridgeTests: XCTestCase {
         XCTAssertEqual(earlier.filter { $0 == .pending }.count, 9, "only one was tried")
         uploader.receiveConfiguration(try watchUploadTestConfiguration(destination: second, revision: 2, enabled: true))
         try await waitForWatchUpload(uploader)
-        for minute in [30.0, 35, 40] {
-            let status = try await collect([minute])
-            XCTAssertEqual(status, [.uploaded])
+        for minutes in [[30.0], [35], [40, 45, 50, 55]] {
+            let statuses = try await collect(minutes)
+            XCTAssertEqual(statuses, minutes.map { _ in .uploaded })
         }
         XCTAssertEqual(uploader.pendingCount, 10)
     }

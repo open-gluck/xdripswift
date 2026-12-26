@@ -311,7 +311,7 @@ class BgReadingsAccessor: ObservableObject {
     ///     - if ignoreCalculatedValue = true, then value of calculatedValue will be ignored
     /// - returns: an array with 'Snapshot" readings, can be empty array.
     ///     Order by timestamp, descending meaning the reading at index 0 is the youngest
-    func getLatestBgReadingSnapshots(limit: Int?, fromDate: Date?, forSensor sensor: Sensor?, ignoreRawData: Bool, ignoreCalculatedValue: Bool, includingSuppressed: Bool = false) -> [BgReadingSnapshot] {
+    func getLatestBgReadingSnapshots(limit: Int?, fromDate: Date?, forSensor sensor: Sensor?, ignoreRawData: Bool, ignoreCalculatedValue: Bool, includingSuppressed: Bool = false, includingAutomatic: Bool = true) -> [BgReadingSnapshot] {
         var returnValue: [BgReadingSnapshot] = []
 
         // Core Data contexts are not thread-safe. We must run fetches/updates inside
@@ -331,6 +331,11 @@ class BgReadingsAccessor: ObservableObject {
 
             if !includingSuppressed {
                 subPredicates.append(NSPredicate(format: "isSuppressedByFiveMinuteCadence == NO"))
+            }
+
+            // Before the limit, so that those of an automatic handover don't take the place of others.
+            if !includingAutomatic {
+                subPredicates.append(NSPredicate(format: "NOT (id BEGINSWITH %@)", BgReading.automaticWatchIDPrefix))
             }
 
             if subPredicates.count > 0 {

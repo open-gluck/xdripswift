@@ -498,14 +498,15 @@ import Security
     }
 
     private func nextDelivery(configuration: DirectWatchDexcomShareConfiguration) -> Delivery? {
-        func waits(_ delivery: Delivery) -> Int {
-            pause.hasFailed && (delivery.baseURL != configuration.baseURL || delivery.username != configuration.username) ? 1 : 0
-        }
-        return store.deliveries.values.filter {
+        let pending = store.deliveries.values.filter {
             $0.awaitingReadingCommit != true && $0.uploadedAt == nil && !$0.authenticationBlocked
                 && mayDeliver($0.payload.sampleID, configuration: configuration)
-                && DirectWatchUploadRetry.isDue($0.retryAt, at: .now)
-        }.min { (waits($0), $0.payload.date) < (waits($1), $1.payload.date) }
+        }
+        func isEarlier(_ delivery: Delivery) -> Bool { delivery.baseURL != configuration.baseURL || delivery.username != configuration.username }
+        // After a failure at an earlier account, the current one goes first. Otherwise the earlier one would hold it up while it is down.
+        let hasEarlierFailed = pending.contains { isEarlier($0) && $0.error != nil }
+        func waits(_ delivery: Delivery) -> Int { hasEarlierFailed && isEarlier(delivery) ? 1 : 0 }
+        return pending.filter { DirectWatchUploadRetry.isDue($0.retryAt, at: .now) }.min { (waits($0), $0.payload.date) < (waits($1), $1.payload.date) }
     }
 
     private func fail(_ delivery: Delivery, _ message: String, authentication: Bool) {
