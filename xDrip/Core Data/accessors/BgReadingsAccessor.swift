@@ -23,7 +23,7 @@ class BgReadingsAccessor: ObservableObject {
 
     // MARK: - public functions
 
-    func saveChanges() { coreDataManager.saveChanges() }
+    func saveChanges() { coreDataManager.saveChangesSynchronously() }
 
     /// The readings of an automatic handover that a service doesn't have and should get now, oldest first. The rows themselves are
     /// the queue: this is decided again before each upload. Empty while the state of the service can't be read or saved.
