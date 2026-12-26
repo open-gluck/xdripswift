@@ -49,7 +49,7 @@ struct DexcomShareBackfillReading {
     private let makeBackfill: (Date, Date, Set<Date>) -> [DexcomShareBackfillReading]
     private let makeBatch: (Date, Date?) -> DexcomShareUploadBatch?
     /// Readings of an automatic handover. The normal upload skips them, so its cursor says nothing about them.
-    private var nextAutomaticReading: (_ destination: String, _ earliest: Date) -> DexcomShareBackfillReading? = { _, _ in nil }
+    private var nextAutomaticReading: (_ destination: String, _ earliest: Date, _ refused: Set<Date>) -> DexcomShareBackfillReading? = { _, _, _ in nil }
     /// Notices a new account, which has none of them. False when that isn't certain now.
     private var checkAutomaticReadings: (_ destination: String, _ earliest: Date, _ beforeImport: Bool) -> Bool = { _, _, _ in true }
     private let log = OSLog(subsystem: ConstantsLog.subSystem, category: ConstantsLog.categoryDexcomShareUploadManager)
@@ -159,10 +159,11 @@ struct DexcomShareBackfillReading {
                                          latestReading: latest.timeStamp, evaluatedWatchReadings: evaluated)
         }
 
-        nextAutomaticReading = { destination, earliest in
+        nextAutomaticReading = { destination, earliest, refused in
             bgReadingsAccessor.automaticReadingsToUpload(to: .dexcomShare, destination: destination, since: earliest,
                                                          lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading,
-                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes).first.map { reading in
+                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes)
+                .first { !refused.contains($0.timeStamp) }.map { reading in
                 DexcomShareBackfillReading(measuredAt: reading.timeStamp, payload: payload(for: reading)) {
                     // It can be deleted during the request.
                     guard reading.managedObjectContext != nil else { return }
@@ -385,13 +386,21 @@ struct DexcomShareBackfillReading {
 
             var backfilledCount = 0
             // Chosen again before each request, because the Watch can report meanwhile that it sent one.
-            while let reading = nextAutomaticReading(destination, earliest) {
-                let isSent = try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token) {
-                    self.nextAutomaticReading(destination, earliest)?.measuredAt == reading.measuredAt
+            var refused = Set<Date>()
+            var refusal: ShareError?
+            while refused.count < 3, let reading = nextAutomaticReading(destination, earliest, refused) {
+                do {
+                    let isSent = try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token) {
+                        self.nextAutomaticReading(destination, earliest, refused)?.measuredAt == reading.measuredAt
+                    }
+                    guard isSent else { continue }
+                    reading.markAsSent?()
+                    backfilledCount += 1
+                } catch let error as ShareError {
+                    // It is tried again the next time, and doesn't hold back the others.
+                    refused.insert(reading.measuredAt)
+                    refusal = error
                 }
-                guard isSent else { continue }
-                reading.markAsSent?()
-                backfilledCount += 1
             }
             for reading in cursor.map({ $0 >= earliest ? makeBackfill(earliest, $0, delivered) : [] }) ?? [] where !delivered.contains(reading.measuredAt) {
                 // A duplicate response can only confirm the one historical value in this request.
@@ -405,6 +414,7 @@ struct DexcomShareBackfillReading {
                 trace("Dexcom Share accepted %{public}@ recovered readings",
                       log: log, category: ConstantsLog.categoryDexcomShareUploadManager, type: .info, backfilledCount.description)
             }
+            if let refusal { throw refusal }
         } catch {
             guard isCurrent(currentGeneration), !(error is CancellationError) else { return }
             state.uploadError = errorMessage(error)

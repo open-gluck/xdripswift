@@ -1746,13 +1746,15 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
               UserDefaults.standard.nightscoutAPIKey != nil || UserDefaults.standard.nightscoutToken != nil else { return }
         automaticReadingsTask = Task { @MainActor [weak self] in
             // One request at a time. After each one, the next readings are chosen with the settings of that moment.
-            while await self?.uploadNextAutomaticReadings() == true {}
+            var size = ConstantsNightscout.maxReadingsToUpload
+            var refused = Set<Date>()
+            while await self?.uploadNextAutomaticReadings(size: &size, refused: &refused) == true {}
             self?.automaticReadingsTask = nil
         }
     }
 
-    /// Returns false when there is nothing left to do now.
-    @MainActor private func uploadNextAutomaticReadings() async -> Bool {
+    /// Returns false when there is nothing left to do now. `refused` are left out until the next pass.
+    @MainActor private func uploadNextAutomaticReadings(size: inout Int, refused: inout Set<Date>) async -> Bool {
         // Also while nothing may be sent, so that a later change of the address is noticed.
         _ = bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
                                            lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
@@ -1762,7 +1764,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let readings = bgReadingsAccessor.automaticReadingsToUpload(
             to: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading, lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading,
             minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes
-        ).prefix(ConstantsNightscout.maxReadingsToUpload).map { (reading: $0, value: $0.historicalValue, date: $0.timeStamp) }
+        ).filter { !refused.contains($0.timeStamp) }.prefix(size).map { (reading: $0, value: $0.historicalValue, date: $0.timeStamp) }
         guard !readings.isEmpty else { return false }
         let formatter = Date.ISODateFormatter()
         let payloads = readings.map { entry -> [String: Any] in
@@ -1774,13 +1776,17 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             return payload
         }
         let destination = bgUploadDestination
-        let answer = await withCheckedContinuation { continuation in
-            uploadDataAndGetResponse(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath) { data, result in
-                continuation.resume(returning: result.successFull() ? data : nil)
-            }
+        let (answer, result) = await withCheckedContinuation { continuation in
+            uploadDataAndGetResponse(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath) { continuation.resume(returning: ($0, $1)) }
+        }
+        if result == .refused {
+            // Smaller requests find the reading that is to blame, so that it doesn't hold back the others.
+            size = readings.count > 1 ? readings.count / 2 : ConstantsNightscout.maxReadingsToUpload
+            if readings.count == 1 { refused.insert(readings[0].date) }
+            return refused.count < 3
         }
         // Nightscout answers with the saved entries. A login page, for example, also has a successful status.
-        guard let saved = answer.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [Any], saved.count >= payloads.count,
+        guard result.successFull(), let saved = answer.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [Any], saved.count >= payloads.count,
               bgUploadDestination == destination else { return false }
         // During the request it can be hidden or deleted, or get another value, which is then sent again.
         func isGone(_ reading: BgReading) -> Bool {
@@ -1962,7 +1968,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                                 
                                 trace("in uploadDataAndGetResponse, failed to upload, statuscode = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, troubleshooting: .detailed(.integration(name: .nightscout, activity: .failed)), response.statusCode.description)
                                 
-                                nightscoutResult = NightscoutResult.failed
+                                nightscoutResult = [400, 413, 422].contains(response.statusCode) ? .refused : .failed
                                 
                                 return
                             }
@@ -2495,12 +2501,15 @@ private enum NightscoutResult: Equatable {
     /// failed up or download with NS
     case failed
     
+    /// NS works, but doesn't accept what was sent
+    case refused
+    
     func description() -> String {
         switch self {
         case .success(let amount):
             return "success - \(amount) treatment entries locally stored or updated"
             
-        case .failed:
+        case .failed, .refused:
             return "failed"
         }
     }
@@ -2510,14 +2519,14 @@ private enum NightscoutResult: Equatable {
         switch self {
         case .success:
             return true
-        case .failed:
+        case .failed, .refused:
             return false
         }
     }
     
     func amountOfNewOrUpdatedTreatments() -> Int {
         switch self {
-        case .failed:
+        case .failed, .refused:
             return 0
             
         case .success(let amount):

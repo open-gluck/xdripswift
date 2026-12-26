@@ -1322,6 +1322,15 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.nightscout.keys), [20])
     }
+
+    func testAReadingThatIsNeverAcceptedHoldsNothingBack() async throws {
+        let rows = [50.0, 40, 30, 20, 10].map { automaticRow($0) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.neverAccept(rows[1].timeStamp)
+        try await phoneUploads()
+        assertServer([10, 20, 30, 50])
+        XCTAssertFalse(rows[1].watchNightscoutOwned || rows[1].watchDexcomShareOwned)
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
@@ -1344,6 +1353,7 @@ private final class StubServer: URLProtocol {
         var failsAfterPosts: Int?
         var duringNextPost: (() -> Void)?
         var isShareSessionExpired = false
+        var neverAccepted: Date?
     }
     private static let lock = NSLock()
     private static var state = State()
@@ -1351,6 +1361,7 @@ private final class StubServer: URLProtocol {
     static func reset() { lock.withLock { state = State() } }
     /// Runs on the main thread after the server has the next readings of the iPhone, and before the iPhone gets the answer.
     static func duringNextPost(_ action: @escaping () -> Void) { lock.withLock { state.duringNextPost = action } }
+    static func neverAccept(_ date: Date) { lock.withLock { state.neverAccepted = date } }
     static func expireShareSession() { lock.withLock { state.isShareSessionExpired = true } }
     static func forget() { lock.withLock { (state.nightscoutPosts, state.hosts) = ([], []) } }
     static var mode: Mode { get { lock.withLock { state.mode } } set { lock.withLock { state.mode = newValue } } }
@@ -1403,6 +1414,7 @@ private final class StubServer: URLProtocol {
             let entries = ((try? JSONSerialization.jsonObject(with: body)) as? [[String: Any]] ?? []).filter { $0["type"] as? String == "sgv" }
             guard !entries.isEmpty else { return (200, Data("[]".utf8)) }
             if let limit = state.failsAfterPosts, state.nightscoutPosts.count >= limit { return (500, Data()) }
+            if let date = state.neverAccepted, entries.contains(where: { self.date($0) == date }) { return (400, Data()) }
             state.hosts.insert(request.url?.host ?? "")
             state.nightscoutPosts.append(entries.compactMap { entry in date(entry).map { ($0, entry["_id"] != nil) } })
             for entry in entries {
@@ -1429,6 +1441,7 @@ private final class StubServer: URLProtocol {
             state.isShareSessionExpired = false
             return (500, Data(#"{"Code":"SessionNotValid"}"#.utf8))
         }
+        if let date = state.neverAccepted, dates.contains(date) { return (500, Data(#"{"Code":"InvalidArgument"}"#.utf8)) }
         state.sharePosts.append(dates)
         guard state.share.isDisjoint(with: dates) else { return (500, Data(#"{"Code":"DuplicateEgvPosted"}"#.utf8)) }
         state.share.formUnion(dates)
