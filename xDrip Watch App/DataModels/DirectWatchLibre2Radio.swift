@@ -511,6 +511,8 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
                   let minute = Libre2BLEUtilities.sensorMinute(for: sample.timeStamp, newestReadingAt: newest.timeStamp,
                                                               frameSensorMinute: frameSensorMinute),
                   Double(minute) >= ConstantsMaster.minimumSensorWarmUpRequiredInMinutes else { continue }
+            // An automatic handover keeps the first value of each minute. One of the next frames has the real one.
+            if automaticPeripheralID != nil, sample.isInterpolated { continue }
             onSample(self, DirectWatchBgReading(
                 id: profile.readingIDPrefix + String(minute),
                 physicalSensorSessionId: profile.physicalSensorSessionId,

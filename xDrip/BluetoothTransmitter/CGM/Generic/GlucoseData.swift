@@ -11,6 +11,8 @@ public class GlucoseData {
     // Capture the collection path before batching or phone/Watch delivery can delay it.
     // Backfill may merge with a live value, but does not confirm a second live collector.
     var isHistoricalCollection: Bool
+    /// The sensor didn't send this minute. It was calculated from its neighbours, and a later frame can have the real value.
+    var isInterpolated = false
     var valueIsFromWatch = false
     var watchReceivedAt: Date?
     var watchCollectedAt: Date?
