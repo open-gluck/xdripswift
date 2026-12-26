@@ -72,6 +72,14 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try FileManager.default.removeItem(at: manual)
         try FileManager.default.createDirectory(at: manual, withIntermediateDirectories: false)
         XCTAssertThrowsError(try highest())
+        // A collection that continues uses what can be read, whichever file that is.
+        XCTAssertEqual(store.highestReadable(), 31)
+        try FileManager.default.removeItem(at: manual)
+        try JSONEncoder().encode(UInt16(44)).write(to: manual)
+        try FileManager.default.removeItem(at: store.url)
+        try FileManager.default.createDirectory(at: store.url, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try highest())
+        XCTAssertEqual(store.highestReadable(), 44)
     }
 
     func testTheLatestReadingDoesNotDependOnTheClock() {

@@ -124,7 +124,9 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
               let stored = defaults.libre1DerivedAlgorithmParameters,
               let expected = try? encoder.encode(profile.parameters),
               (try? encoder.encode(stored)) == expected else { return nil }
-        let reserved = max(counter, highestNumber(for: profile) ?? 0)
+        let store = DirectWatchAutoHandover.NumberStore(directory: counterURL(for: profile).deletingLastPathComponent(),
+                                                        sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
+        let reserved = max(counter, store.highestReadable())
         guard profile.acceptsUnlockCounter(reserved) else { return nil }
         return reserved
     }

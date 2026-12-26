@@ -13,7 +13,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 16
+    static let version = 17
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -254,6 +254,13 @@ enum DirectWatchAutoHandover {
             do { highest = try DirectWatchAutoHandover.load(UInt16.self, from: highestURL) } catch is DecodingError { saved.isDamaged = true }
             saved.highest = max(saved.last?.number ?? 0, highest ?? 0)
             return saved
+        }
+
+        /// For a collection that continues: a file that can't be read doesn't hide the number in the other one.
+        func highestReadable() -> UInt16 {
+            let last = try? DirectWatchAutoHandover.load(Reservation.self, from: url)
+            let highest = try? DirectWatchAutoHandover.load(UInt16.self, from: highestURL)
+            return max(last?.number ?? 0, highest ?? 0)
         }
 
         func raise(to number: UInt16) throws {
