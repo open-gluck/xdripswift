@@ -485,7 +485,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                 var dictionaryRepresentation = $0.dictionaryRepresentationForNightscoutUpload(reuseDateFormatter: dateFormatter)
                 // Preserve Nightscout's sysTime + type upsert behavior.
                 dictionaryRepresentation.removeValue(forKey: "_id")
-                return BgReadingReplacementPayload(timeStamp: $0.timeStamp, dictionaryRepresentationForNightscoutUpload: dictionaryRepresentation)
+                return BgReadingReplacementPayload(timeStamp: $0.timeStamp, dictionaryRepresentationForNightscoutUpload: dictionaryRepresentation,
+                                                   obeysUploadSchedule: $0.isAutomaticWatchReading)
             }
         let bgReadingTimeStampsToDelete = Set(bgReadingsToDelete
             .filter(iPhoneCanRewrite)

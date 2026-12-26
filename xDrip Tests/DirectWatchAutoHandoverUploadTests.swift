@@ -759,6 +759,15 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         StubServer.duringNextPost { late.watchDexcomShareOwned = true }
         try await phoneUploads()
         XCTAssertEqual(StubServer.sharePosts.map(minutes), [[20]])
+        // Or the user changes the adjustment.
+        try startOver()
+        let changed = automaticRow(30)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.expireShareSession()
+        StubServer.duringNextPost { changed.calculatedValue = 65 }
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.shareValues, [65])
+        XCTAssertTrue(changed.watchDexcomShareOwned)
     }
 
     /// The settings change, and the app ends before it can react to that.
@@ -910,6 +919,29 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
         for _ in 0..<2 { try await phoneUploads() }
         XCTAssertEqual(StubServer.nightscout.mapValues { $0.json["sgv"] as? Int }, [minutesAgo(31): 130, minutesAgo(30): 130, minutesAgo(10): 120])
+    }
+
+    /// A correction waits for the time at which the user allows uploads.
+    func testACorrectionOfAnAutomaticReadingFollowsTheSchedule() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        let row = automaticRow(10)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        func value() -> Int? { StubServer.nightscout[minutesAgo(10)]?.json["sgv"] as? Int }
+        XCTAssertEqual(value(), 100)
+        let before = (defaults.nightscoutUseSchedule, defaults.nightscoutSchedule)
+        defer { (defaults.nightscoutUseSchedule, defaults.nightscoutSchedule) = before }
+        // Off for the whole day.
+        (defaults.nightscoutUseSchedule, defaults.nightscoutSchedule) = (true, "0-1440")
+        XCTAssertEqual(defaults.nightscoutSchedule?.indicatesOn(forWhen: Date()), false)
+        row.calculatedValue = 120
+        nightscout.replaceBgReadingsInNightscout(bgReadings: [row])
+        try await settle()
+        XCTAssertEqual(value(), 100)
+        defaults.nightscoutUseSchedule = false
+        nightscout.replaceBgReadingsInNightscout(bgReadings: [])
+        try await phoneUploads()
+        XCTAssertEqual(value(), 120)
     }
 
     /// The general settings of the Watch can arrive before those of the automatic handover.
@@ -2270,6 +2302,17 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             XCTAssertEqual(StubServer.requests, 1, "it asked whether the reading had arrived")
             defaults.nightscoutUrl = "https://first.invalid"
         }
+        // Only the general message is there, so the uploader still has the old settings.
+        try startOver()
+        StubServer.holdsWatch = true
+        collect(10)
+        for _ in 0..<40 where StubServer.held < 1 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(StubServer.held, 1)
+        StubServer.mode = .answerLost
+        watch.nightscoutUploader.collectionAllowsUpload = { false }
+        StubServer.holdsWatch = false
+        try await settle()
+        XCTAssertEqual(StubServer.requests, 1, "it asked whether the reading had arrived")
     }
 
     /// The Watch is alone for a while, or the services are down. Each waiting reading would fail on its own.
@@ -2520,6 +2563,7 @@ private final class StubServer: URLProtocol {
         var failedUploads = 0
         var duringNextDelete: (() -> Void)?
         var share: Set<Date> = []
+        var shareValues: [Int] = []
         var sharePosts: [[Date]] = []
         var holdsWatch = false
         var holdsWatchReads = false
@@ -2555,6 +2599,7 @@ private final class StubServer: URLProtocol {
     static var nightscoutPosts: [[Entry]] { lock.withLock { state.nightscoutPosts } }
     static var nightscoutHosts: Set<String> { lock.withLock { state.hosts } }
     static var share: Set<Date> { lock.withLock { state.share } }
+    static var shareValues: [Int] { lock.withLock { state.shareValues } }
     static var sharePosts: [[Date]] { lock.withLock { state.sharePosts } }
 
     @MainActor static func fromWatch(_ request: URLRequest) async throws -> (Data, URLResponse) {
@@ -2636,6 +2681,7 @@ private final class StubServer: URLProtocol {
         state.sharePosts.append(dates)
         guard state.share.isDisjoint(with: dates) else { return (500, Data(#"{"Code":"DuplicateEgvPosted"}"#.utf8)) }
         state.share.formUnion(dates)
+        state.shareValues += (json?["Egvs"] as? [[String: Any]] ?? []).compactMap { ($0["Value"] as? NSNumber)?.intValue }
         return state.mode == .answerLost ? nil : (200, Data())
     }
 

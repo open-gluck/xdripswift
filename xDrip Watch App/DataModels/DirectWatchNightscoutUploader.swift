@@ -507,7 +507,8 @@ import Security
 
     private func readBack(_ delivery: Delivery, credentials: DirectWatchNightscoutCredentials) async -> ReadBackResult {
         // The address or the password can have changed since the request before this one.
-        guard isStillWanted(delivery), delivery.isAutomatic != true || loadCredentials(destination: delivery.destination) == credentials else { return .uncertain }
+        guard isStillWanted(delivery), delivery.isAutomatic != true
+                || (collectionAllowsUpload() && loadCredentials(destination: delivery.destination) == credentials) else { return .uncertain }
         var result = ReadBackResult.uncertain
         defer { diagnose("GET verification: measuredAt=\(delivery.payload.date.ISO8601Format()), result=\(result)") }
         guard var request = Self.request(destination: delivery.destination, credentials: credentials, method: "GET"),

@@ -408,7 +408,10 @@ struct DexcomShareBackfillReading {
                 }
                 do {
                     let isSent = try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token) {
-                        self.nextAutomaticReading(destination, earliest, self.refusedReadings.dates)?.measuredAt == reading.measuredAt
+                        // Its value can have changed, too.
+                        self.nextAutomaticReading(destination, earliest, self.refusedReadings.dates).map {
+                            $0.measuredAt == reading.measuredAt && NSDictionary(dictionary: $0.payload).isEqual(to: reading.payload)
+                        } == true
                     }
                     guard isSent else { continue }
                     reading.markAsSent?()
