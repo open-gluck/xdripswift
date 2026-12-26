@@ -63,6 +63,8 @@ import Security
         let baseURL: String
         let username: String
         let serialNumber: String
+        /// Of an automatic handover. The iPhone uploads it when the destination changes, so it never goes to the old one.
+        var isAutomatic: Bool?
         var awaitingReadingCommit: Bool?
         var failures = 0
         var retryAt: Date?
@@ -165,6 +167,7 @@ import Security
                   let credentials, credentials.username == username,
                   !credentialsChanged || saveCredentials(credentials, baseURL: baseURL, username: username) else {
                 store.configuration = next
+                dropAutomaticDeliveriesToOtherAccounts()
                 store.credentialSaveFailedForRevision = next.revision
                 store.lastError = "Dexcom Share credentials could not be saved"
                 diagnose("Configuration not ready: credentials missing or Keychain write failed")
@@ -176,6 +179,7 @@ import Security
         if hadCredentialSaveFailure { store.lastError = nil }
         store.credentialSaveFailedForRevision = nil
         store.configuration = next
+        dropAutomaticDeliveriesToOtherAccounts()
         if credentialsChanged, session?.account.baseURL == next.baseURL, session?.account.username == next.username {
             session = nil
         }
@@ -196,6 +200,15 @@ import Security
         return saved || !requirePersistence
     }
 
+    /// Also the ones that were sent, because the new account doesn't have them. While Dexcom Share is off, the account can be incomplete.
+    private func dropAutomaticDeliveriesToOtherAccounts() {
+        guard let configuration = store.configuration, configuration.enabled else { return }
+        store.deliveries = store.deliveries.filter {
+            $0.value.isAutomatic != true || ($0.value.baseURL == configuration.baseURL && $0.value.username == configuration.username
+                && $0.value.serialNumber == configuration.serialNumber)
+        }
+    }
+
     func shouldOwnNewReading(collectedAt: Date, phoneReachable: Bool, phoneSyncDisabled: Bool) -> Bool {
         guard (!phoneReachable || phoneSyncDisabled), let configuration = store.configuration,
               configuration.returnedGrantID == nil else { return false }
@@ -205,14 +218,15 @@ import Security
     }
 
     func stageReading(_ reading: DirectWatchBgReading, previous: () -> DirectWatchBgReading?) -> Bool {
-        stageReading(id: reading.id, timeStamp: reading.timeStamp, mgDl: reading.effectiveGlucoseInMgDl, collectedAt: reading.watchCollectedAt) {
+        stageReading(id: reading.id, timeStamp: reading.timeStamp, mgDl: reading.effectiveGlucoseInMgDl, collectedAt: reading.watchCollectedAt,
+                     isAutomatic: reading.isAutomatic) {
             previous().map { ($0.timeStamp, $0.effectiveGlucoseInMgDl) }
         }
     }
 
     /// Save the pending upload before the collector marks the reading as Watch-owned.
     /// Wait for the collector to save the reading before sending it.
-    func stageReading(id: String, timeStamp: Date, mgDl: Double, collectedAt: Date?,
+    func stageReading(id: String, timeStamp: Date, mgDl: Double, collectedAt: Date?, isAutomatic: Bool? = nil,
                       previous: () -> (timeStamp: Date, mgDl: Double)?) -> Bool {
         guard let value = Int(exactly: mgDl.rounded()), let configuration = store.configuration, configuration.enabled,
               let baseURL = configuration.baseURL, let username = configuration.username,
@@ -235,7 +249,7 @@ import Security
         let trend = DirectWatchGlucoseTrend.classify(slopeMgDlPerMinute: slope)
         let payload = Payload(sampleID: id, date: timeStamp, value: value, trend: trend.ordinal, direction: trend.direction)
         store.deliveries[id] = Delivery(payload: payload, baseURL: baseURL, username: credentials.username,
-            serialNumber: serialNumber, awaitingReadingCommit: true)
+            serialNumber: serialNumber, isAutomatic: isAutomatic, awaitingReadingCommit: true)
         guard save() else {
             store.deliveries.removeValue(forKey: id)
             publish()
@@ -341,7 +355,9 @@ import Security
 
     /// Recheck collection, schedule and settings before each request. Any of them can change during login.
     private func requireCurrentConfiguration(_ revision: Double, delivery: Delivery) throws {
+        // An automatic reading can be given back or dropped while its request is prepared.
         guard let configuration = store.configuration, configuration.enabled, configuration.revision == revision,
+              delivery.isAutomatic != true || store.deliveries[delivery.payload.sampleID] != nil,
               mayDeliver(delivery.payload.sampleID, configuration: configuration),
               revision != store.credentialSaveFailedForRevision, configuration.scheduleIsOn(at: .now) else {
             throw CancellationError()

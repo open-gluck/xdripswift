@@ -77,6 +77,8 @@ import Security
     private struct Delivery: Codable, Equatable, Sendable {
         let payload: Payload
         let destination: String
+        /// Of an automatic handover. The iPhone uploads it when the destination changes, so it never goes to the old one.
+        var isAutomatic: Bool?
         var awaitingReadingCommit: Bool?
         var attempted: Bool?
         var failures = 0
@@ -164,6 +166,7 @@ import Security
                   !credentialsChanged || saveCredentials(credentials, destination: destination) else {
                 store.credentialSaveFailedForRevision = next.revision
                 store.configuration = next
+                dropAutomaticDeliveriesToOtherDestinations()
                 store.lastError = "Nightscout credentials could not be saved"
                 diagnose("Configuration not ready: credentials missing or Keychain write failed")
                 save()
@@ -174,6 +177,7 @@ import Security
         if hadCredentialSaveFailure { store.lastError = nil }
         store.credentialSaveFailedForRevision = nil
         store.configuration = next
+        dropAutomaticDeliveriesToOtherDestinations()
         diagnose("Configuration applied: enabled=\(next.enabled), scheduleActive=\(scheduleIsActive), pending=\(pendingCount)")
         if credentialsChanged || hadCredentialSaveFailure || previous?.enabled != next.enabled || previous?.destination != next.destination {
             for id in store.deliveries.keys where store.deliveries[id]?.destination == next.destination {
@@ -187,15 +191,26 @@ import Security
         return saved
     }
 
+    /// Also the ones that were sent, because the new destination doesn't have them.
+    private func dropAutomaticDeliveriesToOtherDestinations() {
+        guard let destination = store.configuration?.destination else { return }
+        store.deliveries = store.deliveries.filter { $0.value.isAutomatic != true || $0.value.destination == destination }
+    }
+
+    /// False when it was given back or dropped while its request was prepared.
+    private func isStillWanted(_ delivery: Delivery) -> Bool {
+        delivery.isAutomatic != true || store.deliveries[delivery.payload.sampleID]?.destination == delivery.destination
+    }
+
     func stageReading(_ reading: DirectWatchBgReading, previous: () -> DirectWatchBgReading?) -> Bool {
-        stageReading(id: reading.id, timeStamp: reading.timeStamp, mgDl: reading.effectiveGlucoseInMgDl) {
+        stageReading(id: reading.id, timeStamp: reading.timeStamp, mgDl: reading.effectiveGlucoseInMgDl, isAutomatic: reading.isAutomatic) {
             previous().map { ($0.timeStamp, $0.effectiveGlucoseInMgDl) }
         }
     }
 
     /// Save the pending upload before the collector marks the reading as Watch-owned.
     /// Wait for the collector to save the reading before sending it.
-    func stageReading(id: String, timeStamp: Date, mgDl: Double,
+    func stageReading(id: String, timeStamp: Date, mgDl: Double, isAutomatic: Bool? = nil,
                       previous: () -> (timeStamp: Date, mgDl: Double)?) -> Bool {
         guard let value = Int(exactly: mgDl.rounded()), let configuration = store.configuration, configuration.enabled,
               let destination = configuration.destination, store.deliveries[id] == nil else { return false }
@@ -208,7 +223,7 @@ import Security
         let minutes = previousReading.map { timeStamp.timeIntervalSince($0.timeStamp) / 60 }
         let direction = Self.direction(current: mgDl, previous: previousReading?.mgDl, minutes: minutes)
         let payload = Payload(sampleID: id, date: timeStamp, value: value, direction: direction, device: "xDrip4iOS Direct to Watch")
-        store.deliveries[id] = Delivery(payload: payload, destination: destination, awaitingReadingCommit: true, attempted: false)
+        store.deliveries[id] = Delivery(payload: payload, destination: destination, isAutomatic: isAutomatic, awaitingReadingCommit: true, attempted: false)
         guard save() else {
             store.deliveries.removeValue(forKey: id)
             diagnose("Queue save failed: measuredAt=\(timeStamp.ISO8601Format())")
@@ -306,7 +321,7 @@ import Security
         }
         Task { [weak self] in
             guard let self else { return }
-            guard self.uploadFilter(for: configuration.returnedGrantID)?(delivery.payload.sampleID) == true,
+            guard self.isStillWanted(delivery), self.uploadFilter(for: configuration.returnedGrantID)?(delivery.payload.sampleID) == true,
                   configuration.returnedGrantID == nil || (self.store.configuration?.enabled == true && self.scheduleIsActive
                       && self.loadCredentials(destination: delivery.destination) == credentials) else {
                 self.isUploading = false
@@ -327,7 +342,7 @@ import Security
                 }
             }
             // Settings can change while the readback is in flight.
-            guard self.uploadFilter(for: configuration.returnedGrantID)?(delivery.payload.sampleID) == true,
+            guard self.isStillWanted(delivery), self.uploadFilter(for: configuration.returnedGrantID)?(delivery.payload.sampleID) == true,
                   let current = self.store.configuration,
                   current.enabled, current.scheduleIsOn(at: .now),
                   self.loadCredentials(destination: delivery.destination) == credentials else {

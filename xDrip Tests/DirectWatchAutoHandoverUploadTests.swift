@@ -71,6 +71,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     override func tearDown() async throws {
         URLProtocol.unregisterClass(StubServer.self)
         SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "xdrip.directWatch.nightscout", kSecAttrAccount: "https://first.invalid"] as CFDictionary)
+        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: "xdrip.directWatch.nightscout", kSecAttrAccount: "https://second.invalid"] as CFDictionary)
         (phone, nightscout, share, watch) = (nil, nil, nil, nil)
         saved.forEach { defaults.set($0.1, forKey: $0.0) }
         try? FileManager.default.removeItem(at: directory)
@@ -298,6 +299,53 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(StubServer.nightscoutHosts, ["second.invalid"])
     }
 
+    /// The Watch hears of the new address before the iPhone has its readings.
+    func testNothingGoesToTheOldAddressAfterAChange() async throws {
+        collect(40)
+        try await settle()
+        assertServer([40])
+        StubServer.mode = .down
+        for minute in [30.0, 20] { collect(minute) }
+        try await watchUploads()
+        defaults.nightscoutUrl = "https://second.invalid"
+        let account = defaults.dexcomShareAccountName
+        defaults.dexcomShareAccountName = "other-\(UUID().uuidString)"
+        try await settle()
+        StubServer.reset()
+        sendSettings()
+        try await watchUploads()
+        assertServer([])
+        XCTAssertEqual(StubServer.requests, 0)
+        let batch = try JSONDecoder().decode([DirectWatchBgReading].self, from: XCTUnwrap(nextBatch()))
+        XCTAssertTrue(batch.allSatisfy { $0.watchNightscoutOwned != true && $0.watchDexcomShareOwned != true }, "also not the one the old address got")
+        try await syncAll()
+        try await phoneUploads()
+        assertServer([20, 30, 40])
+        XCTAssertEqual(StubServer.nightscoutHosts, ["second.invalid"])
+        XCTAssertNotEqual(defaults.dexcomShareAccountName, account)
+    }
+
+    /// The Watch asks the old address whether it has the reading, and the change arrives during that request.
+    func testAnAddressThatChangesDuringARequest() async throws {
+        StubServer.mode = .down
+        collect(30)
+        try await watchUploads()
+        XCTAssertEqual(watch.nightscoutUploader.pendingCount, 1)
+        StubServer.mode = .up
+        StubServer.holdsWatchReads = true
+        // Settings that change something make it try again.
+        defaults.nightscoutAPIKey = "changed"
+        sendSettings()
+        for _ in 0..<40 where StubServer.held < 1 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertGreaterThan(StubServer.held, 0)
+        defaults.nightscoutUrl = "https://second.invalid"
+        sendSettings()
+        StubServer.holdsWatchReads = false
+        try await watchUploads()
+        XCTAssertTrue(StubServer.nightscoutPosts.isEmpty)
+        XCTAssertEqual(watch.nightscoutUploader.pendingCount, 0)
+    }
+
     func testTwoDaysWithoutTheIPhone() async throws {
         StubServer.mode = .down
         for minute in stride(from: 2 * 24 * 60.0, through: 5, by: -5) { collect(minute) }
@@ -458,6 +506,7 @@ private final class StubServer: URLProtocol {
         var share: Set<Date> = []
         var sharePosts: [[Date]] = []
         var holdsWatch = false
+        var holdsWatchReads = false
         var held = 0
     }
     private static let lock = NSLock()
@@ -467,6 +516,7 @@ private final class StubServer: URLProtocol {
     static func forget() { lock.withLock { (state.nightscoutPosts, state.hosts) = ([], []) } }
     static var mode: Mode { get { lock.withLock { state.mode } } set { lock.withLock { state.mode = newValue } } }
     static var holdsWatch: Bool { get { lock.withLock { state.holdsWatch } } set { lock.withLock { state.holdsWatch = newValue } } }
+    static var holdsWatchReads: Bool { get { lock.withLock { state.holdsWatchReads } } set { lock.withLock { state.holdsWatchReads = newValue } } }
     static var held: Int { lock.withLock { state.held } }
     static var requests: Int { lock.withLock { state.requests } }
     static var nightscout: [Date: (id: String?, json: [String: Any])] { lock.withLock { state.nightscout } }
@@ -479,6 +529,10 @@ private final class StubServer: URLProtocol {
         if request.httpMethod == "POST", holdsWatch {
             lock.withLock { state.held += 1 }
             while holdsWatch { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        if request.httpMethod == "GET", holdsWatchReads {
+            lock.withLock { state.held += 1 }
+            while holdsWatchReads { try await Task.sleep(for: .milliseconds(20)) }
         }
         guard let (status, data) = answer(request, body: request.httpBody ?? Data()) else { throw URLError(.networkConnectionLost) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
