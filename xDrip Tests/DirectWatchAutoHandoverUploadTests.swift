@@ -1497,6 +1497,103 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         assertServer([20])
     }
 
+    /// The Watch reported "sent" for the old address. The message arrives after the change, as the first or the second one about the reading.
+    func testSentToTheOldAddressDoesNotCountForTheNewOne() async throws {
+        for hasNewerMessage in [false, true] {
+            try startOver()
+            defaults.nightscoutUrl = "https://first.invalid"
+            defaults.dexcomShareAccountName = "first-\(UUID().uuidString)"
+            try await settle()
+            // The iPhone knows the address before the change.
+            collect(40)
+            try await syncAll()
+            collect(20)
+            try await watchUploads()
+            let old = try XCTUnwrap(nextBatch())
+            XCTAssertEqual(try JSONDecoder().decode([DirectWatchBgReading].self, from: old).map(\.watchNightscoutOwned), [true])
+            StubServer.mode = .down
+            defaults.nightscoutUrl = "https://second.invalid"
+            defaults.dexcomShareAccountName = "second-\(UUID().uuidString)"
+            try await settle()
+            StubServer.reset()
+            StubServer.mode = .down
+            try await phoneUploads()
+            if hasNewerMessage {
+                sendSettings()
+                let newer = try JSONDecoder().decode([DirectWatchBgReading].self, from: old).map { reading in
+                    var reading = reading
+                    (reading.watchNightscoutOwned, reading.watchDexcomShareOwned) = (false, false)
+                    return reading
+                }
+                XCTAssertEqual(importOnPhone(newer).count, 1)
+            }
+            XCTAssertEqual(try importOnPhone(old).count, 1)
+            try await settle()
+            StubServer.mode = .up
+            try await phoneUploads()
+            assertServer([20, 40])
+        }
+    }
+
+    /// The history is rebuilt before the iPhone uploads anything to the new address.
+    func testNothingIsDeletedAtAnAddressThatHasNothingYet() async throws {
+        remember("https://first.invalid")
+        for minute in [10.0, 20] { collect(minute) }
+        try await syncAll()
+        XCTAssertTrue(rows().allSatisfy(\.watchNightscoutOwned))
+        StubServer.forget()
+        defaults.nightscoutUseSchedule = true
+        defaults.nightscoutSchedule = "0"
+        defaults.nightscoutUrl = "https://second.invalid"
+        try await settle()
+        nightscout.replaceBgReadingsInNightscout(bgReadings: [], bgReadingsToDelete: rows())
+        try await settle()
+        XCTAssertEqual(StubServer.deleteHosts, [])
+        XCTAssertFalse(rows().contains(where: \.watchNightscoutOwned))
+    }
+
+    /// Many readings wait on the Watch when it hears that it should upload fewer.
+    func testAShorterQueueAfterAChangedUploadInterval() async throws {
+        defaults.storeFrequentReadingsInNightscout = true
+        sendSettings()
+        StubServer.mode = .down
+        for minute in stride(from: 20.0, through: 1, by: -1) { collect(minute) }
+        try await settle()
+        XCTAssertEqual(watch.nightscoutUploader.pendingCount, 20)
+        defaults.storeFrequentReadingsInNightscout = false
+        // It also makes the Watch try again.
+        defaults.nightscoutAPIKey = "changed"
+        StubServer.mode = .up
+        sendSettings()
+        try await watchUploads()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [5, 10, 15, 20])
+        XCTAssertEqual(pending.count, 20, "the iPhone still gets all of them")
+        try await syncAll()
+        try await phoneUploads()
+        assertServer([5, 10, 15, 20])
+    }
+
+    /// Otherwise the Watch would never upload again, and ask the iPhone for its settings without an end.
+    func testADamagedUploadQueueStartsAgain() async throws {
+        let names = ["DirectWatchNightscoutOutbox.json", "DirectWatchDexcomShareOutbox.json"]
+        StubServer.mode = .down
+        collect(20)
+        try await settle()
+        for name in names { try Data("broken".utf8).write(to: watchDirectory.appendingPathComponent(name)) }
+        StubServer.mode = .up
+        startWatch()
+        XCTAssertTrue(watch.nightscoutUploader.isReady && watch.dexcomShareUploader.isReady)
+        for name in names {
+            XCTAssertEqual(try Data(contentsOf: watchDirectory.appendingPathComponent(name + ".damaged")), Data("broken".utf8))
+        }
+        collect(10)
+        try await watchUploads()
+        assertServer([10])
+        try await syncAll()
+        try await phoneUploads()
+        assertServer([10, 20])
+    }
+
     /// The Watch sends a reading again that is saved already, and the iPhone can't look it up just then.
     func testAFailedLookupDoesNotStoreAReadingTwice() async throws {
         final class FailingAccessor: BgReadingsAccessor {

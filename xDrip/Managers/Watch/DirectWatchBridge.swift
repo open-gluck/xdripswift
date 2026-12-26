@@ -748,6 +748,15 @@ enum DirectWatchReadingStatus: Equatable {
     }
 }
 
+extension DirectWatchSettings {
+    /// Keeps a damaged file under another name, so that a new one can start. Returns false when that isn't possible now.
+    static func setAside(_ url: URL) -> Bool {
+        let damaged = url.appendingPathExtension("damaged")
+        try? FileManager.default.removeItem(at: damaged)
+        return (try? FileManager.default.moveItem(at: url, to: damaged)) != nil
+    }
+}
+
 /// A file that is only written after it was read. Reading can fail for a moment, for example before the first unlock after a
 /// restart, and what is in it must not be replaced with an empty state.
 struct DirectWatchArchive<Contents: Codable> {

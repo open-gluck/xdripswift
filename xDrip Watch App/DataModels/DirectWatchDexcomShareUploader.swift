@@ -125,6 +125,10 @@ import Security
             storageReadFailed = false
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // First launch has no outbox yet.
+        } catch is DecodingError where DirectWatchSettings.setAside(storeURL) {
+            // It would never be readable. The iPhone uploads what was not sent.
+            store = Store()
+            storageReadFailed = false
         } catch {
             storageReadFailed = true
             store.lastError = "Saved Dexcom Share upload queue could not be read"
