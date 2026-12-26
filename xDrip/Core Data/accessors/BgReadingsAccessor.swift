@@ -35,8 +35,11 @@ class BgReadingsAccessor: ObservableObject {
         let sent = Self.sentFlag(of: service)
         let waiting = nearby.filter {
             $0.timeStamp >= earliest && $0.isAutomaticWatchReading && !$0[keyPath: sent] && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0
+        }.filter { row in
+            // Unless they may be close together, none fits between two uploads of a period, also when the Watch took over for a moment.
+            2 * minutesApart <= ServiceState.longestPause || !uploads.contains { $0.contains(row.timeStamp) }
         }
-        return BgReading.spaced(waiting, by: \.timeStamp, taken: nearby.filter { $0[keyPath: sent] }.map(\.timeStamp) + uploads,
+        return BgReading.spaced(waiting, by: \.timeStamp, taken: nearby.filter { $0[keyPath: sent] }.map(\.timeStamp) + uploads.flatMap { [$0.start, $0.end] },
                                 minutesApart: minutesApart)
     }
 
@@ -46,13 +49,15 @@ class BgReadingsAccessor: ObservableObject {
         var destination: String
         /// The iPhone's last upload before the destination changed. The new one doesn't have it.
         var ignoredUpload: Date?
-        /// The iPhone's own uploads. Only the ends of each uninterrupted period matter, where the Watch took over or gave back.
+        /// The periods in which the iPhone uploaded without a longer interruption.
         var uploads: [DateInterval] = []
+        /// In minutes, between two uploads of the same period.
+        static let longestPause = 6.0
 
         mutating func add(_ upload: Date) {
             guard let last = uploads.last else { return uploads = [.init(start: upload, end: upload)] }
             guard upload > last.end else { return }
-            if upload.timeIntervalSince(last.end) <= 6 * 60 {
+            if upload.timeIntervalSince(last.end) <= Self.longestPause * 60 {
                 uploads[uploads.count - 1].end = upload
             } else {
                 uploads.append(.init(start: upload, end: upload))
@@ -70,7 +75,7 @@ class BgReadingsAccessor: ObservableObject {
     /// iPhone's own uploads that this destination has, or nil when that is not certain now.
     @discardableResult
     func checkedReadings(for service: DirectWatchUploadService, destination: String, since earliest: Date,
-                         lastUpload: Date?) -> (rows: [BgReading], uploads: [Date])? {
+                         lastUpload: Date?) -> (rows: [BgReading], uploads: [DateInterval])? {
         let defaults = UserDefaults.standard
         let key = Self.stateKey(of: service)
         guard let rows = try? automaticOrSentReadings(since: earliest) else { return nil }
@@ -89,7 +94,7 @@ class BgReadingsAccessor: ObservableObject {
         }
         state.uploads.removeAll { $0.end < earliest }
         if state != saved { defaults.set(try? JSONEncoder().encode(state), forKey: key) }
-        return (rows, state.uploads.flatMap { [$0.start, $0.end] })
+        return (rows, state.uploads)
     }
 
     func automaticReadingsInNightscout(since earliest: Date) -> [BgReading] {

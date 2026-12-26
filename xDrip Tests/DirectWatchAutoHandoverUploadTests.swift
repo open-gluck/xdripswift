@@ -799,6 +799,40 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    /// The Watch takes over for a few minutes between two uploads of the iPhone. Nothing is missing there.
+    func testAShortHandoverBetweenTwoUploadsAddsNothing() async throws {
+        for isFrequent in [false, true] {
+            try startOver()
+            StubServer.reset()
+            defaults.storeFrequentReadingsInNightscout = isFrequent
+            for (last, watch) in [(45.0, []), (40, []), (35, [39.0, 38, 37, 36]), (30, []), (25, [])] {
+                watch.forEach { automaticRow($0) }
+                XCTAssertTrue(core.saveChangesSynchronously())
+                try await phoneSends(last)
+            }
+            XCTAssertEqual(minutes(StubServer.nightscout.keys), isFrequent ? [36, 37, 38, 39] : [])
+            XCTAssertEqual(minutes(StubServer.share), [])
+        }
+    }
+
+    /// The uploads of the iPhone failed for a while, and its last upload then jumps ahead. What the Watch has fills the gap.
+    func testAJumpOfTheLastUploadLeavesNoGap() async throws {
+        for minute in stride(from: 39.0, through: 26, by: -1) { automaticRow(minute) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.mode = .down
+        for last in [45.0, 40] { try await phoneSends(last) }
+        StubServer.mode = .up
+        for last in [25.0, 20] { try await phoneSends(last) }
+        assertServer([30, 35])
+    }
+
+    /// The iPhone has uploaded its own reading of that time, and looks at the ones of the Watch.
+    private func phoneSends(_ minute: Double) async throws {
+        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(minute)
+        defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(minute)
+        try await phoneUploads()
+    }
+
     /// The user deletes one reading and hides another while Nightscout gets both.
     func testAReadingThatIsRemovedDuringItsRequestIsRemovedFromNightscout() async throws {
         defaults.uploadReadingstoDexcomShare = false
