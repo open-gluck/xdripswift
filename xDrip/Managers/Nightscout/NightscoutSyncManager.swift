@@ -1786,8 +1786,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             return refused.count < 3
         }
         // Nightscout answers with the saved entries. A login page, for example, also has a successful status.
-        guard result.successFull(), let saved = answer.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [Any], saved.count >= payloads.count,
-              bgUploadDestination == destination else { return false }
+        guard result.successFull() else { return false }
+        guard let saved = answer.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [Any], saved.count >= payloads.count else {
+            trace("Nightscout answered without the saved entries, the Watch readings are sent again later", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
+            return false
+        }
+        guard bgUploadDestination == destination else { return false }
         // During the request it can be hidden or deleted, or get another value, which is then sent again.
         func isGone(_ reading: BgReading) -> Bool {
             reading.managedObjectContext == nil || reading.isDeleted || reading.isSuppressedByFiveMinuteCadence
