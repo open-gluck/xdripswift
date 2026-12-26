@@ -1155,15 +1155,6 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
             XCTAssertGreaterThan(unlocks.watch, 5)
         }
     }
-}
-
-/// The same numbers in each run, so that a failure can be repeated.
-struct Random: RandomNumberGenerator {
-    var state: UInt64
-    mutating func next() -> UInt64 {
-        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-        return (state ^ (state >> 29)) &* 0xBF58_476D_1CE4_E5B9
-    }
 
     /// Only a sensor that is really gone turns the mode off.
     @MainActor func testAFailedReadOfTheSensorIsNotAMissingSensor() {
@@ -1175,5 +1166,14 @@ struct Random: RandomNumberGenerator {
         func isUnavailable(_ sensor: DirectWatchAutoHandoverPhone.Sensor) -> Bool { if case .unavailable = sensor { return true } else { return false } }
         XCTAssertFalse(isUnavailable(DirectWatchLibre2Phone.automaticSensor(manager: nil, readActiveSensor: failed, watchID: "watch")))
         XCTAssertTrue(isUnavailable(DirectWatchLibre2Phone.automaticSensor(manager: nil, readActiveSensor: { nil }, watchID: "watch")))
+    }
+}
+
+/// The same numbers in each run, so that a failure can be repeated.
+struct Random: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return (state ^ (state >> 29)) &* 0xBF58_476D_1CE4_E5B9
     }
 }
