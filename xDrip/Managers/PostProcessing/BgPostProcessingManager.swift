@@ -1093,7 +1093,9 @@ class BgPostProcessingManager {
         let start = defaults.fiveMinuteReadingsStartTimeStamp ?? defaults.postProcessingStartTimeStamp ?? .distantPast
         let spacing = ConstantsBgSmoothing.fiveMinuteCadenceMinimumTimeBetweenReadingsInMinutes * 60
         var visible = stored.filter { !new.contains($0) && !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp)
-        for reading in new.sorted(by: { $0.timeStamp < $1.timeStamp }) where reading.timeStamp >= start {
+        // The live ones first. Otherwise a recovered one could hide the current one, and the alerts would use its value.
+        func isLive(_ reading: BgReading) -> Bool { reading.watchCollectedLive?.boolValue == true }
+        for reading in new.sorted(by: { isLive($0) == isLive($1) ? $0.timeStamp < $1.timeStamp : isLive($0) }) where reading.timeStamp >= start {
             if visible.contains(where: { abs($0.timeIntervalSince(reading.timeStamp)) < spacing }) {
                 reading.isSuppressedByFiveMinuteCadence = true
             } else {

@@ -1319,6 +1319,32 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    /// The Watch takes over after seven minutes. Its frame has a recovered reading and the live one. The alerts use the newest visible one.
+    func testARecoveredReadingDoesNotHideTheLiveOne() async throws {
+        for useFiveMinutes in [true, false] {
+            for liveArrivesFirst in [true, false] {
+                for (recovered, live) in [(68.0, 74.0), (74, 68)] {
+                    try startOver()
+                    defaults.useFiveMinuteReadings = useFiveMinutes
+                    for minute in 7...12 { ownRow(Double(minute)).isSuppressedByFiveMinuteCadence = useFiveMinutes && minute != 9 }
+                    XCTAssertTrue(core.saveChangesSynchronously())
+                    func reading(_ minutes: Double, _ mgDl: Double, isHistory: Bool) -> DirectWatchBgReading {
+                        .init(id: "test-\(minutes)", physicalSensorSessionId: "session", timeStamp: minutesAgo(minutes), mgDl: mgDl, overlapWindow: 30,
+                              watchCollectedAt: minutesAgo(2), watchBackfilled: isHistory, isAutomatic: true)
+                    }
+                    let frame = [reading(2, live, isHistory: false), reading(4, recovered, isHistory: true)]
+                    if liveArrivesFirst { XCTAssertEqual(importOnPhone([frame[0]]).count, 1) }
+                    XCTAssertEqual(importOnPhone(frame).count, 2)
+                    let newest = rows().filter { !$0.isSuppressedByFiveMinuteCadence }.max { $0.timeStamp < $1.timeStamp }
+                    XCTAssertEqual(newest?.timeStamp, minutesAgo(2), "\(useFiveMinutes) \(liveArrivesFirst)")
+                    XCTAssertEqual(newest?.finalValue, live)
+                    XCTAssertEqual(rows().count, 8)
+                    try await settle()
+                }
+            }
+        }
+    }
+
     /// The app can end after any save. Then no reading may stay visible that should be hidden.
     func testNoSaveHasReadingsThatAreHiddenLater() async throws {
         defaults.useFiveMinuteReadings = true
