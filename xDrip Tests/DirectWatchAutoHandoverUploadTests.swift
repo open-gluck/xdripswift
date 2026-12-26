@@ -1331,6 +1331,18 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         assertServer([10, 20, 30, 50])
         XCTAssertFalse(rows[1].watchNightscoutOwned || rows[1].watchDexcomShareOwned)
     }
+
+    /// It keeps its flag at another address, which doesn't have it.
+    func testAReadingOfAManualHandoverIsNoNeighbourAtAnotherAddress() throws {
+        func chosen(_ destination: String) -> [Double] {
+            minutes(accessor.automaticReadingsToUpload(to: .nightscout, destination: destination, since: minutesAgo(60), lastUpload: nil, minutesApart: 4.75).map(\.timeStamp))
+        }
+        automaticRow(18)
+        ownRow(20).watchNightscoutOwned = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertEqual(chosen("first"), [])
+        XCTAssertEqual(chosen("second"), [18])
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom

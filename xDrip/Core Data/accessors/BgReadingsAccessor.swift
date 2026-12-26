@@ -30,7 +30,7 @@ class BgReadingsAccessor: ObservableObject {
     func automaticReadingsToUpload(to service: DirectWatchUploadService, destination: String, since earliest: Date, lastUpload: Date?,
                                    minutesApart: Double) -> [BgReading] {
         // One interval more, for the neighbours of the first one.
-        guard let (nearby, uploads) = checkedReadings(for: service, destination: destination,
+        guard let (nearby, uploads, changedAt) = checkedReadings(for: service, destination: destination,
                                                       since: earliest.addingTimeInterval(-minutesApart * 60), lastUpload: lastUpload) else { return [] }
         let sent = Self.sentFlag(of: service)
         let waiting = nearby.filter {
@@ -39,8 +39,9 @@ class BgReadingsAccessor: ObservableObject {
             // Unless they may be close together, none fits between two uploads of a period, also when the Watch took over for a moment.
             2 * minutesApart <= ServiceState.longestPause || !uploads.contains { $0.contains(row.timeStamp) }
         }
-        return BgReading.spaced(waiting, by: \.timeStamp, taken: nearby.filter { $0[keyPath: sent] }.map(\.timeStamp) + uploads.flatMap { [$0.start, $0.end] },
-                                minutesApart: minutesApart)
+        // A reading of a manual handover keeps its flag, but an earlier destination got it.
+        let taken = nearby.filter { $0[keyPath: sent] && ($0.isAutomaticWatchReading || $0.timeStamp >= changedAt) }.map(\.timeStamp)
+        return BgReading.spaced(waiting, by: \.timeStamp, taken: taken + uploads.flatMap { [$0.start, $0.end] }, minutesApart: minutesApart)
     }
 
     /// What is known about a service apart from the flags of the rows. Saved only once an automatic handover has delivered readings.
@@ -49,6 +50,7 @@ class BgReadingsAccessor: ObservableObject {
         var destination: String
         /// The iPhone's last upload before the destination changed. The new one doesn't have it.
         var ignoredUpload: Date?
+        var changedAt: Date?
         /// The periods in which the iPhone uploaded without a longer interruption.
         var uploads: [DateInterval] = []
         /// In minutes, between two uploads of the same period.
@@ -75,18 +77,18 @@ class BgReadingsAccessor: ObservableObject {
     /// iPhone's own uploads that this destination has, or nil when that is not certain now.
     /// `beforeImport`: the first readings are about to arrive.
     func checkedReadings(for service: DirectWatchUploadService, destination: String, since earliest: Date,
-                         lastUpload: Date?, beforeImport: Bool = false) -> (rows: [BgReading], uploads: [DateInterval])? {
+                         lastUpload: Date?, beforeImport: Bool = false) -> (rows: [BgReading], uploads: [DateInterval], changedAt: Date)? {
         let defaults = UserDefaults.standard
         let key = Self.stateKey(of: service)
         guard let rows = try? automaticOrSentReadings(since: earliest) else { return nil }
         let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) }
-        guard saved != nil || beforeImport || rows.contains(where: \.isAutomaticWatchReading) else { return ([], []) }
+        guard saved != nil || beforeImport || rows.contains(where: \.isAutomaticWatchReading) else { return ([], [], .distantPast) }
         let digest = destination.sha256()
         var state = saved ?? .init(destination: digest)
         if state.destination != digest {
             rows.filter(\.isAutomaticWatchReading).forEach { $0[keyPath: Self.sentFlag(of: service)] = false }
             guard coreDataManager.saveChangesSynchronously() else { return nil }
-            state = .init(destination: digest, ignoredUpload: lastUpload)
+            state = .init(destination: digest, ignoredUpload: lastUpload, changedAt: Date())
         }
         if lastUpload != state.ignoredUpload {
             state.ignoredUpload = nil
@@ -94,7 +96,7 @@ class BgReadingsAccessor: ObservableObject {
         }
         state.uploads.removeAll { $0.end < earliest }
         if state != saved { defaults.set(try? JSONEncoder().encode(state), forKey: key) }
-        return (rows, state.uploads)
+        return (rows, state.uploads, state.changedAt ?? .distantPast)
     }
 
     func automaticReadingsInNightscout(since earliest: Date) -> [BgReading] {
