@@ -237,14 +237,14 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
              reading(profile.readingIDPrefix + "5020", minutes: 20), reading(profile.readingIDPrefix + "5005", mgDl: 0)],
             activeSensorID: "session").active
         XCTAssertEqual(batch?.readings, [good])
-        // Before the start of the active sensor: refused, or the Watch would send it forever. A future one can still become right.
+        // Before the start of the active sensor, because the clock was set back. A future one can still become right.
         phone.readSensorTime = { _ in (self.at(5.5), nil) }
         let future = reading(profile.readingIDPrefix + "5020", minutes: 20)
         let sorted = phone.sort([good, future], activeSensorID: "session")
-        XCTAssertNil(sorted.active)
-        XCTAssertEqual(sorted.refused, [good.id])
+        XCTAssertEqual(sorted.active?.readings, [good])
+        XCTAssertTrue(sorted.refused.isEmpty)
         now = at(20)
-        XCTAssertEqual(phone.sort([good, future], activeSensorID: "session").active?.readings, [future])
+        XCTAssertEqual(phone.sort([good, future], activeSensorID: "session").active?.readings, [good, future])
         phone.readSensorTime = { _ in (.distantPast, nil) }
         XCTAssertNil(phone.sort([good], activeSensorID: "next").active)
     }

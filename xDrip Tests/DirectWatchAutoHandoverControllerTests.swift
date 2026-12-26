@@ -516,7 +516,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(try savedRecord().connectionsWithoutReading, 1)
     }
 
-    func testHistoryFromBeforeTheTakeoverIsLeftOut() throws {
+    /// The iPhone said nothing about its last reading. It only adds what it doesn't have.
+    func testHistoryFromBeforeTheTakeoverIsKept() throws {
         _ = try started()
         connect(10)
         send(.sample(reading(10)), 10)
@@ -525,7 +526,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         send(.sample(reading(13)), 13)
         send(.sample(reading(11, isBackfill: true)), 13)
         send(.frameFinished, 13)
-        XCTAssertEqual(stored.map(\.reading.timeStamp), [at(10), at(13), at(11)])
+        XCTAssertEqual(stored.map(\.reading.timeStamp), [at(10), at(8), at(13), at(11)])
     }
 
     func testTheDecisionIsLoggedOnlyWhenItsReasonChanges() throws {

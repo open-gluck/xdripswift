@@ -1020,7 +1020,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         let mode = Auto.Mode(generation: UUID(), revision: 1_234.567, isEnabled: true, sensorUID: uid, profile: Data([1, 2]))
         let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: uid, measuredAt: at(1), isBluetoothOn: true,
                                           isLinkEnabled: false, lastOwnReadingAt: at(0.7))
-        let message = Auto.PhoneMessage(mode: mode, anchor: anchor, evidence: evidence, phoneNumber: 402)
+        let message = Auto.PhoneMessage(mode: mode, anchor: anchor, evidence: evidence, phoneNumber: 402, order: 3.5)
         let request = Auto.MeetingRequest(generation: mode.generation, isFinished: true)
         let answer = Auto.MeetingAnswer(generation: mode.generation, refusal: .glucoseIsLow)
         let report = Auto.WatchReport(generation: mode.generation, revision: 2.5, isEnabled: true, sensorUID: uid, lastNumber: 403,
