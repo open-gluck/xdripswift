@@ -1648,6 +1648,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // master Nightscout BG upload switch immediately stops all BG writes.
         guard shouldAllowNightscoutBgWrites() else { return }
 
+        // First, because the new address also needs some readings that the old one got from the Watch.
+        _ = checkAutomaticDestination(beforeImport: false)
         uploadAutomaticReadings()
 
         // Retry corrections even when there are no new readings left to upload.
@@ -1742,9 +1744,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     private var earliestAutomaticReading: Date { Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload) }
 
     /// Before an import, also while nothing may be sent: what arrives belongs to this address. False when that isn't certain now.
-    func checkAutomaticDestination() -> Bool {
+    func checkAutomaticDestination(beforeImport: Bool = true) -> Bool {
         bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
-                                           lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, beforeImport: true) != nil
+                                           lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, beforeImport: beforeImport) != nil
     }
 
     /// Readings of an automatic handover that the Watch didn't send. The normal upload skips them, so its cursor says nothing about them.
@@ -1767,8 +1769,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// Returns false when there is nothing left to do now, or after three readings that were refused.
     @MainActor private func uploadNextAutomaticReadings(size: inout Int, refusals: inout Int) async -> Bool {
         // Also while nothing may be sent, so that a later change of the address is noticed.
-        _ = bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
-                                           lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
+        _ = checkAutomaticDestination(beforeImport: false)
         // A rebuilt history first deletes what it no longer shows.
         _ = await bgReadingsReplacementTask?.result
         guard UserDefaults.standard.nightscoutEnabled, hasNightscoutAccess, shouldAllowNightscoutBgWrites(),

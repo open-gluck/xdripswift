@@ -107,7 +107,10 @@ class BgReadingsAccessor: ObservableObject {
         var state = saved ?? .init(destination: digest)
         // Without a saved state, nobody knows who got them.
         if saved?.destination != digest {
-            rows.filter(\.isAutomaticWatchReading).forEach { $0[keyPath: Self.sentFlag(of: service)] = false }
+            rows.filter { row in
+                // The iPhone recovered this one itself, and only the Watch sent it. The normal upload now takes it to the new destination.
+                row.isAutomaticWatchReading || (saved != nil && row.phoneCollectedLive != nil && row.timeStamp > lastUpload ?? .distantPast)
+            }.forEach { $0[keyPath: Self.sentFlag(of: service)] = false }
             guard coreDataManager.saveChangesSynchronously() else { return nil }
             if saved != nil { state = .init(destination: digest, ignoredUpload: lastUpload, changedAt: Date()) }
         }
