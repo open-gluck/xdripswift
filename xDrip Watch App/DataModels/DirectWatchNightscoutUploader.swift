@@ -282,10 +282,14 @@ import Security
 
     /// Readings that wait since before a change of the interval can be too close together now. The iPhone still gets all of them.
     func spaceAutomaticDeliveries(minutesApart: Double) {
-        var last = Date.distantPast
+        var taken = store.deliveries.values.filter { $0.uploadedAt != nil }.map(\.payload.date)
         var tooClose = Set<String>()
-        for (id, delivery) in store.deliveries.filter({ $0.value.isAutomatic == true }).sorted(by: { $0.value.payload.date < $1.value.payload.date }) {
-            if delivery.uploadedAt == nil, delivery.payload.date.timeIntervalSince(last) < minutesApart * 60 { tooClose.insert(id) } else { last = delivery.payload.date }
+        for payload in store.deliveries.values.filter({ $0.isAutomatic == true && $0.uploadedAt == nil }).map(\.payload).sorted(by: { $0.date < $1.date }) {
+            if taken.contains(where: { abs($0.timeIntervalSince(payload.date)) < minutesApart * 60 }) {
+                tooClose.insert(payload.sampleID)
+            } else {
+                taken.append(payload.date)
+            }
         }
         giveBack(tooClose)
     }
