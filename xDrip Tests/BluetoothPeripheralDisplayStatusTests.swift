@@ -290,6 +290,32 @@ final class BluetoothPeripheralDisplayStatusTests: XCTestCase {
         manager.setBluetoothTransmitterToNil(forBluetoothPeripheral: sensor)
     }
 
+    /// The automatic handover goes on while the user has turned the sensor off, and ends when they remove it.
+    @MainActor func testOnlyARemovedLibre2EndsTheAutomaticHandover() {
+        let defaults = UserDefaults.standard
+        let before = (defaults.isMaster, defaults.suppressUnLockPayLoad)
+        defer { (defaults.isMaster, defaults.suppressUnLockPayLoad) = before }
+        (defaults.isMaster, defaults.suppressUnLockPayLoad) = (true, false)
+        let coreDataManager = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let delegate = ConnectionStatusCGMDelegateStub()
+        let manager = BluetoothPeripheralManager(coreDataManager: coreDataManager, cgmTransmitterDelegate: delegate, messageHandler: { _, _ in },
+                                                 heartBeatFunction: nil, cgmTransmitterInfoChanged: {})
+        let context = coreDataManager.mainManagedObjectContext
+        let sensor = Sensor(startDate: Date(), nsManagedObjectContext: context)
+        let libre2 = Libre2(address: UUID().uuidString, name: "test", alias: nil, nsManagedObjectContext: context)
+        libre2.blePeripheral.shouldconnect = false
+        manager.bluetoothPeripherals.append(libre2)
+        manager.bluetoothTransmitters.append(nil)
+        func isUnavailable(_ manager: BluetoothPeripheralManager?) -> Bool {
+            if case .unavailable = DirectWatchLibre2Phone.automaticSensor(manager: manager, readActiveSensor: { sensor }, watchID: "watch") { return true }
+            return false
+        }
+        XCTAssertFalse(isUnavailable(manager), "only turned off")
+        manager.deleteBluetoothPeripheral(bluetoothPeripheral: libre2)
+        XCTAssertTrue(isUnavailable(manager))
+        XCTAssertFalse(isUnavailable(nil), "during the launch")
+    }
+
     func testManualDisconnectPreservesG6AndG7TransmitterSensorMetadata() {
         let coreDataManager = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         let delegate = ConnectionStatusCGMDelegateStub()

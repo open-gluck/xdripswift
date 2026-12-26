@@ -109,7 +109,12 @@ struct DirectWatchSingleLinkSelection {
         // Without this, a failed read would turn the mode off on a Watch that collects.
         do { activeSensor = try readActiveSensor() } catch { return .unknown }
         guard let sensor = activeSensor else { return .unavailable }
-        guard let manager, let watchID, let transmitter = manager.getCGMTransmitter() else { return .unknown }
+        guard let manager, let watchID else { return .unknown }
+        guard let transmitter = manager.getCGMTransmitter() else {
+            // Without a transmitter it is turned off, being replaced or removed. Only a removed one is gone from the store.
+            let saved = try? sensor.managedObjectContext?.fetch(Libre2.fetchRequest())
+            return saved?.contains { !$0.usesGen2 } == false ? .unavailable : .unknown
+        }
         guard let libre2 = transmitter as? CGMLibre2Transmitter, !libre2.usesGen2, libre2.isWebOOPEnabled() else { return .unavailable }
         guard let binding = binding(for: manager.getBluetoothPeripheral(for: libre2) as? Libre2, sensor: sensor, watchID: watchID),
               let name = libre2.deviceName, let uid = defaults.libreSensorUID, let patchInfo = defaults.librePatchInfo,
