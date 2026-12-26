@@ -299,17 +299,19 @@ enum DirectWatchAutoHandover {
             try DirectWatchSettings.writeJSONAtomically(Reservation(number: number, minute: saved.last?.minute ?? 0), to: url)
         }
 
+        /// The Watch only uses a number that is saved.
         func reserve(otherKnownNumber: UInt16 = 0, anchor: Anchor?, at now: Date, device: Device) -> Result<Reservation, NumberRefusal> {
             do {
                 let saved = try saved()
                 // The caller keeps the last number as well.
                 if saved.isDamaged, otherKnownNumber == 0 { return .failure(.storage) }
                 let next = nextNumber(after: saved.last, otherKnownNumber: max(otherKnownNumber, saved.highest), anchor: anchor, at: now, device: device)
-                if case .success(let reservation) = next {
+                guard case .success(let reservation) = next else { return next }
+                do {
                     // The iPhone keeps it in both files, because one of them can be damaged later.
                     if device == .phone { try DirectWatchSettings.writeJSONAtomically(reservation.number, to: highestURL) }
                     try DirectWatchSettings.writeJSONAtomically(reservation, to: url)
-                }
+                } catch where device == .phone {}
                 return next
             } catch { return .failure(.storage) }
         }
@@ -460,6 +462,8 @@ enum DirectWatchAutoHandover {
         }
 
         /// `sensorStartDate` only counts when a file is damaged.
+        /// When only saving fails, for example because the storage is full, the iPhone uses the number anyway. Otherwise it would get no
+        /// readings. It still knows the number, and the transmitter keeps it in the settings.
         func next(after stockNumber: UInt16, sensorUID: Data, unlockCode: UInt32, sensorStartDate: Date? = nil, at now: Date = Date()) -> Choice {
             lock.withLock {
                 reloadIfNeeded()
@@ -488,7 +492,9 @@ enum DirectWatchAutoHandover {
                 do { anchor = isCurrent ? state?.anchor : try store.ageWithUnknownNumber() } catch { return .refused(.storage) }
                 if let anchor {
                     switch store.reserve(otherKnownNumber: max(highest, stockNumber), anchor: anchor, at: now, device: .phone) {
-                    case .success(let reservation): return .number(reservation.number)
+                    case .success(let reservation):
+                        known[store.url] = reservation.number
+                        return .number(reservation.number)
                     case .failure(let refusal): return .refused(refusal)
                     }
                 }
@@ -499,11 +505,12 @@ enum DirectWatchAutoHandover {
                     return .stock
                 } else if stockNumber >= highest {
                     // Remembered as well, because a new scan sets the stock number back to zero.
-                    guard stockNumber == .max || (try? store.raise(to: stockNumber + 1)) != nil else { return .refused(.storage) }
+                    if stockNumber < .max { _ = remember(stockNumber + 1, in: store) }
                     return .stock
                 }
                 guard number < Int(UInt16.max) else { return .refused(.outOfRange) }
-                return (try? store.raise(to: UInt16(number))) != nil ? .number(UInt16(number)) : .refused(.storage)
+                _ = remember(UInt16(number), in: store)
+                return .number(UInt16(number))
             }
         }
 

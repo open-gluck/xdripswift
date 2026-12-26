@@ -683,16 +683,15 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
-    func testAStockNumberIsSavedBeforeItIsUsed() throws {
+    func testAStockNumberIsRememberedAlsoWhenItCannotBeSaved() throws {
         try withNumbers { directory, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 10_000))
             XCTAssertTrue(numbers.turnOff())
             XCTAssertEqual(numbers.watchIsOff(sensorUID: uid, lastNumber: 0), 10_000)
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-            XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
+            XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: start), .stock)
             XCTAssertEqual(numbers.next(after: 7, sensorUID: Data([9]), unlockCode: 42, at: start), .stock, "never used the mode")
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-            XCTAssertEqual(numbers.next(after: 10_000, sensorUID: uid, unlockCode: 42, at: start), .stock)
             XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(10_002), "scanned again")
         }
     }
@@ -889,9 +888,9 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             let relaunched = Auto.PhoneNumbers(directory: directory)
             XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_004))
             try setWritable(false, directory)
-            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
-            try setWritable(true, directory)
             XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_006))
+            try setWritable(true, directory)
+            XCTAssertEqual(relaunched.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_008))
         }
     }
 
@@ -927,10 +926,14 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
             numbers.frameReceived(sensorMinute: 1_000, sensorUID: uid, at: start)
             try setWritable(false, directory)
             numbers.watchUsed(2_401, sensorUID: uid, unlockCode: 42)
-            XCTAssertEqual(numbers.next(after: 2_000, sensorUID: uid, unlockCode: 42, at: at(5)), .refused(.storage))
             XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 2_401, "for the Watch")
-            try setWritable(true, directory)
             XCTAssertEqual(numbers.next(after: 2_000, sensorUID: uid, unlockCode: 42, at: at(5)), .number(2_402))
+            XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 2_402, "for the Watch")
+            // The app starts again and only has the number from its settings.
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 2_402, sensorUID: uid, unlockCode: 42, at: at(6)), .number(2_404))
+            try setWritable(true, directory)
+            XCTAssertEqual(numbers.next(after: 2_402, sensorUID: uid, unlockCode: 42, at: at(6)), .number(2_404))
+            XCTAssertEqual(Auto.PhoneNumbers(directory: directory).highestNumber(sensorUID: uid, unlockCode: 42), 2_404)
         }
     }
 
@@ -1013,13 +1016,13 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
-    func testAStockNumberOfASensorOfTheModeIsSavedBeforeItIsUsed() throws {
+    func testANumberWithoutTheSensorsAgeIsRememberedAlsoWhenItCannotBeSaved() throws {
         try withNumbers { directory, numbers in
             XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 20))
             try setWritable(false, directory)
-            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .refused(.storage))
-            try setWritable(true, directory)
             XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(22))
+            try setWritable(true, directory)
+            XCTAssertEqual(numbers.next(after: 20, sensorUID: uid, unlockCode: 42, at: start), .number(24))
         }
     }
 
