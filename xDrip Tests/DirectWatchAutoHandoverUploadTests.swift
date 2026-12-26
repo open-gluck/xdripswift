@@ -1456,6 +1456,34 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    /// Two live readings arrive late and together. The alerts use the newest visible one, which must be the current one.
+    func testAnOlderLiveReadingDoesNotHideTheCurrentOne() async throws {
+        for useFiveMinutes in [true, false] {
+            for currentArrivesFirst in [true, false] {
+                for (older, current) in [(85.0, 55.0), (55, 85)] {
+                    try startOver()
+                    defaults.useFiveMinuteReadings = useFiveMinutes
+                    ownRow(9)
+                    XCTAssertTrue(core.saveChangesSynchronously())
+                    let batch = [(1.0, current), (4, older)].map { minutes, mgDl in
+                        DirectWatchBgReading(id: "test-\(minutes)", physicalSensorSessionId: "session", timeStamp: minutesAgo(minutes), mgDl: mgDl,
+                                             overlapWindow: 30, watchCollectedAt: minutesAgo(minutes), isAutomatic: true)
+                    }
+                    if currentArrivesFirst { XCTAssertEqual(importOnPhone([batch[0]]).count, 1) }
+                    XCTAssertEqual(importOnPhone(batch).count, 2)
+                    let visible = rows().filter { !$0.isSuppressedByFiveMinuteCadence }.sorted { $0.timeStamp > $1.timeStamp }
+                    XCTAssertEqual(minutes(visible.map(\.timeStamp)), useFiveMinutes ? [1, 9] : [1, 4, 9], "\(currentArrivesFirst)")
+                    XCTAssertEqual(visible.first?.finalValue, current)
+                    try await phoneUploads()
+                    guard useFiveMinutes else { continue }
+                    let uploaded = StubServer.nightscout.first { $0.key == minutesAgo(1) }?.value.json["sgv"] as? Int
+                    XCTAssertEqual(uploaded, Int(current))
+                    XCTAssertFalse(minutes(StubServer.nightscout.keys).contains(4))
+                }
+            }
+        }
+    }
+
     /// More readings are waiting than fit in one batch. The recovered ones are older than the live one, and must not arrive before it.
     func testTheLiveReadingIsInTheFirstOfSeveralBatches() async throws {
         for (recovered, live) in [(85.0, 55.0), (55, 85)] {

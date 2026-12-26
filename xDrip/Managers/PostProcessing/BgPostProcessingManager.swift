@@ -1092,14 +1092,17 @@ class BgPostProcessingManager {
 
     /// Readings of the Watch can arrive after the automatic processing has passed their time. The new ones then follow the
     /// five-minute setting here, and what was stored before stays as it is.
-    static func hideExtraReadings(_ new: [BgReading], among stored: [BgReading], defaults: UserDefaults = .standard) {
+    static func hideExtraReadings(_ new: [BgReading], among stored: [BgReading], defaults: UserDefaults = .standard, now: Date = Date()) {
         guard defaults.useFiveMinuteReadings else { return }
         let start = defaults.fiveMinuteReadingsStartTimeStamp ?? defaults.postProcessingStartTimeStamp ?? .distantPast
         let spacing = ConstantsBgSmoothing.fiveMinuteCadenceMinimumTimeBetweenReadingsInMinutes * 60
         var visible = stored.filter { !new.contains($0) && !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp)
-        // The live ones first. Otherwise a recovered one could hide the current one, and the alerts would use its value.
+        // The current one first, and the live ones before the recovered ones. Otherwise the alerts would use an older value.
         func isLive(_ reading: BgReading) -> Bool { reading.watchCollectedLive?.boolValue == true }
-        for reading in new.sorted(by: { isLive($0) == isLive($1) ? $0.timeStamp < $1.timeStamp : isLive($0) }) where reading.timeStamp >= start {
+        let current = new.filter { isLive($0) && now.timeIntervalSince($0.timeStamp) <= ConstantsDirectWatch.readingDelayedAfter }
+            .max { $0.timeStamp < $1.timeStamp }
+        func rank(_ reading: BgReading) -> Int { reading === current ? 0 : isLive(reading) ? 1 : 2 }
+        for reading in new.sorted(by: { (rank($0), $0.timeStamp) < (rank($1), $1.timeStamp) }) where reading.timeStamp >= start {
             if visible.contains(where: { abs($0.timeIntervalSince(reading.timeStamp)) < spacing }) {
                 reading.isSuppressedByFiveMinuteCadence = true
             } else {
