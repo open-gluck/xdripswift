@@ -641,6 +641,21 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(log().contains("can't be read yet"))
     }
 
+    /// The readings are the first ones to ask for the state after it can be read again.
+    func testReadingsAreAcceptedAsSoonAsTheStateCanBeRead() throws {
+        phone().setOn(true)
+        now = at(10)
+        let url = directory.appendingPathComponent("direct-watch-auto-phone.json")
+        try setReadable(false, url)
+        let relaunched = phone()
+        relaunched.readSensorTime = { _ in (.distantPast, nil) }
+        let reading = DirectWatchBgReading(id: profile().readingIDPrefix + "5005", physicalSensorSessionId: profile().physicalSensorSessionId, timeStamp: at(5), mgDl: 100,
+                                           overlapWindow: 30, watchCollectedAt: at(5), isAutomatic: true)
+        XCTAssertNil(relaunched.sort([reading], activeSensorID: "session").active)
+        try setReadable(true, url)
+        XCTAssertEqual(relaunched.sort([reading], activeSensorID: "session").active?.readings, [reading])
+    }
+
     func testTheWholeStateOfTheIPhoneSurvivesARelaunch() throws {
         let first = phone()
         first.setOn(true)
