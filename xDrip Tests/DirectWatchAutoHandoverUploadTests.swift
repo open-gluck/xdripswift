@@ -1129,6 +1129,23 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(15)...minutesAgo(14)).contains($0.timeStamp) }, stored: [rows[14], rows[15]]), [15], "only the changed value")
         XCTAssertFalse(waiting().contains(rows[14].id))
     }
+
+    /// The iPhone recovers readings and sends some of them to Dexcom Share. Then a manual handover delivers the Watch's live copies.
+    func testRecoveredReadingsAreSentOnceAndTheOthersAsBefore() async throws {
+        defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(60)
+        let stored = [30.0, 28, 20].map { ownRow($0, isLive: false) }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        let sent = minutes(StubServer.share)
+        XCTAssertEqual(sent.count, 2)
+        for row in stored {
+            row.valueIsFromWatch = true
+            row.watchReceivedAt = now
+        }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.sharePosts.flatMap { $0 }), [20, 28, 30], "each one once, also the one that was left out")
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom

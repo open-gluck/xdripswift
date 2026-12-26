@@ -99,11 +99,6 @@ struct DexcomShareBackfillReading {
         }
     }
 
-    /// Whether a reading could later be taken for one that was never sent.
-    nonisolated static func needsReceipt(_ reading: BgReading) -> Bool {
-        reading.valueIsFromWatch || reading.phoneCollectedLive?.boolValue == false
-    }
-
     // MARK: - Initializers
 
     convenience init(bgReadingsAccessor: BgReadingsAccessor, state: DexcomShareUploadState? = nil, messageHandler: ((String, String) -> Void)?) {
@@ -153,10 +148,11 @@ struct DexcomShareBackfillReading {
                 timeStampLastProcessedBgReading: fromDate
             )
             guard let latest = readings.first else { return nil }
-            // Keep the normal cadence decision for rows already considered by the forward upload. Also for readings that the
-            // iPhone recovered: when the Watch delivers its live copy later, they become Watch readings.
+            // A recovered reading that is sent here becomes a Watch reading when the Watch delivers its live copy later.
+            let recovered = Set(readings.filter { $0.phoneCollectedLive?.boolValue == false }.map(\.timeStamp))
+            // Keep the normal cadence decision for rows already considered by the forward upload.
             let evaluated = eligibleReadings.compactMap { reading in
-                Self.needsReceipt(reading) && reading.timeStamp <= latest.timeStamp
+                (reading.valueIsFromWatch || canUploadBehindCursor(reading) || recovered.contains(reading.timeStamp)) && reading.timeStamp <= latest.timeStamp
                     ? reading.timeStamp : nil
             }
             return DexcomShareUploadBatch(readings: readings.map { payload(for: $0) },

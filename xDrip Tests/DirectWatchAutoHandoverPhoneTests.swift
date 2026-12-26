@@ -908,19 +908,6 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(stored.map(\.isSuppressedByFiveMinuteCadence), [false, true, false])
     }
 
-    /// The iPhone recovers a reading and sends it to Dexcom Share. Then the Watch delivers its live copy.
-    func testARecoveredReadingIsRememberedByDexcomShare() throws {
-        let context = try makeContext()
-        let row = BgReading(timeStamp: at(1), sensor: nil, calibration: nil, rawData: 100, deviceName: nil, nsManagedObjectContext: context)
-        row.phoneCollectedLive = false
-        XCTAssertTrue(DexcomShareUploadManager.needsReceipt(row))
-        row.recordWatchCollection(at: at(2), allowsSharedCollection: false)
-        XCTAssertTrue(row.valueIsFromWatch, "the upload behind the last one would take it")
-        row.valueIsFromWatch = false
-        row.phoneCollectedLive = true
-        XCTAssertFalse(DexcomShareUploadManager.needsReceipt(row), "a live reading of the iPhone stays its own")
-    }
-
     private func makeContext() throws -> NSManagedObjectContext {
         let model = try XCTUnwrap(NSManagedObjectModel.mergedModel(from: [Bundle(for: BgReading.self)]))
         let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
