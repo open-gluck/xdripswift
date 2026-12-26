@@ -820,6 +820,24 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         }
     }
 
+    /// The sensor answers, but never with a usable value. If it also became silent, nothing would wake the app.
+    func testAFrameWithoutAReadingDoesNotProveALink() throws {
+        let controller = try started()
+        for minute in 1...3 {
+            connect(Double(minute))
+            send(.frameFinished, Double(minute))
+            controller.background()
+            XCTAssertEqual(radio.disconnects, minute)
+            drop(Double(minute))
+        }
+        XCTAssertEqual(radio.requests, [0, 0, 0, 600], "a pause, and not a connection every minute")
+        connect(13)
+        frame(13)
+        send(.frameFinished, 14)
+        controller.background()
+        XCTAssertEqual(radio.disconnects, 3, "a link that gave a reading stays")
+    }
+
     /// The wrist goes down just after a connection. The first reading comes some seconds later, or never.
     func testANewLinkGetsTimeForItsFirstReading() async throws {
         for (sends, isCancelled) in [(true, false), (false, false), (false, true)] {

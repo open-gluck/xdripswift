@@ -89,8 +89,8 @@ extension DirectWatchAutoHandover {
         var wasRefused = false
         var sentNumber: Auto.SentNumber?
         var lastFrameAt: Date?
-        /// Also true for a link from before a relaunch that has not sent anything since.
-        var isUnproven: Bool { lastFrameAt == nil }
+        /// Also true for a link from before a relaunch that has not sent a reading since. A frame without a usable value proves nothing.
+        var isUnproven: Bool { !hasReading }
         var awaitsFirstReading: Bool { !isAdopted && lastFrameAt == nil }
     }
 
