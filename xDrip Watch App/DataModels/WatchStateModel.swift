@@ -1222,6 +1222,14 @@ extension WatchStateModel: WCSessionDelegate {
                     self.discardSupersededHandoff()
                     self.objectWillChange.send()
                 }
+                if case .started? = receipt, let start = self.directWatchCollector.pendingStart(of: request.id) {
+                    Task { @MainActor in
+                        let isStarted = await start.value
+                        self.directWatchCollector.log("\(diagnostic), acknowledged=\(isStarted), after the automatic handover")
+                        replyHandler(request.reply(after: isStarted ? receipt : nil))
+                    }
+                    return
+                }
                 self.directWatchCollector.log("\(diagnostic), acknowledged=\(receipt != nil)")
                 replyHandler(request.reply(after: receipt))
             } else if message["directWatchRequestLogs"] as? Bool == true,

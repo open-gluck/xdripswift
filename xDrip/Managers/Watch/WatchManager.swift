@@ -428,7 +428,6 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
 
     @MainActor private func publishDirectWatchConfiguration() {
         guard session.activationState == .activated else { return }
-        autoHandover.refresh()
         let activeSensor = sensorsAccessor.fetchActiveSensor()
         let libreStandbyGeneration = singleLink.confirmedStandbyGeneration(activeSensorID: activeSensor?.id)?.uuidString ?? ""
         if lastPublishedLibreStandbyGeneration != libreStandbyGeneration {
@@ -472,6 +471,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         ) {
         case .refresh(let change):
             DirectWatchSettings.saveSetup(change)
+            autoHandover.refresh()
             return
         case .publish(let availableConfiguration, let hasSetup, let availabilityChanged):
             configuration = availableConfiguration
@@ -484,6 +484,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             // override a newer ready configuration received through another WCSession channel.
             DirectWatchSettings.advanceRevision()
         }
+        // Its settings need the final revision. The Watch would refuse them after the general ones below.
+        autoHandover.refresh()
         UserDefaults.standard.set(unavailableReason, forKey: DirectWatchSettings.unavailableReasonKey)
         if advanceAvailabilityRevision {
             NotificationCenter.default.post(name: DirectWatchSettings.statusChanged, object: nil)

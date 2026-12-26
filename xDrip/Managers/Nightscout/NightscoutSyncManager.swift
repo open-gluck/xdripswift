@@ -575,12 +575,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
             // Wait for Nightscout to acknowledge a newer direct upload before changing its current reading.
             await self.deleteBgReadingEntriesAtNightscout(timeStamps: deletions)
-            let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
             let scheduleAllowsWrites = self.historicalBgUploadScheduleAllowsWrites
-            // Nightscout has these already, although the iPhone's own uploads are older.
-            let sentLater = Set(self.bgReadingsAccessor.automaticReadingsInNightscout(since: max(latestUploaded, self.earliestAutomaticReading)).map(\.timeStamp))
-            let eligible = self.pendingHistoricalBgReplacements.values
-                .filter { ($0.timeStamp < latestUploaded || sentLater.contains($0.timeStamp)) && (!$0.obeysUploadSchedule || scheduleAllowsWrites) }
+            let eligible = self.replacementsOfUploadedReadings()
+                .filter { !$0.obeysUploadSchedule || scheduleAllowsWrites }
                 .sorted { $0.timeStamp < $1.timeStamp }
             if await self.uploadBgReadingsReplacementChunksToNightscout(bgReadings: eligible, destination: destination),
                self.pendingHistoricalBgDestination == destination, self.bgUploadDestination == destination {
@@ -609,6 +606,14 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
     }
     
+    private func replacementsOfUploadedReadings() -> [BgReadingReplacementPayload] {
+        guard !pendingHistoricalBgReplacements.isEmpty else { return [] }
+        let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
+        // Nightscout has these already, although the iPhone's own uploads are older.
+        let sentLater = Set(bgReadingsAccessor.automaticReadingsInNightscout(since: max(latestUploaded, earliestAutomaticReading)).map(\.timeStamp))
+        return pendingHistoricalBgReplacements.values.filter { $0.timeStamp < latestUploaded || sentLater.contains($0.timeStamp) }
+    }
+
     // MARK: - overriden functions
     
     /// when one of the observed settings get changed, possible actions to take
@@ -1639,9 +1644,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         uploadAutomaticReadings()
 
         // Retry corrections even when there are no new readings left to upload.
-        let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
-        if bgReadingsReplacementTask == nil,
-           pendingHistoricalBgReplacements.keys.contains(where: { $0 < latestUploaded }) {
+        if bgReadingsReplacementTask == nil, !replacementsOfUploadedReadings().isEmpty {
             enqueueBgReadingReplacements([])
         }
 
@@ -1731,6 +1734,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     
     private var earliestAutomaticReading: Date { Date(timeIntervalSinceNow: -ConstantsNightscout.maxBgReadingsDaysToUpload) }
 
+    /// Before an import, also while nothing may be sent: what arrives belongs to this address. False when that isn't certain now.
+    func checkAutomaticDestination() -> Bool {
+        bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
+                                           lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, beforeImport: true) != nil
+    }
+
     /// Readings of an automatic handover that the Watch didn't send. The normal upload skips them, so its cursor says nothing about them.
     func uploadAutomaticReadings() {
         guard automaticReadingsTask == nil, UserDefaults.standard.nightscoutUrl != nil,
@@ -1745,7 +1754,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// Returns false when there is nothing left to do now.
     @MainActor private func uploadNextAutomaticReadings() async -> Bool {
         // Also while nothing may be sent, so that a later change of the address is noticed.
-        bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
+        _ = bgReadingsAccessor.checkedReadings(for: .nightscout, destination: bgUploadDestination, since: earliestAutomaticReading,
                                            lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading)
         // A rebuilt history first deletes what it no longer shows.
         _ = await bgReadingsReplacementTask?.result

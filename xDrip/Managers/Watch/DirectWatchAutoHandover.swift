@@ -13,7 +13,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 18
+    static let version = 19
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -624,6 +624,9 @@ enum DirectWatchAutoHandover {
         case tooSoon = "it was asked a short time ago"
         case glucoseIsLow = "glucose is low"
         case noRecentReading = "there is no recent reading"
+
+        /// Without a connection of the iPhone the Watch can see the sensor right now, so its search goes on.
+        var endsSearch: Bool { self == .tooSoon || self == .glucoseIsLow }
     }
 
     /// The iPhone's answer when it doesn't let go of the sensor. Only sent live, like the request.

@@ -52,7 +52,8 @@ public class HealthKitManager: NSObject {
     
     // MARK: - intialization
     
-    init(coreDataManager: CoreDataManager) {
+    /// `isInitialized` replaces the check of the authorization in tests.
+    init(coreDataManager: CoreDataManager, isInitialized: Bool? = nil) {
         // initialize non optional private properties
         self.coreDataManager = coreDataManager
         bgReadingsAccessor = BgReadingsAccessor(coreDataManager: coreDataManager)
@@ -66,7 +67,7 @@ public class HealthKitManager: NSObject {
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.storeReadingsInHealthkit.rawValue, options: .new, context: nil)
 
         // call initializeHealthKit, set healthKitInitialized according to result of initialization
-        healthKitInitialized = initializeHealthKit()
+        healthKitInitialized = isInitialized ?? initializeHealthKit()
 
         NotificationCenter.default.addObserver(self, selector: #selector(storeBgReadings), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(storeBgReadings), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -74,6 +75,8 @@ public class HealthKitManager: NSObject {
         
         // do first store
         storeBgReadings()
+        // The authorization can have come back while the app wasn't running.
+        DispatchQueue.main.async { [weak self] in self?.takeOverRecentWatchReadings() }
     }
     
     // MARK: - private functions
@@ -239,7 +242,8 @@ public class HealthKitManager: NSObject {
 
     /// Those that arrived while it was off can be older than the last one that the normal storage stored.
     func takeOverRecentWatchReadings() {
-        takeOverWatchReadings(bgReadingsAccessor.getBgReadings(from: Date(timeIntervalSinceNow: -7 * 24 * 60 * 60), to: nil, on: coreDataManager.mainManagedObjectContext))
+        guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized else { return }
+        takeOverWatchReadings(bgReadingsAccessor.automaticReadings(since: Date(timeIntervalSinceNow: -7 * 24 * 60 * 60)))
     }
 
     /// Looks at what is stored around them before it chooses. After an error they stay in the pending list.

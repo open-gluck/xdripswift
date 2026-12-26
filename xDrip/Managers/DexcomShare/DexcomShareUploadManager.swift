@@ -50,8 +50,8 @@ struct DexcomShareBackfillReading {
     private let makeBatch: (Date, Date?) -> DexcomShareUploadBatch?
     /// Readings of an automatic handover. The normal upload skips them, so its cursor says nothing about them.
     private var nextAutomaticReading: (_ destination: String, _ earliest: Date) -> DexcomShareBackfillReading? = { _, _ in nil }
-    /// Notices a new account, which has none of them.
-    private var checkAutomaticReadings: (_ destination: String, _ earliest: Date) -> Void = { _, _ in }
+    /// Notices a new account, which has none of them. False when that isn't certain now.
+    private var checkAutomaticReadings: (_ destination: String, _ earliest: Date, _ beforeImport: Bool) -> Bool = { _, _, _ in true }
     private let log = OSLog(subsystem: ConstantsLog.subSystem, category: ConstantsLog.categoryDexcomShareUploadManager)
     private var sessionId: String?
     /// Shared by automatic uploads and manual checks so only one login is in flight.
@@ -173,7 +173,7 @@ struct DexcomShareBackfillReading {
         }
         checkAutomaticReadings = {
             bgReadingsAccessor.checkedReadings(for: .dexcomShare, destination: $0, since: $1,
-                                               lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading)
+                                               lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading, beforeImport: $2) != nil
         }
     }
 
@@ -239,10 +239,16 @@ struct DexcomShareBackfillReading {
         }
     }
 
+    /// Before an import, also while nothing may be sent: what arrives belongs to this account. False when that isn't certain now.
+    func checkAutomaticDestination() -> Bool {
+        reconcileConfiguration()
+        return checkAutomaticReadings(configuration.backfillDestination, Date(timeIntervalSinceNow: -Self.lookback), true)
+    }
+
     func uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: Date?) {
         reconcileConfiguration()
         // Also while nothing may be sent, so that a later change of the account is noticed.
-        checkAutomaticReadings(configuration.backfillDestination, Date(timeIntervalSinceNow: -Self.lookback))
+        _ = checkAutomaticReadings(configuration.backfillDestination, Date(timeIntervalSinceNow: -Self.lookback), false)
         guard canUpload else { return }
         guard uploadTask == nil else {
             needsAnotherUploadPass = true

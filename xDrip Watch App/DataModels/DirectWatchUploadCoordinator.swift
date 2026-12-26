@@ -126,7 +126,9 @@ import Foundation
         cloudUploadEnabled = revision.map { !singleLinkReadyServices(revision: $0).isEmpty } ?? false
     }
 
-    func receiveSingleLinkUploadConfiguration(_ settings: DirectWatchMessages.GrantRequest.Settings, grantSaved: Bool) {
+    /// Returns whether each enabled service has accepted its settings.
+    @discardableResult
+    func receiveSingleLinkUploadConfiguration(_ settings: DirectWatchMessages.GrantRequest.Settings, grantSaved: Bool) -> Bool {
         // Hold both providers while their settings and credentials are saved.
         cloudUploadEnabled = false
         let encoder = JSONEncoder()
@@ -141,11 +143,23 @@ import Foundation
         if let credentials = settings.dexcomShareCredentials {
             payload[DirectWatchUploadSettings.dexcomShareCredentialsKey] = try? encoder.encode(credentials)
         }
-        _ = nightscoutUploader.receiveConfiguration(payload, requirePersistence: true)
-        dexcomShareUploader.receiveConfiguration(payload, requirePersistence: true)
-        guard grantSaved else { return }
+        let nightscoutAccepted = nightscoutUploader.receiveConfiguration(payload, requirePersistence: true)
+        let shareAccepted = dexcomShareUploader.receiveConfiguration(payload, requirePersistence: true)
+        let isAccepted = (nightscoutAccepted || !settings.nightscout.enabled) && (shareAccepted || settings.dexcomShare?.enabled != true)
+        guard grantSaved else { return isAccepted }
         restoreSingleLinkUploads(revision: settings.nightscout.revision)
         if cloudUploadEnabled { retryPendingUploads() }
+        return isAccepted
+    }
+
+    /// The same for the automatic handover. The Watch asks for its settings again until they are accepted.
+    func receiveAutomaticSettings(_ settings: DirectWatchMessages.GrantRequest.Settings, savedRevision: Double?) -> DirectWatchAutoHandoverController.Settings {
+        // Older upload settings are left out. The alerts have their own date.
+        let isCurrent = settings.nightscout.revision >= savedRevision ?? 0
+        let isAccepted = isCurrent && receiveSingleLinkUploadConfiguration(settings, grantSaved: true)
+        return .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment,
+                     uploadRevision: isCurrent ? settings.nightscout.revision : nil, uploadSpacing: settings.uploadSpacing,
+                     isComplete: isAccepted, wasRefused: isCurrent && !isAccepted)
     }
 
     /// Mark ownership for each service only if its queue saved the reading.

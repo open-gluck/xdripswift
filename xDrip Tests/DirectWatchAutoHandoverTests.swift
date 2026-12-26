@@ -956,6 +956,9 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertEqual(Auto.PhoneMessage.decode(message.payload), message)
         XCTAssertEqual(Auto.MeetingRequest.decode(request.payload), request)
         XCTAssertEqual(Auto.MeetingAnswer.decode(answer.payload), answer)
+        // Without a connection of the iPhone, the Watch can find the sensor right now.
+        XCTAssertTrue(Auto.MeetingRefusal.tooSoon.endsSearch && Auto.MeetingRefusal.glucoseIsLow.endsSearch)
+        XCTAssertFalse(Auto.MeetingRefusal.notConnected.endsSearch || Auto.MeetingRefusal.noRecentReading.endsSearch)
         XCTAssertEqual(Auto.WatchReport.decode(report.payload), report)
         let essentials = Auto.EssentialSettings(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil), adjustment: .init(adjustments: []))
         XCTAssertEqual(Auto.EssentialSettings.decode(essentials.payload), essentials)

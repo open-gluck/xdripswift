@@ -538,8 +538,7 @@ extension DirectWatchAutoHandover {
     func sort(_ readings: [DirectWatchBgReading], activeSensorID: String?) -> SortedReadings {
         var sorted = SortedReadings()
         let profiles = savedProfiles
-        // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
-        guard isLoaded(), !profiles.isEmpty else { return sorted }
+        guard isLoaded() else { return sorted }
         for (session, readings) in Dictionary(grouping: readings.filter { $0.isAutomatic == true }, by: \.physicalSensorSessionId) {
             let profile = profiles.first { $0.physicalSensorSessionId == session }
             // The session also names the sensor. That is enough for the history of a sensor whose saved state was lost.
@@ -548,6 +547,8 @@ extension DirectWatchAutoHandover {
             guard profile != nil || sensorID != activeSensorID else { continue }
             let sensor: (start: Date, end: Date?)?
             do { sensor = try readSensorTime(sensorID) } catch { continue }
+            // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
+            if profiles.isEmpty, sensor?.end == nil { continue }
             guard let sensor else {
                 sorted.refused += readings.map(\.id)
                 continue

@@ -1130,6 +1130,134 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertFalse(waiting().contains(rows[14].id))
     }
 
+    /// The authorization came back while the app wasn't running.
+    func testAppleHealthGetsRecentAutomaticReadingsAfterALaunch() async throws {
+        let keys = [UserDefaults.Key.timeStampLatestHealthKitStoreBgReading, .storeReadingsInHealthkit, .storeReadingsInHealthkitAuthorized].map(\.rawValue)
+        let before = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
+        let row = automaticRow(10)
+        _ = ownRow(20)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        defaults.storeReadingsInHealthkit = true
+        defaults.timeStampLatestHealthKitStoreBgReading = now
+        for isInitialized in [false, true] {
+            let manager = HealthKitManager(coreDataManager: core, isInitialized: isInitialized)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), isInitialized ? [row.id] : [])
+            withExtendedLifetime(manager) {}
+        }
+    }
+
+    /// The clock was set back, so two minutes of the sensor have the same time.
+    func testTwoSensorMinutesWithTheSameTimeAreBothSaved() async throws {
+        func reading(_ sensorMinute: Int) -> DirectWatchBgReading {
+            .init(id: "libre2:0102030405060708:\(sensorMinute)", physicalSensorSessionId: "session", timeStamp: minutesAgo(10), mgDl: Double(sensorMinute),
+                  overlapWindow: 30, watchCollectedAt: minutesAgo(10), isAutomatic: true)
+        }
+        for batch in [[reading(100)], [reading(101)], [reading(100), reading(101)]] {
+            XCTAssertEqual(Set(importOnPhone(batch)), Set(batch.map(\.id)))
+        }
+        XCTAssertEqual(rows().map(\.rawData).sorted(), [100, 101])
+        XCTAssertTrue(rows().allSatisfy { !$0.id.contains("0102030405060708") }, "the id is exported")
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [10])
+        XCTAssertEqual(minutes(StubServer.share), [10])
+        // The same for the readings of an earlier sensor.
+        let result = try XCTUnwrap(RootApplicationCoordinator.insertEarlierWatchReadings([101, 102].map(reading), sensorID: sensor.id, deviceName: "test",
+                                                                                          receivedAt: now, context: core.mainManagedObjectContext))
+        XCTAssertEqual(result.inserted.map(\.rawData), [102])
+        XCTAssertEqual(result.rows.map(\.rawData), [101, 102])
+        // Any other row with this time is still the same reading.
+        try startOver()
+        _ = ownRow(10)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertEqual(importOnPhone([reading(100)]).count, 1)
+        XCTAssertEqual(rows().count, 1)
+        try await settle()
+    }
+
+    /// The iPhone sends newer general settings first. Then the automatic ones are too old, and a service can also fail to save them.
+    func testSettingsAreOnlyCompleteWhenTheServicesAcceptedThem() throws {
+        func settings() -> DirectWatchMessages.GrantRequest.Settings {
+            DirectWatchSettings.advanceRevision()
+            return DirectWatchSingleLinkPhoneCoordinator.makeSettings(alerts: .init(isMgDl: true, urgentLowSchedule: nil, lowSchedule: nil),
+                                                                      phoneSyncDisabled: false, watchCollectionAdjustment: nil)
+        }
+        let old = settings()
+        _ = watch.receiveSingleLinkUploadConfiguration(settings(), grantSaved: true)
+        var received = watch.receiveAutomaticSettings(old, savedRevision: nil)
+        XCTAssertFalse(received.isComplete)
+        XCTAssertTrue(received.wasRefused)
+        let next = settings()
+        received = watch.receiveAutomaticSettings(next, savedRevision: old.nightscout.revision)
+        XCTAssertTrue(received.isComplete && !received.wasRefused)
+        XCTAssertEqual(received.uploadRevision, next.nightscout.revision)
+        XCTAssertFalse(watch.receiveAutomaticSettings(old, savedRevision: next.nightscout.revision).wasRefused, "older ones are only left out")
+        for service in DirectWatchUploadService.allCases where [.nightscout, .dexcomShare].contains(service) {
+            let whole = settings()
+            let broken = DirectWatchMessages.GrantRequest.Settings(
+                alerts: whole.alerts, nightscout: whole.nightscout, credentials: service == .nightscout ? nil : whole.credentials,
+                phoneSyncDisabled: false, dexcomShare: whole.dexcomShare,
+                dexcomShareCredentials: service == .dexcomShare ? nil : whole.dexcomShareCredentials, watchCollectionAdjustment: nil)
+            XCTAssertTrue(watch.receiveAutomaticSettings(broken, savedRevision: nil).wasRefused, "\(service)")
+            XCTAssertTrue(watch.receiveAutomaticSettings(settings(), savedRevision: nil).isComplete)
+        }
+        // A service that is off has nothing to accept.
+        defaults.uploadReadingstoDexcomShare = false
+        XCTAssertTrue(watch.receiveAutomaticSettings(settings(), savedRevision: nil).isComplete)
+    }
+
+    /// The first readings arrive while the iPhone can't upload. What the Watch sent belongs to the address of that time.
+    func testTheAddressIsKnownBeforeTheFirstReadings() async throws {
+        for isEarlierSensor in [false, true] {
+            try startOver()
+            defaults.nightscoutUrl = "https://first.invalid"
+            sendSettings()
+            for minute in [20.0, 10] { collect(minute) }
+            try await watchUploads()
+            assertServer([10, 20])
+            defaults.nightscoutAPIKey = nil
+            if isEarlierSensor {
+                let phoneMode = DirectWatchAutoHandoverPhone(directory: directory.appendingPathComponent("phone"), numbers: .init(directory: directory))
+                phoneMode.readSensorTime = { [unowned self] in $0 == self.sensor.id ? (self.sensor.startDate, self.now) : nil }
+                phone = RootApplicationCoordinator(importingWith: core, activeSensor: nil, nightscout: nightscout, dexcomShare: share,
+                                                   postProcessing: BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout,
+                                                                                           healthKitManager: nil, readSavedWatchCollectionHandover: { nil }))
+                let prefix = "libre2:0102030405060708:"
+                let earlier = [20.0, 10].map {
+                    DirectWatchBgReading(id: prefix + "\(100 - Int($0))", physicalSensorSessionId: prefix + sensor.id, timeStamp: minutesAgo($0), mgDl: 100,
+                                         overlapWindow: 30, watchCollectedAt: minutesAgo($0), watchNightscoutOwned: true, watchDexcomShareOwned: true, isAutomatic: true)
+                }
+                XCTAssertEqual(phone.importEarlierSensorReadings(earlier, autoHandover: phoneMode).saved.count, 2)
+            } else {
+                XCTAssertEqual(importOnPhone(readings.map { watch.forPhone($0) }).count, 2)
+            }
+            XCTAssertTrue(rows().allSatisfy(\.watchNightscoutOwned))
+            StubServer.forget()
+            defaults.nightscoutUrl = "https://second.invalid"
+            defaults.nightscoutAPIKey = "test"
+            try await phoneUploads()
+            XCTAssertEqual(StubServer.nightscoutHosts, ["second.invalid"], "earlier: \(isEarlierSensor)")
+            XCTAssertEqual(StubServer.nightscoutPosts.flatMap { $0 }.count, 2)
+        }
+    }
+
+    /// The app can end after any save. Then no reading may stay visible that should be hidden.
+    func testNoSaveHasReadingsThatAreHiddenLater() async throws {
+        defaults.useFiveMinuteReadings = true
+        StubServer.mode = .down
+        for minute in stride(from: 20.0, through: 1, by: -1) { collect(minute) }
+        var saved: [Int] = []
+        let observer = NotificationCenter.default.addObserver(forName: .NSManagedObjectContextDidSave, object: core.mainManagedObjectContext, queue: nil) { [unowned self] _ in
+            saved.append(self.rows().filter { !$0.isSuppressedByFiveMinuteCadence }.count)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        XCTAssertEqual(importOnPhone(readings.map { watch.forPhone($0) }).count, 20)
+        XCTAssertFalse(saved.isEmpty)
+        XCTAssertEqual(Set(saved), [4], "\(saved)")
+        try await settle()
+    }
+
     /// The iPhone recovers readings and sends some of them to Dexcom Share. Then a manual handover delivers the Watch's live copies.
     func testRecoveredReadingsAreSentOnceAndTheOthersAsBefore() async throws {
         defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(60)
@@ -1145,6 +1273,28 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(core.saveChangesSynchronously())
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.sharePosts.flatMap { $0 }), [20, 28, 30], "each one once, also the one that was left out")
+    }
+
+    /// Nightscout has it from the Watch, and the iPhone's own last upload is older.
+    func testAFailedCorrectionIsTriedAgain() async throws {
+        collect(10)
+        try await watchUploads()
+        try await syncAll()
+        let row = try XCTUnwrap(rows().first)
+        row.watchAdjustedValue = 100
+        row.adjustedValue = 150
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.mode = .down
+        nightscout.replaceBgReadingsInNightscout(bgReadings: [row])
+        try await settle()
+        StubServer.mode = .up
+        func values() -> [Int] { StubServer.nightscout.values.compactMap { ($0.json["sgv"] as? NSNumber)?.intValue } }
+        XCTAssertEqual(values(), [100])
+        try await phoneUploads()
+        XCTAssertEqual(values(), [150])
+        let posts = StubServer.nightscoutPosts.count
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.nightscoutPosts.count, posts)
     }
 }
 

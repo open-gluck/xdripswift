@@ -77,6 +77,8 @@ extension DirectWatchAutoHandover {
         var uploadSpacing: DirectWatchUploadSpacing?
         /// False for only the alerts and the adjustment.
         var isComplete = true
+        /// An upload service didn't accept its part, for example because the Keychain failed.
+        var wasRefused = false
     }
 
     private struct Connection {
@@ -252,6 +254,31 @@ extension DirectWatchAutoHandover {
         write("still cancelling, the other collection starts now")
     }
 
+    /// Starts another collection of this Watch once this radio is gone. Until its request is submitted, nothing would wake the app
+    /// again, so the app stays awake. `attempt` returns nil while it can't start yet, and false when it isn't wanted any more.
+    func startOther(_ attempt: @escaping @MainActor () -> Bool?) async -> Bool {
+        await withCheckedContinuation { continuation in
+            beforeSuspension { [self] in
+                await waitUntilStopped()
+                // When the time is over, the wait above ends early.
+                var result = Task.isCancelled && isStopping ? nil : attempt()
+                while result == nil, !Task.isCancelled {
+                    await sleep(0.2)
+                    result = attempt()
+                }
+                // Bluetooth has to come up and take the request.
+                if result == true { await sleep(1) }
+                continuation.resume(returning: result == true)
+                guard result == nil else { return }
+                // No time is left. It goes on when the app runs again.
+                Task {
+                    await waitUntilStopped()
+                    while attempt() == nil { await sleep(0.2) }
+                }
+            }
+        }
+    }
+
     // MARK: - Messages from the iPhone
 
     /// Settings of an older message must not replace newer ones, also when it arrives later.
@@ -270,7 +297,7 @@ extension DirectWatchAutoHandover {
         retryLoading()
         let now = now()
         let mode = message.mode
-        let settings = settings.flatMap { acceptsSettings(of: message, isComplete: $0.isComplete) ? $0 : nil }
+        let settings = settings.flatMap { acceptsSettings(of: message, isComplete: $0.isComplete || $0.wasRefused) ? $0 : nil }
         guard isAllowed || !mode.isEnabled else {
             return write("message ignored, another Watch collection is set up")
         }
@@ -347,7 +374,7 @@ extension DirectWatchAutoHandover {
         }
         next.uploadRevision = settings.uploadRevision ?? next.uploadRevision
         next.uploadSpacing = settings.uploadSpacing ?? next.uploadSpacing
-        if settings.isComplete { next.settingsAt = message.sentAt }
+        if settings.isComplete { next.settingsAt = message.sentAt } else if settings.wasRefused { next.settingsAt = nil }
         return next
     }
 

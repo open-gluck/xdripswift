@@ -26,7 +26,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         func checkConnection() { checks += 1 }
         func requestConnection(startDelay: Int) { requests.append(startDelay) }
         func disconnect() { disconnects += 1; onDisconnect() }
-        func end() async { ends += 1 }
+        var onEnd: () async -> Void = {}
+        func end() async { await onEnd(); ends += 1 }
     }
 
     private let start = Date(timeIntervalSince1970: 1_700_000_000)
@@ -994,6 +995,45 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertFalse(relaunched.holdsBackOtherRadio)
     }
 
+    /// The manual collection starts, and its answer is given, only after the automatic radio is gone, and the app stays awake for it.
+    func testAnotherCollectionStartsWhileTheAppIsKeptAwake() async throws {
+        for hasTime in [true, false] {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let controller = try started()
+            var events: [String] = []
+            controller.beforeSuspension = { work in
+                events.append("awake")
+                let task = Task { await work(); events.append("may sleep") }
+                if !hasTime { task.cancel() }
+            }
+            controller.sleep = {
+                if $0 == 1 { events.append("submitting") }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            radio.onEnd = { try? await Task.sleep(for: .milliseconds(50)) }
+            controller.turnOff("manual collection started")
+            XCTAssertTrue(controller.isStopping)
+            var attempts = 0
+            let isStarted = await controller.startOther {
+                attempts += 1
+                // The numbers can't be read at first.
+                XCTAssertFalse(controller.isStopping, "two radios at once")
+                guard attempts > 2 else { return nil }
+                events.append("started")
+                return true
+            }
+            events.append("answered")
+            XCTAssertEqual(isStarted, hasTime)
+            for _ in 0..<100 where !events.contains("started") || !events.contains("may sleep") { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(events.first, "awake")
+            XCTAssertEqual(radio.ends, 1)
+            XCTAssertEqual(events.filter { $0 == "started" }.count, 1, "also when the time was over")
+            if hasTime { XCTAssertEqual(events.filter { $0 != "may sleep" }, ["awake", "started", "submitting", "answered"]) }
+            let isWanted = await controller.startOther { false }
+            XCTAssertFalse(isWanted)
+        }
+    }
+
     func testWithoutTheSensorsAgeTheWatchIsNotReady() throws {
         let mode = try record().mode
         let controller = controller()
@@ -1154,6 +1194,19 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertNil(controller.saved?.adjustment)
         XCTAssertEqual(controller.report()?.needsSettings, true)
         XCTAssertFalse(controller.acceptsSettings(of: message(mode, measuredAt: at(11))), "the previous sensor")
+    }
+
+    func testTheWatchAsksAgainForSettingsThatAServiceRefused() throws {
+        let controller = controller()
+        let mode = try record().mode
+        now = at(10)
+        receive(message(mode, measuredAt: at(9)), by: controller, settings: .init(alerts: Self.alerts, uploadRevision: 7), knownPeripheralID: UUID())
+        XCTAssertNil(controller.report()?.needsSettings)
+        receive(message(mode, measuredAt: at(10)), by: controller,
+                settings: .init(alerts: Self.alerts, uploadRevision: 8, isComplete: false, wasRefused: true))
+        XCTAssertEqual(controller.report()?.needsSettings, true)
+        receive(message(mode, measuredAt: at(10)), by: controller, settings: .init(alerts: Self.alerts, uploadRevision: 8))
+        XCTAssertNil(controller.report()?.needsSettings)
     }
 
     func testTheMissedReadingAlertCountsFromTheLastWatchReadingUntilTheIPhoneHasANewerOne() throws {

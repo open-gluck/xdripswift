@@ -73,14 +73,14 @@ class BgReadingsAccessor: ObservableObject {
 
     /// The flags belong to one address or account. When there is another one, it gets the readings, too. Returns the rows and the
     /// iPhone's own uploads that this destination has, or nil when that is not certain now.
-    @discardableResult
+    /// `beforeImport`: the first readings are about to arrive.
     func checkedReadings(for service: DirectWatchUploadService, destination: String, since earliest: Date,
-                         lastUpload: Date?) -> (rows: [BgReading], uploads: [DateInterval])? {
+                         lastUpload: Date?, beforeImport: Bool = false) -> (rows: [BgReading], uploads: [DateInterval])? {
         let defaults = UserDefaults.standard
         let key = Self.stateKey(of: service)
         guard let rows = try? automaticOrSentReadings(since: earliest) else { return nil }
         let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) }
-        guard saved != nil || rows.contains(where: \.isAutomaticWatchReading) else { return ([], []) }
+        guard saved != nil || beforeImport || rows.contains(where: \.isAutomaticWatchReading) else { return ([], []) }
         let digest = destination.sha256()
         var state = saved ?? .init(destination: digest)
         if state.destination != digest {
@@ -98,7 +98,11 @@ class BgReadingsAccessor: ObservableObject {
     }
 
     func automaticReadingsInNightscout(since earliest: Date) -> [BgReading] {
-        ((try? automaticOrSentReadings(since: earliest)) ?? []).filter { $0.isAutomaticWatchReading && $0.watchNightscoutOwned }
+        automaticReadings(since: earliest).filter(\.watchNightscoutOwned)
+    }
+
+    func automaticReadings(since earliest: Date) -> [BgReading] {
+        ((try? automaticOrSentReadings(since: earliest)) ?? []).filter(\.isAutomaticWatchReading)
     }
 
     private func automaticOrSentReadings(since earliest: Date) throws -> [BgReading] {

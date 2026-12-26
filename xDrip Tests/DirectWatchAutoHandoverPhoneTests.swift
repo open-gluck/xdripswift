@@ -805,6 +805,23 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(phone.sort([readings[1]], activeSensorID: "session").refused, [readings[1].id])
     }
 
+    /// The saved state was lost and the mode is off. The readings of a sensor that has ended still belong to it.
+    func testReadingsOfAnEndedSensorAreAcceptedWithoutAnyKnownSensor() {
+        let old = profile()
+        let phone = phone()
+        var end: Date? = at(-1)
+        phone.readSensorTime = { $0 == "session" ? (self.at(-5_000), end) : nil }
+        func reading(_ session: String) -> DirectWatchBgReading {
+            .init(id: old.readingIDPrefix + "5003", physicalSensorSessionId: session, timeStamp: at(-3), mgDl: 100, overlapWindow: 30, isAutomatic: true)
+        }
+        let readings = [reading(old.physicalSensorSessionId), reading(old.readingIDPrefix + "gone")]
+        let sorted = phone.sort(readings, activeSensorID: "next")
+        XCTAssertEqual(sorted.earlier.map(\.readings), [[readings[0]]])
+        XCTAssertTrue(sorted.refused.isEmpty)
+        end = nil
+        XCTAssertTrue(phone.sort(readings, activeSensorID: "next").earlier.isEmpty, "it has not ended")
+    }
+
     func testTheRealBluetoothStateIsSent() throws {
         var isOn: Bool? = false
         let phone = phone()

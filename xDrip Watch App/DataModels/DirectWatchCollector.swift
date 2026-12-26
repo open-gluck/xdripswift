@@ -359,6 +359,7 @@ extension DirectWatchSingleLinkRadio {
         }
     }
     private var retiringSingleLinkGrant = false
+    private var startingRadio: Task<Bool, Never>?
     private var singleLinkReset: Task<Bool, Never>?
     private var stalledReconnectCheck: Task<Void, Never>?
     private var recoveringStalledReconnect = false
@@ -1171,22 +1172,28 @@ extension DirectWatchSingleLinkRadio {
             guard var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart == true else { return }
             restart.awaitsStart = nil
             // If this fails, a relaunch starts it again, which does no harm.
-            if saveSingleLinkRestart(restart) { liveSingleLinkGrant?.restart = restart }
+            _ = saveSingleLinkRestart(restart)
+            liveSingleLinkGrant?.restart = restart
         }
         guard autoHandover.isStopping || !radio.canStart else { return start() }
         if var restart = liveSingleLinkGrant?.restart, restart.id == id, restart.awaitsStart != true {
             restart.awaitsStart = true
             if saveSingleLinkRestart(restart) { liveSingleLinkGrant?.restart = restart }
         }
-        Task { [weak self] in
-            await self?.autoHandover.waitUntilStopped()
-            // A return that comes first either ends this grant or fails, and then the radio is still needed.
-            while let self, self.retiringSingleLinkGrant || (self.liveSingleLinkGrant?.radio === radio && !radio.canStart) {
-                try? await Task.sleep(for: .milliseconds(200))
+        startingRadio = Task { [autoHandover] in
+            await autoHandover.startOther { [weak self] in
+                guard let self, let grant = self.liveSingleLinkGrant, grant.id == id, grant.radio === radio else { return false }
+                // A return that comes first either ends this grant or fails, and then the radio is still needed.
+                guard !self.retiringSingleLinkGrant, radio.canStart else { return nil }
+                start()
+                return true
             }
-            guard let self, let grant = self.liveSingleLinkGrant, grant.id == id, grant.radio === radio else { return }
-            start()
         }
+    }
+
+    /// Nil when the manual collection already asks for the sensor. Otherwise the iPhone gets its answer only after that.
+    func pendingStart(of id: DirectWatchPolicyControls.Grant.ID) -> Task<Bool, Never>? {
+        liveSingleLinkGrant?.id == id && liveSingleLinkGrant?.restart.awaitsStart == true ? startingRadio : nil
     }
 
     private var canUseAutoHandover: Bool {
@@ -1279,12 +1286,8 @@ extension DirectWatchSingleLinkRadio {
         if canUseAutoHandover, autoHandover.acceptsSettings(of: message),
            let data = payload[DirectWatchAutoHandover.PhoneMessage.settingsKey] as? Data,
            let settings = try? JSONDecoder().decode(GrantSettings.self, from: data), settings.isValid {
-            // Older upload settings are left out. The alerts have their own date.
-            let isComplete = settings.nightscout.revision >= autoHandover.saved?.uploadRevision ?? 0
-            if isComplete { uploadCoordinator.receiveSingleLinkUploadConfiguration(settings, grantSaved: true) }
-            received = .init(alerts: settings.alerts, adjustment: settings.watchCollectionAdjustment,
-                             uploadRevision: isComplete ? settings.nightscout.revision : nil,
-                             uploadSpacing: settings.uploadSpacing, isComplete: isComplete)
+            received = uploadCoordinator.receiveAutomaticSettings(settings, savedRevision: autoHandover.saved?.uploadRevision)
+            if received?.wasRefused == true { log("Auto handover: the upload settings were not accepted, asking for them again") }
         } else if let essentials = DirectWatchAutoHandover.EssentialSettings.decode(payload) {
             received = .init(alerts: essentials.alerts, adjustment: essentials.adjustment, isComplete: false)
         }
@@ -1328,11 +1331,12 @@ extension DirectWatchSingleLinkRadio {
         }
     }
 
-    /// The iPhone kept the sensor, so this search can't succeed and doesn't count.
+    /// When the iPhone keeps the sensor, this search can't succeed and doesn't count.
     private func receive(_ answer: DirectWatchAutoHandover.MeetingAnswer) {
         guard sensorFinder != nil, answer.generation == searchedGeneration else { return }
-        log("Auto handover: the iPhone keeps the sensor, \(answer.refusal.rawValue)")
+        log("Auto handover: the iPhone doesn't let go of the sensor, \(answer.refusal.rawValue)")
         meetingRefusal = answer.refusal
+        guard answer.refusal.endsSearch else { return }
         hasAskedPhoneToLetGo = false
         sensorFinder?.stop()
     }

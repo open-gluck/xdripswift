@@ -16,6 +16,8 @@ public class GlucoseData {
     var watchCollectedAt: Date?
     var watchNightscoutOwned = false
     var watchDexcomShareOwned = false
+    /// Only for a reading of an automatic handover.
+    var automaticWatchIDPrefix: String?
     #if os(iOS)
     var watchAdjustment: WatchReadingAdjustment?
     #endif

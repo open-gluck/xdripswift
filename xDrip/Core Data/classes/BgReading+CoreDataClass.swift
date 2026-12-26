@@ -9,6 +9,19 @@ public class BgReading: NSManagedObject {
 
     var isAutomaticWatchReading: Bool { id.hasPrefix(Self.automaticWatchIDPrefix) }
 
+    /// Starts the id of the row for this reading. It has the sensor minute, but not the hardware id of the sensor. Nil for others.
+    static func automaticWatchIDPrefix(for reading: DirectWatchBgReading) -> String? {
+        guard reading.isAutomatic == true else { return nil }
+        let minute = reading.id.components(separatedBy: ":").last.flatMap(UInt16.init)
+        return automaticWatchIDPrefix + (minute.map { "\($0):" } ?? "")
+    }
+
+    /// After a change of the clock, two readings can have the same time. False only when both have a sensor minute, and another one.
+    func canBeReading(withIDPrefix prefix: String?) -> Bool {
+        guard let prefix, prefix != Self.automaticWatchIDPrefix, isAutomaticWatchReading, id.components(separatedBy: ":").count > 2 else { return true }
+        return id.hasPrefix(prefix)
+    }
+
     /// Leaves out what is too close to `taken` or to an earlier reading. The result is oldest first.
     static func spaced<Reading>(_ readings: [Reading], by date: KeyPath<Reading, Date>, taken: [Date], minutesApart: Double) -> [Reading] {
         let taken = taken.sorted()
