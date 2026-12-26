@@ -237,6 +237,11 @@ public class HealthKitManager: NSObject {
         retryPendingBgReplacements()
     }
 
+    /// Those that arrived while it was off can be older than the last one that the normal storage stored.
+    func takeOverRecentWatchReadings() {
+        takeOverWatchReadings(bgReadingsAccessor.getBgReadings(from: Date(timeIntervalSinceNow: -7 * 24 * 60 * 60), to: nil, on: coreDataManager.mainManagedObjectContext))
+    }
+
     /// Looks at what is stored around them before it chooses. After an error they stay in the pending list.
     private func storeAutomaticReadings(_ readings: [BgReadingSnapshot], bloodGlucoseType: HKQuantityType, bloodGlucoseUnit: HKUnit) {
         guard let first = readings.map(\.timeStamp).min(), let last = readings.map(\.timeStamp).max() else { return }
@@ -252,7 +257,9 @@ public class HealthKitManager: NSObject {
                     trace("failed query healthkit BG readings around those of the Watch, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, error?.localizedDescription ?? "missing query results")
                     return
                 }
-                let stored = samples.map { (id: $0.metadata?[self.bgReadingIdMetadataKey] as? String ?? "", date: $0.startDate) }
+                let stored = samples.compactMap { $0 as? HKQuantitySample }.map {
+                    (id: $0.metadata?[self.bgReadingIdMetadataKey] as? String ?? "", date: $0.startDate, value: $0.quantity.doubleValue(for: bloodGlucoseUnit))
+                }
                 for reading in self.automaticReadingsToStore(readings, stored: stored) {
                     self.saveBgReadingInHealthKit(bgReading: reading, bloodGlucoseType: bloodGlucoseType, bloodGlucoseUnit: bloodGlucoseUnit, shouldUpdateLatestTimeStamp: false)
                 }
@@ -260,8 +267,10 @@ public class HealthKitManager: NSObject {
         })
     }
 
-    /// The others are too close to a stored or chosen one, and leave the pending list.
-    func automaticReadingsToStore(_ readings: [BgReadingSnapshot], stored: [(id: String, date: Date)]) -> [BgReadingSnapshot] {
+    /// The others are stored already or too close to a stored or chosen one, and leave the pending list.
+    func automaticReadingsToStore(_ readings: [BgReadingSnapshot], stored: [(id: String, date: Date, value: Double)]) -> [BgReadingSnapshot] {
+        // It can be turned off during the query.
+        guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized else { return [] }
         let request = BgReading.fetchRequest()
         request.predicate = NSPredicate(format: "id IN %@ AND isSuppressedByFiveMinuteCadence == NO", stored.map(\.id))
         // The samples of hidden and deleted readings are being removed.
@@ -270,7 +279,9 @@ public class HealthKitManager: NSObject {
         let storedIDs = Set(stored.map(\.id))
         let waiting = readings.filter { pendingHealthKitReplacements[$0.id] != nil && !timeStampsOfBgReadingsCurrentlyBeingSaved.contains($0.timeStamp) }
         // Storing one again only changes its value.
-        let chosen = waiting.filter { storedIDs.contains($0.id) } + BgReading.spaced(
+        let chosen = waiting.filter { reading in
+            stored.contains { $0.id == reading.id && abs($0.value - (pendingHealthKitReplacements[reading.id] ?? 0)) > 0.01 }
+        } + BgReading.spaced(
             waiting.filter { !storedIDs.contains($0.id) }, by: \.timeStamp, taken: stored.map(\.date) + timeStampsOfBgReadingsCurrentlyBeingSaved,
             minutesApart: UserDefaults.standard.storeFrequentReadingsInHealthKit ? 0 : ConstantsHealthKit.minimiumTimeBetweenTwoReadingsInMinutes)
         let leftOut = Set(waiting.map(\.id)).subtracting(chosen.map(\.id))
@@ -338,12 +349,7 @@ public class HealthKitManager: NSObject {
                         
                         // doesn't matter which if the two settings got changed, it's ok to call initialize
                         storeBgReadings()
-                        // Those that arrived while it was off, as far back as the normal storage goes.
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self else { return }
-                            let earliest = max(UserDefaults.standard.timeStampLatestHealthKitStoreBgReading ?? .distantPast, Date(timeIntervalSinceNow: -7 * 24 * 60 * 60))
-                            self.takeOverWatchReadings(self.bgReadingsAccessor.getBgReadings(from: earliest, to: nil, on: self.coreDataManager.mainManagedObjectContext))
-                        }
+                        DispatchQueue.main.async { [weak self] in self?.takeOverRecentWatchReadings() }
                     }
 
                 default:

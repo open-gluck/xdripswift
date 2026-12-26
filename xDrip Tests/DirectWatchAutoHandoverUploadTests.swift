@@ -950,11 +950,11 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let snapshots = accessor.getLatestBgReadingSnapshots(limit: nil, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
             .filter(\.isAutomaticWatchReading)
         func chosen(_ snapshots: [BgReadingSnapshot], stored: [BgReading]) -> [Double] {
-            minutes(manager.automaticReadingsToStore(snapshots, stored: stored.map { ($0.id, $0.timeStamp) }).map(\.timeStamp))
+            minutes(manager.automaticReadingsToStore(snapshots, stored: stored.map { ($0.id, $0.timeStamp, 100) }).map(\.timeStamp))
         }
         // The newest one arrived first and is stored. None of the others may be lost because of it.
-        XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp >= minutesAgo(5) }, stored: [rows[0]]), [0, 5])
-        XCTAssertEqual(waiting(), Set(([0, 5] + (6..<20)).map { rows[$0].id }), "the ones that are too close don't wait any more")
+        XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp >= minutesAgo(5) }, stored: [rows[0]]), [5])
+        XCTAssertEqual(waiting(), Set((5..<20).map { rows[$0].id }), "the stored one and those that are too close don't wait any more")
         rows[10].isSuppressedByFiveMinuteCadence = true
         XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(12)...minutesAgo(8)).contains($0.timeStamp) }, stored: [rows[10]]), [12], "a hidden one is being removed")
         defaults.storeFrequentReadingsInHealthKit = true
@@ -1073,6 +1073,24 @@ private final class StubServer: URLProtocol {
         }
         guard let (status, body) = Self.answer(request, body: data) else {
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+        // It is turned off during the query.
+        let last = snapshots.filter { $0.timeStamp == minutesAgo(14) }
+        for turnOff in [{ self.defaults.storeReadingsInHealthkit = false }, { manager.healthKitInitialized = false }] {
+            turnOff()
+            XCTAssertEqual(chosen(last, stored: []), [])
+            XCTAssertTrue(waiting().contains(rows[14].id))
+            defaults.storeReadingsInHealthkit = true
+            manager.healthKitInitialized = true
+        }
+        // Turned on again: also what is older than the last one of the normal storage. What Apple Health has is not written again.
+        defaults.removeObject(forKey: "pendingHealthKitReplacements")
+        defaults.timeStampLatestHealthKitStoreBgReading = now
+        rows[15].calculatedValue = 120
+        XCTAssertTrue(core.saveChangesSynchronously())
+        manager.takeOverRecentWatchReadings()
+        XCTAssertEqual(waiting(), Set(rows.indices.filter { $0 != 10 }.map { rows[$0].id }))
+        XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(15)...minutesAgo(14)).contains($0.timeStamp) }, stored: [rows[14], rows[15]]), [15], "only the changed value")
+        XCTAssertFalse(waiting().contains(rows[14].id))
             return
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
