@@ -1173,6 +1173,12 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
                            "once, because the user can delete it in Apple Health")
             withExtendedLifetime(manager) {}
         }
+        // After a failed fetch they are still missed. The normal storage tries again.
+        let manager = HealthKitManager(coreDataManager: core, isInitialized: false)
+        manager.takeOverWatchReadings([row])
+        manager.healthKitInitialized = true
+        manager.storeBgReadings()
+        XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), [row.id])
     }
 
     func testAppleHealthGetsAReadingOnceAlsoAfterAFailedSave() async throws {

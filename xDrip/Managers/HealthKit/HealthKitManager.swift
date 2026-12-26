@@ -76,8 +76,6 @@ public class HealthKitManager: NSObject {
         
         // do first store
         storeBgReadings()
-        // The authorization can have come back while the app wasn't running.
-        DispatchQueue.main.async { [weak self] in self?.takeOverMissedWatchReadings() }
     }
     
     // MARK: - private functions
@@ -167,6 +165,7 @@ public class HealthKitManager: NSObject {
             }
         }
 
+        takeOverMissedWatchReadings()
         retryPendingBgReplacements()
     }
 
@@ -249,13 +248,13 @@ public class HealthKitManager: NSObject {
     static let missedWatchReadingsKey = "healthKitMissedWatchReadings"
 
     /// Only what arrived while it was off. Everything else was stored once, and the user can have deleted it in Apple Health.
+    /// After a failed fetch, the next storage tries again.
     func takeOverMissedWatchReadings() {
         guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized,
               let missed = UserDefaults.standard.object(forKey: Self.missedWatchReadingsKey) as? Date,
               let readings = try? bgReadingsAccessor.automaticReadings(since: Date(timeIntervalSinceNow: -7 * 24 * 60 * 60)) else { return }
         takeOverWatchReadings(readings.filter { $0.watchReceivedAt ?? .distantPast >= missed })
         UserDefaults.standard.removeObject(forKey: Self.missedWatchReadingsKey)
-        retryPendingBgReplacements()
     }
 
     /// Looks at what is stored around them before it chooses. After an error they stay in the pending list.
@@ -373,7 +372,6 @@ public class HealthKitManager: NSObject {
                         
                         // doesn't matter which if the two settings got changed, it's ok to call initialize
                         storeBgReadings()
-                        DispatchQueue.main.async { [weak self] in self?.takeOverMissedWatchReadings() }
                     }
 
                 default:
