@@ -421,9 +421,13 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         breakDelays(20)
         XCTAssertEqual(radio.requests, [0, 135, 135, 135, 0])
         connect(21)
-        for minute in stride(from: 21.0, through: 81, by: 4) { frame(minute) }
+        for minute in stride(from: 21.0, through: 137, by: 4) { frame(minute) }
         XCTAssertEqual(radio.disconnects, 1)
         XCTAssertTrue(controller.isHolding)
+        // The iPhone can be back without its news arriving.
+        frame(141)
+        XCTAssertEqual(radio.disconnects, 2)
+        XCTAssertFalse(controller.isHolding)
     }
 
     func testRepeatedFailuresPauseInsteadOfLooping() throws {

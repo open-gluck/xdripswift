@@ -731,7 +731,7 @@ extension DirectWatchAutoHandover {
             connection = nil
             if case .delayed = record.nextRequest(at: now) {
                 write("the delayed request failed\(error)")
-                if record.delayedRequestFailed(at: now) { write("DELAYS OFF: too many failed requests, the Watch keeps the sensor for 24 h") }
+                if record.delayedRequestFailed(at: now) { write("DELAYS OFF: too many failed requests, for 24 h the Watch keeps the sensor longer") }
             } else {
                 record.connectionEndedWithoutReading(at: now)
                 write("connection failed\(error)")

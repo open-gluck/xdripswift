@@ -993,7 +993,10 @@ enum DirectWatchAutoHandover {
                     + "\(news.rawValue)\(age), failed tries \(failedTries), costly returns \(costlyReturns)")
             }
             // An iPhone that can collect gets its chance also without them. After a failed try, the hold is longer.
-            guard news == .ready || !delayIsUnavailable(at: now) else { return decision(false, "delayed requests don't work") }
+            // Without news it gets one now and then, because the news may never arrive.
+            guard news == .ready || !delayIsUnavailable(at: now) || held >= Limits.holdAfterCostlyReturns else {
+                return decision(false, "delayed requests don't work")
+            }
             let isUnhealthy = gap > Limits.maximumGapWhileConnected
             let steps: [TimeInterval]
             switch news {
