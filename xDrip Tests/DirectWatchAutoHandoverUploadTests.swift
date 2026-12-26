@@ -175,14 +175,16 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await settle()
     }
 
-    /// Until nothing was requested for a while.
+    /// Until no request is open and nothing was requested for a while. A slow machine only makes this take longer.
     private func settle() async throws {
         var (last, quiet) = (-1, 0)
         for _ in 0..<600 where quiet < 6 {
             try await Task.sleep(for: .milliseconds(50))
-            quiet = StubServer.requests == last && !watch.isUploading ? quiet + 1 : 0
+            let isWaiting = await URLSession.shared.allTasks.contains { $0.originalRequest.map(StubServer.canInit) == true }
+            quiet = StubServer.requests == last && !isWaiting && !watch.isUploading ? quiet + 1 : 0
             last = StubServer.requests
         }
+        XCTAssertEqual(quiet, 6, "the uploads didn't end")
     }
 
     private func watchUploads() async throws {
