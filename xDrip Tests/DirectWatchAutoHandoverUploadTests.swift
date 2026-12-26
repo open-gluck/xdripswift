@@ -1611,6 +1611,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         for hasEnded in [false, true] {
             try startOver()
             defaults.dexcomShareAccountName = account
+            defaults.timeStampLatestDexcomShareUploadedBgReading = nil
             defaults.nightscoutEnabled = false
             ownRow(20, isLive: false)
             XCTAssertTrue(core.saveChangesSynchronously())

@@ -512,7 +512,8 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertFalse(releases(record, minute + 59))
         XCTAssertTrue(releases(record, minute + 60))
         XCTAssertFalse(record.releaseDecision(at: at(minute + 60), isLow: true).releases)
-        XCTAssertFalse(releases(record, minute + 200), "old news is none")
+        XCTAssertFalse(releases(record, minute + 119), "old news is none")
+        XCTAssertTrue(releases(record, minute + 120), "but the iPhone gets a chance now and then")
         record.release(at: at(minute + 60))
         XCTAssertEqual(record.nextRequest(at: at(minute + 60)), .notBefore(at(minute + 62.25)))
         // After a success it is the shortest one again.
@@ -523,11 +524,12 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         XCTAssertTrue(releases(record, minute + 100))
     }
 
-    func testRepeatedEarlyConnectionsStopReleasesForADay() {
+    func testRepeatedEarlyConnectionsMakeReleasesRareForADay() {
         var record = record()
         let minute = breakDelays(&record)
         XCTAssertTrue(record.delayIsUnavailable(at: at(minute)))
-        XCTAssertFalse(releases(record, minute + 1_439))
+        XCTAssertFalse(releases(record, minute + 119))
+        XCTAssertTrue(releases(record, minute + 120))
         XCTAssertFalse(record.resumeDelaysIfDue(at: at(minute + 1_439)))
         XCTAssertTrue(releases(record, minute + 1_440))
         XCTAssertTrue(record.resumeDelaysIfDue(at: at(minute + 1_440)))
