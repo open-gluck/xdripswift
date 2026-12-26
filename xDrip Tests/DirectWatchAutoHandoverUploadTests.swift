@@ -1172,6 +1172,42 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         }
     }
 
+    func testAppleHealthGetsAReadingOnceAlsoAfterAFailedSave() async throws {
+        let keys = [UserDefaults.Key.timeStampLatestHealthKitStoreBgReading, .storeReadingsInHealthkit, .storeReadingsInHealthkitAuthorized].map(\.rawValue)
+        let before = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { before.forEach { defaults.set($0.1, forKey: $0.0) } }
+        defaults.storeReadingsInHealthkit = true
+        let health = HealthKitManager(coreDataManager: core, isInitialized: true)
+        func waiting() -> [String] { (defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted() }
+        phone = RootApplicationCoordinator(importingWith: core, activeSensor: sensor, nightscout: nightscout, dexcomShare: share,
+                                           postProcessing: BgPostProcessingManager(coreDataManager: core, nightscoutSyncManager: nightscout, healthKitManager: nil,
+                                                                                   readSavedWatchCollectionHandover: { nil }), healthKit: health)
+        collect(40)
+        XCTAssertEqual(importOnPhone(readings).count, 1)
+        let first = try XCTUnwrap(rows().first).id
+        XCTAssertEqual(waiting(), [first])
+        XCTAssertTrue(health.automaticReadingsToStore(accessor.getLatestBgReadingSnapshots(
+            limit: nil, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false), stored: [(first, minutesAgo(40), 100)]).isEmpty)
+        collect(10)
+        let broken = ownRow(30)
+        broken.setPrimitiveValue(nil, forKey: "timeStamp")
+        XCTAssertEqual(importOnPhone(readings), [])
+        let id = try XCTUnwrap(rows().first { $0.isAutomaticWatchReading && $0.id != first }).id
+        XCTAssertEqual(waiting(), [id])
+        health.retryPendingBgReplacements()
+        XCTAssertEqual(waiting(), [id], "it isn't saved yet")
+        core.mainManagedObjectContext.delete(broken)
+        XCTAssertEqual(importOnPhone(readings).count, 2)
+        XCTAssertEqual(waiting(), [id])
+        // Apple Health has it. When the message arrives again, the user can have deleted it there.
+        let snapshots = accessor.getLatestBgReadingSnapshots(limit: nil, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
+        XCTAssertTrue(health.automaticReadingsToStore(snapshots, stored: [(id, minutesAgo(10), 100)]).isEmpty)
+        XCTAssertEqual(waiting(), [])
+        XCTAssertEqual(importOnPhone(readings).count, 2)
+        XCTAssertEqual(waiting(), [])
+        try await settle()
+    }
+
     /// The clock was set back, so two minutes of the sensor have the same time.
     func testTwoSensorMinutesWithTheSameTimeAreBothSaved() async throws {
         func reading(_ sensorMinute: Int) -> DirectWatchBgReading {

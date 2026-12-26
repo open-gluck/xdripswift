@@ -231,7 +231,7 @@ import AppIntents
 
     /// Only what an import of Watch readings needs, without starting the application services.
     init(importingWith coreDataManager: CoreDataManager, activeSensor: Sensor?, nightscout: NightscoutSyncManager,
-         dexcomShare: DexcomShareUploadManager?, postProcessing: BgPostProcessingManager) {
+         dexcomShare: DexcomShareUploadManager?, postProcessing: BgPostProcessingManager, healthKit: HealthKitManager? = nil) {
         super.init()
         self.coreDataManager = coreDataManager
         self.activeSensor = activeSensor
@@ -240,6 +240,7 @@ import AppIntents
         nightscoutSyncManager = nightscout
         dexcomShareUploadManager = dexcomShare
         bgPostProcessingManager = postProcessing
+        healthKitManager = healthKit
     }
 
     // MARK: - SwiftUI Lifecycle
@@ -1167,8 +1168,9 @@ import AppIntents
                                                                        receivedAt: Date(), context: context) else { continue }
                 // The next sensor turns the five-minute setting off. Until then it still applies.
                 BgPostProcessingManager.hideExtraReadings(result.inserted, among: stored)
-                guard coreDataManager.saveChangesSynchronously() else { continue }
                 healthKitManager?.takeOverWatchReadings(result.inserted)
+                guard coreDataManager.saveChangesSynchronously() else { continue }
+                healthKitManager?.retryPendingBgReplacements()
                 nightscoutSyncManager?.uploadAutomaticReadings()
                 saved += result.confirmed
                 guard !result.inserted.isEmpty else { continue }
@@ -1350,8 +1352,7 @@ import AppIntents
             .map { $0.reading }
         // Before the Watch hears that they are saved.
         if hasAutomaticReadings {
-            // Only the new ones. The user can have deleted an earlier one in Apple Health.
-            healthKitManager?.takeOverWatchReadings(stored.filter { !overlap.stored.contains($0) })
+            healthKitManager?.retryPendingBgReplacements()
             nightscoutSyncManager?.uploadAutomaticReadings()
         }
         if !confirmed.isEmpty {
@@ -1590,6 +1591,8 @@ import AppIntents
             if newReadingCreated {
                 let automaticReadings = acceptedReadings.map(\.reading).filter(\.isAutomaticWatchReading)
                 BgPostProcessingManager.hideExtraReadings(automaticReadings, among: watchImportOverlap?.stored ?? [])
+                // Only the new ones. The user can have deleted an earlier one in Apple Health.
+                healthKitManager?.takeOverWatchReadings(automaticReadings)
                 let shouldProcessDownstream = bgPostProcessingManager?.processLatestReadings(
                     previousVisibleReadingTimeStamp: previousVisibleReadingTimeStamp
                 ).shouldProcessDownstream ?? BgReadingDownstreamPolicy.shouldProcess(

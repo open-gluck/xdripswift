@@ -170,7 +170,7 @@ public class HealthKitManager: NSObject {
         retryPendingBgReplacements()
     }
 
-    private func retryPendingBgReplacements() {
+    func retryPendingBgReplacements() {
         if !pendingHealthKitReplacements.isEmpty, UIApplication.shared.isProtectedDataAvailable {
             // Reload current values, not stale smoothed snapshots saved before a restart.
             // Deleted/suppressed readings must not be resurrected by a delayed retry.
@@ -180,7 +180,8 @@ public class HealthKitManager: NSObject {
                 let readings = try coreDataManager.mainManagedObjectContext.fetch(request)
                 let readingIDs = Set(readings.map { $0.id })
                 pendingHealthKitReplacements = pendingHealthKitReplacements.filter { readingIDs.contains($0.key) }
-                replaceBgReadingsInHealthKit(bgReadings: readings)
+                // Those of an automatic handover wait until they are saved.
+                replaceBgReadingsInHealthKit(bgReadings: readings.filter { !$0.isAutomaticWatchReading || !$0.isInserted })
             } catch {
                 trace("failed fetch pending healthkit BG readings, error = %{public}@", log: log, category: ConstantsLog.categoryHealthKitManager, type: .error, error.localizedDescription)
             }
@@ -233,6 +234,7 @@ public class HealthKitManager: NSObject {
 
     /// Readings of an automatic handover wait in the pending list until their own save succeeds. The normal storage skips them,
     /// because it never returns to a reading that is older than the last one it stored.
+    /// Call it before new ones are saved, so that none is lost when the app ends. `retryPendingBgReplacements` then stores them.
     func takeOverWatchReadings(_ readings: [BgReading]) {
         let new = readings.filter { $0.isAutomaticWatchReading && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0 }
         guard let first = new.map(\.timeStamp).min() else { return }
@@ -241,7 +243,6 @@ public class HealthKitManager: NSObject {
             return UserDefaults.standard.set(min(missed ?? first, first), forKey: Self.missedWatchReadingsKey)
         }
         pendingHealthKitReplacements.merge(new.map { ($0.id, $0.historicalValue) }) { $1 }
-        retryPendingBgReplacements()
     }
 
     /// The oldest reading that arrived while Apple Health was off or not authorized.
@@ -254,6 +255,7 @@ public class HealthKitManager: NSObject {
               let readings = try? bgReadingsAccessor.automaticReadings(since: max(missed, Date(timeIntervalSinceNow: -7 * 24 * 60 * 60))) else { return }
         takeOverWatchReadings(readings)
         UserDefaults.standard.removeObject(forKey: Self.missedWatchReadingsKey)
+        retryPendingBgReplacements()
     }
 
     /// Looks at what is stored around them before it chooses. After an error they stay in the pending list.
