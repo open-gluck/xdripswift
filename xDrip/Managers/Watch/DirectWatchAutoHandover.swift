@@ -410,7 +410,11 @@ enum DirectWatchAutoHandover {
                 catch { return .refused(.storage) }
                 if state == nil, loadFailed, highest > 0 {
                     // This sensor used the mode, so the Watch may still compete.
-                    let recovered = State(sensorUID: sensorUID, unlockCode: unlockCode, awaitsWatchOff: true)
+                    // Its numbers followed the sensor's age, and may be ahead of what this iPhone knows.
+                    let savedAge: Anchor?
+                    do { savedAge = try store.savedAge() } catch { return .refused(.storage) }
+                    let recovered = State(sensorUID: sensorUID, unlockCode: unlockCode,
+                                          anchor: savedAge ?? sensorStartDate.map { Anchor(sensorMinute: 0, receivedAt: $0) }, awaitsWatchOff: true)
                     guard (try? DirectWatchSettings.writeJSONAtomically(recovered, to: url)) != nil else { return .refused(.storage) }
                     state = recovered
                     loadFailed = false

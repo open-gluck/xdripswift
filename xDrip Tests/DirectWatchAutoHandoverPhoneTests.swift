@@ -533,6 +533,20 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: at(5)), .number(10_010))
     }
 
+    /// Bluetooth can ask before the mode is loaded. The Watch used higher numbers meanwhile.
+    func testNumbersFollowTheAgeWhenBluetoothAsksBeforeTheModeIsLoaded() throws {
+        phone().setOn(true)
+        numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: start)
+        XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: start), .number(10_000))
+        try Data("broken".utf8).write(to: directory.appendingPathComponent("direct-watch-auto-phone-numbers.json"))
+        numbers = Auto.PhoneNumbers(directory: directory)
+        XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, sensorStartDate: at(-5_000), at: at(101)), .number(10_202))
+        now = at(102)
+        phone().refresh()
+        XCTAssertEqual(numbers.current?.awaitsWatchOff, false)
+        XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, sensorStartDate: at(-5_000), at: at(102)), .number(10_204))
+    }
+
     /// For example a launch before the first unlock. The good file must not be replaced by an empty state.
     func testAStateThatCannotBeReadNowChangesNothing() throws {
         phone().setOn(true)
