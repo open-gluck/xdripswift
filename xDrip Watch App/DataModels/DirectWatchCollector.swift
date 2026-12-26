@@ -438,6 +438,7 @@ extension DirectWatchSingleLinkRadio {
         super.init()
         configuredRadio.attach(to: self)
         connectAutoHandover()
+        readNotificationPermission()
         // Pausing collection holds both queues. A request already sent can still finish.
         self.uploadCoordinator.nightscoutUploader.collectionAllowsUpload = { [weak self] in
             self?.mayDeliverUpload(to: .nightscout) == true
@@ -1615,6 +1616,13 @@ extension DirectWatchSingleLinkRadio {
         updateMissedReadingNotification()
     }
 
+    private func readNotificationPermission() {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let isAllowed = settings.authorizationStatus == .authorized
+            DispatchQueue.main.async { self?.notificationsAllowed = isAllowed }
+        }
+    }
+
     private func requestNotificationAuthorization() {
         guard !requestedNotifications,
               urgentLowNotificationsEnabled || lowNotificationsEnabled || missedReadingNotificationsEnabled else { return }
@@ -1810,10 +1818,7 @@ extension DirectWatchSingleLinkRadio {
             // A low must be noticed also when it can't be saved.
             alertIfLow(reading, alerts: alerts)
             // The user can have changed it since the launch. It counts for the next reading.
-            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-                let isAllowed = settings.authorizationStatus == .authorized
-                DispatchQueue.main.async { self?.notificationsAllowed = isAllowed }
-            }
+            readNotificationPermission()
             return false
         }
         if isAutomatic || ownership.nightscout || ownership.dexcomShare {
