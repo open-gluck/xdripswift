@@ -13,7 +13,7 @@ enum DirectWatchAutoHandover {
     enum Device: UInt16, Codable { case phone = 0, watch = 1 }
 
     /// Written to the logs of both devices, because the iPhone can reinstall an older Watch app. Raise it when they change.
-    static let version = 19
+    static let version = 20
 
     static var build: String {
         let info = Bundle.main.infoDictionary
@@ -936,9 +936,10 @@ enum DirectWatchAutoHandover {
             let steps: [TimeInterval]
             switch news {
             case .unable: return decision(false, "postponed")
-            case _ where isUnhealthy: return decision(true, "connected without readings for \(Int(gap)) s")
-            // Nobody alerts between the release and the next connection, and glucose can fall further meanwhile.
+            // Nobody alerts between the release and the next connection, and glucose can fall further meanwhile. A silent link is
+            // closed without a release, and the Watch asks again at once.
             case _ where isLow: return decision(false, "glucose is low")
+            case _ where isUnhealthy: return decision(true, "connected without readings for \(Int(gap)) s")
             case .ready: steps = Limits.holdWithEvidence
             case .none:
                 steps = costlyReturns < Limits.maximumCostlyReturns ? Limits.holdWithoutEvidence : [Limits.holdAfterCostlyReturns]

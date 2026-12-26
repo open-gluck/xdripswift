@@ -283,7 +283,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         read(&record, 0)
         XCTAssertTrue(record.releaseDecision(at: at(60)).releases)
         XCTAssertFalse(record.releaseDecision(at: at(60), isLow: true).releases)
-        XCTAssertTrue(record.releaseDecision(at: at(60), gap: 360, isLow: true).releases, "nothing arrives on this link")
+        XCTAssertFalse(record.releaseDecision(at: at(60), gap: 360, isLow: true).releases, "a silent link is only closed")
         XCTAssertTrue(record.apply(news(at: 60), at: at(60)))
         XCTAssertFalse(record.releaseDecision(at: at(60), isLow: true).releases)
         XCTAssertTrue(record.releaseDecision(at: at(60)).releases)

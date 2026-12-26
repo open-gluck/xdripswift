@@ -496,6 +496,8 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         now = at(13)
         controller.check("test")
         XCTAssertEqual(radio.disconnects, 1)
+        drop(13)
+        XCTAssertEqual(radio.requests, [0, 0], "the Watch asks again at once")
     }
 
     func testAConnectionThatNeverGivesAReadingIsClosed() throws {
