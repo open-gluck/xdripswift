@@ -472,7 +472,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     }
 
     #if os(iOS)
-    /// Set while the iPhone lets go of the sensor for the Watch. Only used on the Bluetooth queue.
+    /// Set while the iPhone lets go of the sensor for the Watch, or waits after a refused number without background time. Only used on the Bluetooth queue.
     private var letsGoUntil: Date?
     /// Set when no unlock number was available. Without a pause, the next connections would fail within the same minute.
     private var waitsBeforeReconnect = false
@@ -553,7 +553,15 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
                 guard let self else { return end() }
                 self.runOnCentralQueue { reconnect(end) }
             }
-            self.runOnCentralQueue(after: DirectWatchAutoHandover.Limits.refusedReconnectDelay) { reconnect { time.end() } }
+            let delay = DirectWatchAutoHandover.Limits.refusedReconnectDelay
+            guard time.isRunning else {
+                // iOS can suspend the app at once, so it gets the request now, with a start delay.
+                return self.runOnCentralQueue {
+                    self.letsGoUntil = max(self.letsGoUntil ?? .distantPast, Date().addingTimeInterval(delay))
+                    reconnect {}
+                }
+            }
+            self.runOnCentralQueue(after: delay) { reconnect { time.end() } }
         }
     }
 
