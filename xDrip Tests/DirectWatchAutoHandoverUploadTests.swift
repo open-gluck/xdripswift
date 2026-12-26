@@ -18,7 +18,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         DirectWatchUploadSettings.enabledKey, DirectWatchUploadSettings.enabledSinceKey, DirectWatchUploadSettings.nightscoutEnabledSinceKey,
         DirectWatchUploadSettings.dexcomShareEnabledSinceKey, DirectWatchSettings.revisionKey
     ] + stateKeys
-    private static let stateKeys = DirectWatchUploadService.allCases.map(BgReadingsAccessor.stateKey)
+    private static let stateKeys = [DirectWatchUploadService.nightscout, .dexcomShare].map(BgReadingsAccessor.stateKey)
 
     private let defaults = UserDefaults.standard
     private var saved: [(String, Any?)] = []
@@ -790,7 +790,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         for (last, expected) in [(40.0, [32.0]), (30, []), (25, []), (20, []), (15, [])] {
             defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(last)
             defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(last)
-            for service in DirectWatchUploadService.allCases {
+            for service in [DirectWatchUploadService.nightscout, .dexcomShare] {
                 XCTAssertEqual(minutes(accessor.automaticReadingsToUpload(
                     to: service, destination: "test", since: minutesAgo(60),
                     lastUpload: service == .nightscout ? defaults.timeStampLatestNightscoutUploadedBgReading : defaults.timeStampLatestDexcomShareUploadedBgReading,
