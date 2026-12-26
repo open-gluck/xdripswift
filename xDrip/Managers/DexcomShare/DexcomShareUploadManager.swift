@@ -49,9 +49,9 @@ struct DexcomShareBackfillReading {
     private let makeBackfill: (Date, Date, Set<Date>) -> [DexcomShareBackfillReading]
     private let makeBatch: (Date, Date?) -> DexcomShareUploadBatch?
     /// Readings of an automatic handover. The normal upload skips them, so its cursor says nothing about them.
-    private var makeAutomaticReadings: (Date) -> [DexcomShareBackfillReading] = { _ in [] }
-    /// The account changed, and the new one has none of them.
-    private var offerAutomaticReadingsAgain: (Date) -> Void = { _ in }
+    private var nextAutomaticReading: (_ destination: String, _ earliest: Date) -> DexcomShareBackfillReading? = { _, _ in nil }
+    /// Notices a new account, which has none of them.
+    private var checkAutomaticReadings: (_ destination: String, _ earliest: Date) -> Void = { _, _ in }
     private let log = OSLog(subsystem: ConstantsLog.subSystem, category: ConstantsLog.categoryDexcomShareUploadManager)
     private var sessionId: String?
     /// Shared by automatic uploads and manual checks so only one login is in flight.
@@ -163,10 +163,10 @@ struct DexcomShareBackfillReading {
                                          latestReading: latest.timeStamp, evaluatedWatchReadings: evaluated)
         }
 
-        makeAutomaticReadings = { earliest in
-            bgReadingsAccessor.automaticReadingsToUpload(since: earliest, sent: \.watchDexcomShareOwned,
+        nextAutomaticReading = { destination, earliest in
+            bgReadingsAccessor.automaticReadingsToUpload(to: .dexcomShare, destination: destination, since: earliest,
                                                          lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading,
-                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes).map { reading in
+                                                         minutesApart: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes).first.map { reading in
                 DexcomShareBackfillReading(measuredAt: reading.timeStamp, payload: payload(for: reading)) {
                     // It can be deleted during the request.
                     guard reading.managedObjectContext != nil else { return }
@@ -175,7 +175,10 @@ struct DexcomShareBackfillReading {
                 }
             }
         }
-        offerAutomaticReadingsAgain = { bgReadingsAccessor.offerAutomaticReadingsAgain(since: $0, sent: \.watchDexcomShareOwned) }
+        checkAutomaticReadings = {
+            bgReadingsAccessor.checkedReadings(for: .dexcomShare, destination: $0, since: $1,
+                                               lastUpload: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading)
+        }
     }
 
     /// Inject networking and value snapshots for focused tests without accessing real accounts or Core Data.
@@ -242,6 +245,8 @@ struct DexcomShareBackfillReading {
 
     func uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: Date?) {
         reconcileConfiguration()
+        // Also while nothing may be sent, so that a later change of the account is noticed.
+        checkAutomaticReadings(configuration.backfillDestination, Date(timeIntervalSinceNow: -Self.lookback))
         guard canUpload else { return }
         guard uploadTask == nil else {
             needsAnotherUploadPass = true
@@ -274,9 +279,7 @@ struct DexcomShareBackfillReading {
         if configuration.enabled != updated.enabled {
             activityHandler(.standard(.configuration(.dexcomShareUploadChanged(enabled: updated.enabled))))
         }
-        let isOtherAccount = configuration.backfillDestination != updated.backfillDestination
         configuration = updated
-        if isOtherAccount { offerAutomaticReadingsAgain(Date(timeIntervalSinceNow: -Self.lookback)) }
         generation = UUID()
         sessionId = nil
         loginTask?.cancel()
@@ -378,20 +381,21 @@ struct DexcomShareBackfillReading {
                       Int(Date().timeIntervalSince(uploadStartedAt) * 1_000).description)
             }
 
-            var recovered = makeAutomaticReadings(earliest)
-            if let cursor, cursor >= earliest {
-                recovered += makeBackfill(earliest, cursor, delivered).filter { !delivered.contains($0.measuredAt) }
-            }
             var backfilledCount = 0
-            for reading in recovered {
+            // Chosen again before each request, because the Watch can report meanwhile that it sent one.
+            while let reading = nextAutomaticReading(destination, earliest) {
+                let isSent = try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token) {
+                    self.nextAutomaticReading(destination, earliest)?.measuredAt == reading.measuredAt
+                }
+                guard isSent else { continue }
+                reading.markAsSent?()
+                backfilledCount += 1
+            }
+            for reading in cursor.map({ $0 >= earliest ? makeBackfill(earliest, $0, delivered) : [] }) ?? [] where !delivered.contains(reading.measuredAt) {
                 // A duplicate response can only confirm the one historical value in this request.
                 try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token)
-                if let markAsSent = reading.markAsSent {
-                    markAsSent()
-                } else {
-                    delivered.insert(reading.measuredAt)
-                    saveBackfillReceipts(delivered, for: destination, since: earliest)
-                }
+                delivered.insert(reading.measuredAt)
+                saveBackfillReceipts(delivered, for: destination, since: earliest)
                 backfilledCount += 1
             }
             if backfilledCount > 0 {
@@ -412,8 +416,10 @@ struct DexcomShareBackfillReading {
         }
     }
 
+    /// Returns false when the readings were not wanted any more, also after a renewed login.
+    @discardableResult
     private func postReadings(_ readings: [[String: Any]], configuration config: Configuration,
-                              generation currentGeneration: UUID, token: inout String) async throws {
+                              generation currentGeneration: UUID, token: inout String, isWanted: () -> Bool = { true }) async throws -> Bool {
         guard let serialNumber = config.serialNumber else { throw CancellationError() }
         let body: [String: Any] = ["Egvs": readings, "SN": serialNumber, "TA": -5]
         var retriedSession = false
@@ -421,6 +427,7 @@ struct DexcomShareBackfillReading {
         while true {
             try requireCurrent(config, generation: currentGeneration)
             guard scheduleIsOn else { throw CancellationError() }
+            guard isWanted() else { return false }
             do {
                 _ = try await request(
                     config, path: ConstantsDexcomShare.dexcomShareUploadPostReceiverEgvRecordsPath,
@@ -455,6 +462,7 @@ struct DexcomShareBackfillReading {
             }
         }
         try requireCurrent(config, generation: currentGeneration)
+        return true
     }
 
     private func recordUploadSuccess(count: Int) {

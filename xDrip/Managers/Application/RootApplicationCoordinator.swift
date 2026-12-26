@@ -1180,6 +1180,7 @@ import AppIntents
                       type: .error, error.localizedDescription)
             }
         }
+        if !saved.isEmpty { dexcomShareUploadManager?.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp()) }
         return (handled, saved)
     }
 
