@@ -1260,6 +1260,11 @@ extension DirectWatchSingleLinkRadio {
         // While the storage fails, a low must still be noticed.
         guard !hasOtherCollection else { return false }
         guard storedReading(withID: incoming.id) == nil else { return true }
+        // The keychain can have been locked at launch.
+        if !uploadCoordinator.cloudUploadEnabled, let revision = autoHandover.saved?.uploadRevision {
+            uploadCoordinator.readQueuesAgain()
+            uploadCoordinator.restoreSingleLinkUploads(revision: revision)
+        }
         var reading = incoming
         reading.watchAdjustment = autoHandover.saved?.adjustment?.result(for: reading)
         let isSaved = storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false) { [self] in
