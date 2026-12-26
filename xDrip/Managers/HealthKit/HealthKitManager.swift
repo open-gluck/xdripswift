@@ -68,7 +68,11 @@ public class HealthKitManager: NSObject {
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.storeReadingsInHealthkit.rawValue, options: .new, context: nil)
 
         // call initializeHealthKit, set healthKitInitialized according to result of initialization
-        healthKitInitialized = isInitialized ?? initializeHealthKit()
+        if let isInitialized {
+            (healthKitInitialized, bloodGlucoseType) = (isInitialized, HKObjectType.quantityType(forIdentifier: .bloodGlucose))
+        } else {
+            healthKitInitialized = initializeHealthKit()
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(storeBgReadings), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(storeBgReadings), name: UIApplication.didBecomeActiveNotification, object: nil)
