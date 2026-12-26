@@ -413,6 +413,8 @@ struct DirectWatchUploadPause {
     static let longest: TimeInterval = 15 * 60
     private var failures = 0
     private(set) var until: Date?
+    /// The current destination then goes first. Otherwise readings for an earlier one that is down would hold it up.
+    var hasFailed: Bool { failures > 0 }
 
     mutating func requestEnded(hasAnswer: Bool, at now: Date = .now) {
         failures = hasAnswer ? 0 : failures + 1

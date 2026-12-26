@@ -498,11 +498,14 @@ import Security
     }
 
     private func nextDelivery(configuration: DirectWatchDexcomShareConfiguration) -> Delivery? {
-        store.deliveries.values.filter {
+        func waits(_ delivery: Delivery) -> Int {
+            pause.hasFailed && (delivery.baseURL != configuration.baseURL || delivery.username != configuration.username) ? 1 : 0
+        }
+        return store.deliveries.values.filter {
             $0.awaitingReadingCommit != true && $0.uploadedAt == nil && !$0.authenticationBlocked
                 && mayDeliver($0.payload.sampleID, configuration: configuration)
                 && DirectWatchUploadRetry.isDue($0.retryAt, at: .now)
-        }.min { $0.payload.date < $1.payload.date }
+        }.min { (waits($0), $0.payload.date) < (waits($1), $1.payload.date) }
     }
 
     private func fail(_ delivery: Delivery, _ message: String, authentication: Bool) {
