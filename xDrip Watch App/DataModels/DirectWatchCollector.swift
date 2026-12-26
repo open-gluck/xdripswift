@@ -357,6 +357,8 @@ extension DirectWatchSingleLinkRadio {
     }
     private var retiringSingleLinkGrant = false
     private var startingRadio: Task<Bool, Never>?
+    /// The last live reading of the automatic mode, when it could not be saved.
+    private var unsavedReading: DirectWatchBgReading?
     private var singleLinkReset: Task<Bool, Never>?
     private var stalledReconnectCheck: Task<Void, Never>?
     private var recoveringStalledReconnect = false
@@ -1188,9 +1190,13 @@ extension DirectWatchSingleLinkRadio {
     }
 
     private var canUseAutoHandover: Bool {
-        !storageFailed && liveSingleLinkGrant == nil && !isConfigured && configuration == nil
-            && DirectWatchSingleLinkPolicy.collectingGrantID(onWatch: watchGrant) == nil
-            && DirectWatchSingleLinkPolicy.pendingWatchReturnID(for: watchGrant) == nil
+        !storageFailed && !hasOtherCollection
+    }
+
+    private var hasOtherCollection: Bool {
+        liveSingleLinkGrant != nil || isConfigured || configuration != nil
+            || DirectWatchSingleLinkPolicy.collectingGrantID(onWatch: watchGrant) != nil
+            || DirectWatchSingleLinkPolicy.pendingWatchReturnID(for: watchGrant) != nil
     }
 
     /// Nil while the storage fails. That is not another collection, so it must not turn the mode off.
@@ -1219,7 +1225,7 @@ extension DirectWatchSingleLinkRadio {
         }
         autoHandover.isLow = { [weak self] in
             guard let self, let prefix = self.autoHandover.profile?.readingIDPrefix,
-                  let reading = DirectWatchAutoHandover.latestLiveReading(in: self.readings, prefix: prefix) else { return false }
+                  let reading = DirectWatchAutoHandover.latestLiveReading(in: self.readings + [self.unsavedReading].compactMap { $0 }, prefix: prefix) else { return false }
             return self.isLow(reading, at: .now)
         }
         autoHandover.isAllowed = { [weak self] in self?.autoHandoverPermission }
@@ -1246,14 +1252,17 @@ extension DirectWatchSingleLinkRadio {
     /// Returns false only when the reading could not be saved.
     private func acceptAutoHandoverReading(_ incoming: DirectWatchBgReading, episode: UUID) -> Bool {
         openArchive()
-        guard canUseAutoHandover else { return false }
+        // While the storage fails, a low must still be noticed.
+        guard !hasOtherCollection else { return false }
         guard storedReading(withID: incoming.id) == nil else { return true }
         var reading = incoming
         reading.watchAdjustment = autoHandover.saved?.adjustment?.result(for: reading)
-        return storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false) { [self] in
+        let isSaved = storeAndDeliver(reading, collectionSessionId: episode, alerts: alertSettings, phoneSyncDisabled: false) { [self] in
             DirectWatchCollectionSession.updateSingleLink(&collectionSessions, grantGeneration: episode, collecting: true, now: .now)
             trimCollectionSessions()
         }
+        if !reading.isWatchBackfill { unsavedReading = isSaved ? nil : reading }
+        return isSaved
     }
 
     /// Handles the automatic part of any message from the iPhone.

@@ -838,8 +838,9 @@ extension DirectWatchAutoHandover {
         guard isEnabled, !deliver(reading, episode) else { return }
         write("a \(reading.isWatchBackfill ? "recovered " : "")reading could not be saved")
         // Without storage the Watch would only keep the sensor from the iPhone. It tries again after the usual delay. Missing
-        // history is no reason: the live reading before it was saved, and the next one shows whether the storage works.
-        if !reading.isWatchBackfill { release() }
+        // history is no reason: the live reading before it was saved, and the next one shows whether the storage works. During a
+        // low the Watch keeps the sensor, because it can still alert.
+        if !reading.isWatchBackfill, !isLow() { release() }
     }
 
     private func decide(gap: TimeInterval) {

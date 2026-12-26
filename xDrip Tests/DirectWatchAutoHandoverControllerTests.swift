@@ -581,6 +581,9 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(controller.isHolding)
         XCTAssertEqual(radio.disconnects, 0)
         frame(17)
+        XCTAssertTrue(controller.isHolding, "the Watch still alerts")
+        controller.isLow = { false }
+        frame(18)
         XCTAssertFalse(controller.isHolding, "a live one can't be saved either")
     }
 
