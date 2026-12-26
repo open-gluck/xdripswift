@@ -121,11 +121,11 @@ class BgReadingsAccessor: ObservableObject {
     }
 
     func automaticReadingsInNightscout(since earliest: Date) -> [BgReading] {
-        automaticReadings(since: earliest).filter(\.watchNightscoutOwned)
+        ((try? automaticReadings(since: earliest)) ?? []).filter(\.watchNightscoutOwned)
     }
 
-    func automaticReadings(since earliest: Date) -> [BgReading] {
-        ((try? automaticOrSentReadings(since: earliest)) ?? []).filter(\.isAutomaticWatchReading)
+    func automaticReadings(since earliest: Date) throws -> [BgReading] {
+        try automaticOrSentReadings(since: earliest).filter(\.isAutomaticWatchReading)
     }
 
     private func automaticOrSentReadings(since earliest: Date) throws -> [BgReading] {

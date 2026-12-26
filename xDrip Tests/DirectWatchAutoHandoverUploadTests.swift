@@ -15,6 +15,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     ]
     private static let otherKeys = [
         NightscoutSyncManager.historicalBgQueueKey, "dexcomShareDirectWatchBackfillReceipts", "pendingHealthKitReplacements",
+        HealthKitManager.missedWatchReadingsKey,
         DirectWatchUploadSettings.enabledKey, DirectWatchUploadSettings.enabledSinceKey, DirectWatchUploadSettings.nightscoutEnabledSinceKey,
         DirectWatchUploadSettings.dexcomShareEnabledSinceKey, DirectWatchSettings.revisionKey
     ] + stateKeys
@@ -1142,7 +1143,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         defaults.timeStampLatestHealthKitStoreBgReading = now
         rows[15].calculatedValue = 120
         XCTAssertTrue(core.saveChangesSynchronously())
-        manager.takeOverRecentWatchReadings()
+        manager.takeOverMissedWatchReadings()
         XCTAssertEqual(waiting(), Set(rows.indices.filter { $0 != 10 }.map { rows[$0].id }))
         XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(15)...minutesAgo(14)).contains($0.timeStamp) }, stored: [rows[14], rows[15]]), [15], "only the changed value")
         XCTAssertFalse(waiting().contains(rows[14].id))
@@ -1158,10 +1159,13 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(core.saveChangesSynchronously())
         defaults.storeReadingsInHealthkit = true
         defaults.timeStampLatestHealthKitStoreBgReading = now
-        for isInitialized in [false, true] {
+        for (isInitialized, expected) in [(false, []), (true, [row.id]), (true, [])] {
+            defaults.removeObject(forKey: "pendingHealthKitReplacements")
             let manager = HealthKitManager(coreDataManager: core, isInitialized: isInitialized)
+            if !isInitialized { manager.takeOverWatchReadings([row]) }
             try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), isInitialized ? [row.id] : [])
+            XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), expected,
+                           "once, because the user can delete it in Apple Health")
             withExtendedLifetime(manager) {}
         }
     }
