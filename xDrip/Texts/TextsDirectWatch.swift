@@ -306,7 +306,6 @@ enum TextsDirectWatch {
         case .noSensor: text("directWatchAutoNoSensor", "Waiting for a usable Libre 2 sensor.")
         case .notStarted: text("directWatchAutoNotStarted", "Automatic handover could not start. Turn it off and on again.")
         case .noAnswer: text("directWatchAutoNoAnswer", "Waiting for the Watch. Open xDrip on it once.")
-        case .watchStopped: text("directWatchAutoWatchStopped", "The Watch stopped the automatic handover. Turn it off and on again.")
         case .otherVersion: text("directWatchAutoOtherVersion", "The Watch app is a different version. Install it again from the iPhone.")
         case .notMet: autoHandoverOnWatch(.notMet)
         case .ageUnknown: autoHandoverOnWatch(.ageUnknown)

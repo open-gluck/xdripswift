@@ -119,6 +119,26 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(sent.count, 5)
     }
 
+    func testAModeThatTheWatchEndedItselfIsTurnedOnAgain() throws {
+        let phone = phone()
+        phone.setOn(true)
+        let mode = try message().mode
+        now = at(5)
+        hasOtherSetup = true
+        phone.receive(report(mode, isEnabled: false))
+        XCTAssertEqual(try message().mode, mode, "not while another collection is in the way")
+        hasOtherSetup = false
+        phone.receive(report(mode, isEnabled: false))
+        let next = try message().mode
+        XCTAssertTrue(next.isEnabled)
+        XCTAssertGreaterThan(next.revision, mode.revision)
+        XCTAssertEqual(next.generation, mode.generation)
+        // The Watch still answers with the old one: no further revision.
+        let count = sent.count
+        phone.receive(report(mode, isEnabled: false))
+        XCTAssertEqual(sent.count, count)
+    }
+
     func testTheModeStaysTheSameAcrossARelaunchWithAnUnknownSensor() throws {
         phone().setOn(true)
         let mode = try message().mode
@@ -372,7 +392,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         phone.receive(report(mode, isEnabled: true, version: Auto.version - 1))
         XCTAssertEqual(phone.status, .otherVersion)
         phone.receive(report(mode, isEnabled: false))
-        XCTAssertEqual(phone.status, .watchStopped)
+        XCTAssertEqual(phone.status, .noAnswer, "it was asked to start again")
         isManual = true
         phone.refresh()
         XCTAssertEqual(phone.status, .manual)

@@ -100,7 +100,7 @@ extension DirectWatchAutoHandover {
     }
 
     enum Status {
-        case manual, otherSetup, noSensor, notStarted, noAnswer, watchStopped, otherVersion, notMet, ageUnknown, phoneHasSensor, watchHasSensor, searching, turningOff
+        case manual, otherSetup, noSensor, notStarted, noAnswer, otherVersion, notMet, ageUnknown, phoneHasSensor, watchHasSensor, searching, turningOff
     }
 
     private struct Saved: Codable, Equatable {
@@ -242,9 +242,8 @@ extension DirectWatchAutoHandover {
             if case .ready = readSensor() { return .notStarted }
             return .noSensor
         }
-        guard let report = watchReport, report.revision == mode.revision else { return .noAnswer }
+        guard let report = watchReport, report.revision == mode.revision, report.isEnabled else { return .noAnswer }
         if report.version != Auto.version { return .otherVersion }
-        guard report.isEnabled else { return .watchStopped }
         if report.state == .notMet { return .notMet }
         if report.state == .ageUnknown { return .ageUnknown }
         if isConnected { return .phoneHasSensor }
@@ -464,6 +463,8 @@ extension DirectWatchAutoHandover {
         var next = saved
         next.watchReport = report
         if next != saved { _ = save(next) }
+        // The Watch turned it off itself, for another collection that is over now. It only accepts a newer revision.
+        if isActive, report.revision == mode.revision, !report.isEnabled, !isManualHandoverActive(), !hasOtherSetup() { return correct(report) }
         if report.revision < mode.revision || (isActive && report.needsSettings == true && lastSettings != nil) { repeatMessage() }
     }
 

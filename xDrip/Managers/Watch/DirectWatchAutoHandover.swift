@@ -571,6 +571,13 @@ enum DirectWatchAutoHandover {
     /// From a Watch that is open and has not met the sensor. Only sent live: a late one would interrupt the iPhone for nothing.
     struct MeetingRequest: Codable, Equatable {
         static let key = "directWatchAutoMeeting"
+    /// A Dexcom setup can arrive long after it was sent, and must not end a mode that was turned on later. The iPhone uses the time
+    /// for both revisions.
+    static func isOutdatedSetup(isEnabled: Bool?, isConfigured: Bool?, revision: Double, activeMode: Mode?) -> Bool {
+        guard let activeMode, activeMode.isEnabled else { return false }
+        return (isEnabled == true || isConfigured == true) && revision < activeMode.revision
+    }
+
 
         let generation: UUID
         /// The Watch has seen the sensor, or stopped looking.

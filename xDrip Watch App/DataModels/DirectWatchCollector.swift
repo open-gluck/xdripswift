@@ -1029,6 +1029,11 @@ extension DirectWatchSingleLinkRadio {
         let returnedGrantID = returnedUploadGrantID
         let isReturnedSetup = enabled == false && configured != true && returnedGrantID != nil
         let holdsReturnedSettings = isReturnedSetup || (returnedGrantID != nil && !isConfigured && configuration == nil)
+        guard !DirectWatchAutoHandover.isOutdatedSetup(isEnabled: enabled, isConfigured: configured, revision: revision,
+                                                       activeMode: autoHandover.saved?.record.mode) else {
+            log("Configuration ignored, the automatic handover was turned on later")
+            return false
+        }
         let receivedNightscout = DirectWatchNightscoutUploader.configuration(in: payload)
         if let grantID = receivedNightscout?.returnedGrantID {
             guard isReturnedSetup, grantID == returnedGrantID else { return false }
