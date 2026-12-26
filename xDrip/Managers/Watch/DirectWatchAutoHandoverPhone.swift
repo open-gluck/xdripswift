@@ -541,12 +541,13 @@ extension DirectWatchAutoHandover {
         // Without any known sensor, the saved state was lost, and the mode will learn the active sensor again.
         guard isLoaded(), !profiles.isEmpty else { return sorted }
         for (session, readings) in Dictionary(grouping: readings.filter { $0.isAutomatic == true }, by: \.physicalSensorSessionId) {
-            guard let profile = profiles.first(where: { $0.physicalSensorSessionId == session }) else {
-                if let activeSensorID, !session.hasSuffix(activeSensorID) { sorted.refused += readings.map(\.id) }
-                continue
-            }
+            let profile = profiles.first { $0.physicalSensorSessionId == session }
+            // The session also names the sensor. That is enough for the history of a sensor whose saved state was lost.
+            let sensorID = profile?.binding.sensorSessionID ?? session.components(separatedBy: ":").last ?? ""
+            let prefix = String(session.dropLast(sensorID.count))
+            guard profile != nil || sensorID != activeSensorID else { continue }
             let sensor: (start: Date, end: Date?)?
-            do { sensor = try readSensorTime(profile.binding.sensorSessionID) } catch { continue }
+            do { sensor = try readSensorTime(sensorID) } catch { continue }
             guard let sensor else {
                 sorted.refused += readings.map(\.id)
                 continue
@@ -555,18 +556,19 @@ extension DirectWatchAutoHandover {
             let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
             var accepted = [DirectWatchBgReading]()
             for reading in readings {
-                if !Self.isUsable(reading, of: profile) || reading.timeStamp < sensor.start || reading.timeStamp > end {
+                if !Self.isUsable(reading, prefix: prefix) || reading.timeStamp < sensor.start || reading.timeStamp > end {
                     sorted.refused.append(reading.id)
                 } else if reading.timeStamp <= latest {
                     accepted.append(reading)
                 }
             }
             guard !accepted.isEmpty else { continue }
-            if profile.binding.sensorSessionID == activeSensorID {
-                sorted.active = DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: profile.advertisementName),
+            let deviceName = profile?.advertisementName ?? CGMTransmitterType.Libre2.rawValue
+            if sensorID == activeSensorID {
+                sorted.active = DirectWatchImportBatch(readings: accepted, source: .init(transmitterType: .Libre2, deviceName: deviceName),
                                                        historyOnly: false)
             } else if activeSensorID != nil || sensor.end != nil {
-                sorted.earlier.append((profile.binding.sensorSessionID, profile.advertisementName, accepted))
+                sorted.earlier.append((sensorID, deviceName, accepted))
             }
         }
         return sorted
@@ -583,8 +585,8 @@ extension DirectWatchAutoHandover {
         ([saved.mode].compactMap { $0 } + (saved.earlierModes ?? [])).compactMap { Self.profile(of: $0) }
     }
 
-    private static func isUsable(_ reading: DirectWatchBgReading, of profile: DirectWatchLibre2Profile) -> Bool {
-        Auto.sensorMinute(ofReadingID: reading.id, prefix: profile.readingIDPrefix) != nil
+    private static func isUsable(_ reading: DirectWatchBgReading, prefix: String) -> Bool {
+        Auto.sensorMinute(ofReadingID: reading.id, prefix: prefix) != nil
             && reading.mgDl > 0 && reading.mgDl <= ConstantsCalibrationAlgorithms.maximumBgReadingCalculatedValueLimit
             && reading.watchAdjustment?.isValid != false
     }

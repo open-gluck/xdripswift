@@ -721,6 +721,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let unknown = reading("libre2:00:", "libre2:00:other")
         let manual = reading("libre2:01:", "libre2:01:other", isAutomatic: nil)
         let all = [good, bad, unknown, manual]
+        phone.readSensorTime = { ["session", "next"].contains($0) ? (.distantPast, nil) : nil }
         XCTAssertNil(phone.sort(all, activeSensorID: "next").active)
         let earlier = phone.sort(all, activeSensorID: "next").earlier
         XCTAssertEqual(earlier.map(\.sensorID), ["session"])
@@ -744,9 +745,9 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)
         // Without an active sensor, one that has ended is complete. Any other one may only not be loaded yet.
-        phone.readSensorTime = { _ in (self.at(-5_000), self.at(-1)) }
+        phone.readSensorTime = { $0 == "session" ? (self.at(-5_000), self.at(-1)) : nil }
         XCTAssertEqual(phone.sort(all, activeSensorID: nil).earlier.map(\.readings), [[good]])
-        XCTAssertEqual(phone.sort(all, activeSensorID: nil).refused, [bad.id])
+        XCTAssertEqual(Set(phone.sort(all, activeSensorID: nil).refused), [bad.id, unknown.id])
         phone.readSensorTime = { _ in (self.at(-5_000), nil) }
         XCTAssertTrue(phone.sort([good], activeSensorID: nil).earlier.isEmpty)
         XCTAssertTrue(phone.sort([good], activeSensorID: nil).refused.isEmpty)
@@ -758,6 +759,29 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         }
         let last = profile(uid: otherUID, session: "session 1")
         XCTAssertEqual(phone.sort([reading(last.readingIDPrefix, last.physicalSensorSessionId)], activeSensorID: "session 4").earlier.count, 1)
+    }
+
+    /// The saved state was damaged, and the mode only knows the next sensor. The session of the readings still names the old one.
+    func testReadingsOfASensorWithoutSavedStateAreAccepted() throws {
+        let old = profile()
+        sensor = .ready(profile(uid: Data(repeating: 9, count: 8), session: "next"))
+        let phone = phone()
+        phone.setOn(true)
+        phone.readSensorTime = { $0 == "session" ? (self.at(-5_000), self.at(-1)) : nil }
+        func reading(_ prefix: String, _ session: String) -> DirectWatchBgReading {
+            .init(id: prefix + "5003", physicalSensorSessionId: session, timeStamp: at(-3), mgDl: 100, overlapWindow: 30, isAutomatic: true)
+        }
+        let good = reading(old.readingIDPrefix, old.physicalSensorSessionId)
+        for active in ["next", nil] {
+            let sorted = phone.sort([good], activeSensorID: active)
+            XCTAssertEqual(sorted.earlier.map(\.sensorID), ["session"])
+            XCTAssertEqual(sorted.earlier.first?.readings, [good])
+        }
+        for bad in [reading("libre2:00:", old.physicalSensorSessionId), reading(old.readingIDPrefix, old.readingIDPrefix + "gone")] {
+            XCTAssertEqual(phone.sort([bad], activeSensorID: "next").refused, [bad.id])
+        }
+        let sorted = phone.sort([good], activeSensorID: "session")
+        XCTAssertTrue(sorted.active == nil && sorted.earlier.isEmpty && sorted.refused.isEmpty, "the mode still has to learn the active sensor")
     }
 
     /// A report of the Watch makes the iPhone keep a mode without a sensor. It must not refuse the readings that follow.
@@ -777,7 +801,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         sensor = .ready(profile(uid: Data(repeating: 9, count: 8), session: "next"))
         phone.setOn(true)
         XCTAssertTrue(phone.sort([readings[0]], activeSensorID: "session").refused.isEmpty, "never the active sensor")
-        XCTAssertTrue(phone.sort(readings, activeSensorID: nil).refused.isEmpty)
+        XCTAssertTrue(phone.sort([readings[0]], activeSensorID: nil).refused.isEmpty)
         XCTAssertEqual(phone.sort([readings[1]], activeSensorID: "session").refused, [readings[1].id])
     }
 
