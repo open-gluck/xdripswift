@@ -1223,8 +1223,8 @@ import AppIntents
             row.valueIsFromWatch = true
             row.watchReceivedAt = receivedAt
             row.watchCollectedAt = reading.watchCollectedAt
-            row.watchNightscoutOwned = reading.watchNightscoutOwned == true
-            row.watchDexcomShareOwned = reading.watchDexcomShareOwned == true
+            BgReadingsAccessor.markAsSent(row, nightscout: reading.watchNightscoutOwned == true, dexcomShare: reading.watchDexcomShareOwned == true,
+                                          isAutomatic: true)
             if let adjustment = reading.watchAdjustment { row.recordWatchAdjustment(adjustment) }
             row.phoneCollectedLive = false
             row.watchCollectedLive = NSNumber(value: !reading.isWatchBackfill)
@@ -1526,8 +1526,8 @@ import AppIntents
                             newReading.valueIsFromWatch = glucose.valueIsFromWatch
                             newReading.watchReceivedAt = glucose.watchReceivedAt
                             newReading.watchCollectedAt = glucose.watchCollectedAt
-                            newReading.watchNightscoutOwned = glucose.watchNightscoutOwned
-                            newReading.watchDexcomShareOwned = glucose.watchDexcomShareOwned
+                            BgReadingsAccessor.markAsSent(newReading, nightscout: glucose.watchNightscoutOwned, dexcomShare: glucose.watchDexcomShareOwned,
+                                                          isAutomatic: glucose.automaticWatchIDPrefix != nil)
                             if let watchAdjustment = glucose.watchAdjustment {
                                 newReading.recordWatchAdjustment(watchAdjustment)
                             }
