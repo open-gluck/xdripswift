@@ -148,12 +148,12 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     private func message(_ mode: Auto.Mode, revision: Double? = nil, isEnabled: Bool = true, generation: UUID? = nil, uid: Data? = nil,
                          measuredAt: Date? = nil, readingAt: Date? = nil,
-                         phoneNumber: UInt16? = nil) -> Auto.PhoneMessage {
+                         phoneNumber: UInt16? = nil, order: Double? = nil) -> Auto.PhoneMessage {
         let mode = Auto.Mode(generation: generation ?? mode.generation, revision: revision ?? mode.revision, isEnabled: isEnabled,
                              sensorUID: uid ?? mode.sensorUID, profile: mode.profile)
         return .init(mode: mode, anchor: .init(sensorMinute: 5_000, receivedAt: start),
                      evidence: .init(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: measuredAt ?? now,
-                                     isBluetoothOn: true, isLinkEnabled: true, lastOwnReadingAt: readingAt), phoneNumber: phoneNumber)
+                                     isBluetoothOn: true, isLinkEnabled: true, lastOwnReadingAt: readingAt), phoneNumber: phoneNumber, order: order)
     }
 
     private func receive(_ message: Auto.PhoneMessage, by controller: DirectWatchAutoHandoverController,
@@ -1181,6 +1181,24 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         controller.uploadSettingsReplaced()
         XCTAssertNil(controller.saved?.uploadRevision)
         XCTAssertEqual(controller.alerts, alerts(true))
+    }
+
+    /// The clocks are set back, and a message from before that arrives last.
+    func testALateMessageFromBeforeAClockChangeBringsNoOldAlerts() throws {
+        func alerts(_ isMgDl: Bool) -> DirectWatchAutoHandoverController.Alerts { .init(isMgDl: isMgDl, urgentLowSchedule: nil, lowSchedule: nil) }
+        let defaults = try defaults()
+        let (early, late) = (Auto.PhoneMessage.nextOrder(at: at(60), in: defaults), Auto.PhoneMessage.nextOrder(at: at(5), in: defaults))
+        XCTAssertGreaterThan(late, early)
+        let controller = controller()
+        let mode = try record().mode
+        now = at(5)
+        receive(message(mode, order: late), by: controller, settings: .init(alerts: alerts(true), uploadRevision: 7), knownPeripheralID: UUID())
+        let old = message(mode, measuredAt: at(60), order: early)
+        XCTAssertFalse(controller.acceptsSettings(of: old))
+        for isComplete in [false, true] { receive(old, by: controller, settings: .init(alerts: alerts(false), isComplete: isComplete)) }
+        XCTAssertEqual(controller.alerts, alerts(true))
+        receive(message(mode, order: Auto.PhoneMessage.nextOrder(at: at(6), in: defaults)), by: controller, settings: .init(alerts: alerts(false), uploadRevision: 8))
+        XCTAssertEqual(controller.alerts, alerts(false))
     }
 
     /// The uploads take the settings before the message is handled.

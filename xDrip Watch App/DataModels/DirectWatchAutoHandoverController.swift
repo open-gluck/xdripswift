@@ -315,7 +315,7 @@ extension DirectWatchAutoHandover {
         guard message.mode.revision >= saved.record.mode.revision else { return false }
         guard message.mode.generation == saved.record.mode.generation,
               let settingsAt = [saved.settingsAt, isComplete ? nil : saved.alertsAt].compactMap({ $0 }).max() else { return true }
-        return message.sentAt >= settingsAt || settingsAt > now().addingTimeInterval(Auto.Limits.clockTolerance)
+        return message.settingsDate >= settingsAt
     }
 
     private func isFresh(_ message: Auto.PhoneMessage) -> Bool {
@@ -400,14 +400,14 @@ extension DirectWatchAutoHandover {
         }
         guard let settings else { return next }
         // The alerts of a later message stay, also when all settings arrive after it.
-        if next.alertsAt.map({ message.sentAt >= $0 || $0 > now.addingTimeInterval(Auto.Limits.clockTolerance) }) ?? true {
+        if next.alertsAt.map({ message.settingsDate >= $0 }) ?? true {
             next.alerts = settings.alerts ?? next.alerts
             next.adjustment = settings.adjustment ?? next.adjustment
-            next.alertsAt = message.sentAt
+            next.alertsAt = message.settingsDate
         }
         next.uploadRevision = settings.uploadRevision ?? next.uploadRevision
         next.uploadSpacing = settings.uploadSpacing ?? next.uploadSpacing
-        if settings.isComplete { next.settingsAt = message.sentAt } else if settings.wasRefused { next.settingsAt = nil }
+        if settings.isComplete { next.settingsAt = message.settingsDate } else if settings.wasRefused { next.settingsAt = nil }
         return next
     }
 

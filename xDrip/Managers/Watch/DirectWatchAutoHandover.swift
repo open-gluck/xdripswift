@@ -557,8 +557,20 @@ enum DirectWatchAutoHandover {
         /// The last unlock number of the iPhone. The Watch must stay above it.
         var phoneNumber: UInt16?
 
+        /// Always increases, also after the iPhone's clock is set back.
+        var order: Double?
+
         /// When the iPhone wrote it. Messages can arrive late and in another order.
         var sentAt: Date { evidence.measuredAt }
+        /// Tells which of two messages has the newer settings.
+        var settingsDate: Date { order.map(Date.init(timeIntervalSince1970:)) ?? sentAt }
+
+        static let orderKey = "directWatchAutoMessageOrder"
+        static func nextOrder(at now: Date, in defaults: UserDefaults = .standard) -> Double {
+            let order = max(now.timeIntervalSince1970, defaults.double(forKey: orderKey) + 0.001)
+            defaults.set(order, forKey: orderKey)
+            return order
+        }
 
         var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key) }
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }

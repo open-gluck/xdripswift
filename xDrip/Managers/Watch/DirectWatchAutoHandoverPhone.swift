@@ -390,7 +390,8 @@ extension DirectWatchAutoHandover {
         let state = numbers.current.flatMap { $0.sensorUID == mode.sensorUID ? $0 : nil }
         let evidence = Auto.PhoneEvidence(generation: mode.generation, sensorUID: mode.sensorUID, measuredAt: now(), isBluetoothOn: readBluetooth() ?? isBluetoothOn,
                                           isLinkEnabled: readLink() ?? sentLinkEnabled ?? true, lastOwnReadingAt: state?.lastReadingAt)
-        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: unlockCode(of: mode.sensorUID).flatMap { numbers.highestNumber(sensorUID: mode.sensorUID, unlockCode: $0) })
+        return Auto.PhoneMessage(mode: mode, anchor: state?.anchor, evidence: evidence, phoneNumber: unlockCode(of: mode.sensorUID).flatMap { numbers.highestNumber(sensorUID: mode.sensorUID, unlockCode: $0) },
+                                 order: Auto.PhoneMessage.nextOrder(at: now()))
     }
 
     private func sendMessage() {
