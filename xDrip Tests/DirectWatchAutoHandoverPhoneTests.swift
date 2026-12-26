@@ -756,6 +756,9 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
             XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
             XCTAssertEqual(phone.sort([good], activeSensorID: "next").refused, [good.id])
         }
+        phone.readSensorTime = { _ in (self.at(-2), nil) }
+        XCTAssertEqual(phone.sort([good], activeSensorID: "session").active?.readings, [good], "the clock was set back")
+        XCTAssertTrue(phone.sort([good], activeSensorID: "session").refused.isEmpty)
         phone.readSensorTime = { _ in throw CancellationError() }
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").earlier.isEmpty)
         XCTAssertTrue(phone.sort([good], activeSensorID: "next").refused.isEmpty)

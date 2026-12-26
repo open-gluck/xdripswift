@@ -557,7 +557,9 @@ extension DirectWatchAutoHandover {
             let latest = now().addingTimeInterval(Auto.Limits.clockTolerance)
             var accepted = [DirectWatchBgReading]()
             for reading in readings {
-                if !Self.isUsable(reading, prefix: prefix) || reading.timeStamp < sensor.start || reading.timeStamp > end {
+                // One of the active sensor is only that early when the clock was set back. Its session and minute are certain.
+                let isTooEarly = reading.timeStamp < sensor.start && sensorID != activeSensorID
+                if !Self.isUsable(reading, prefix: prefix) || isTooEarly || reading.timeStamp > end {
                     sorted.refused.append(reading.id)
                 } else if reading.timeStamp <= latest {
                     accepted.append(reading)
