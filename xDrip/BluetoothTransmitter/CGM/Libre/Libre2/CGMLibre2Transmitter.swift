@@ -716,6 +716,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             // teardown must not start another Libre session.
             self.isReleased = true
             #if os(iOS)
+            // No disconnect callback comes after this.
+            if self.isUnlocked { DirectWatchAutoHandover.PhoneEvent.post(.disconnected(", released by the app")) }
             self.resetGen2Connection()
             #endif
             self.frameAssembler.reset()

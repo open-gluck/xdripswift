@@ -362,6 +362,8 @@ extension DirectWatchAutoHandover {
             next.earlierModes = Array(([old] + (next.earlierModes ?? [])).prefix(Self.maximumEarlierModes))
         }
         guard save(next) else { return }
+        // No event came while the mode was off. The next frame tells whether the iPhone has the sensor.
+        if !isSameCollection { isConnected = false }
         write("\(isSameCollection ? "sensor settings changed" : "ON"), revision \(mode.revision)")
         sendMessage()
     }

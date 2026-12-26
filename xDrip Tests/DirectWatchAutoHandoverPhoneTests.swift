@@ -473,6 +473,31 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertNil(phone.status)
     }
 
+    /// While the mode is off, nobody says that the iPhone lost the sensor.
+    func testTurningOnAgainDoesNotAssumeThatTheIPhoneStillHasTheSensor() throws {
+        let phone = phone()
+        phone.setOn(true)
+        phone.handle(.frame(sensorMinute: 5_000))
+        phone.setOn(false)
+        phone.receive(report(try message().mode, isEnabled: false))
+        XCTAssertNil(numbers.current)
+
+        now = at(10)
+        phone.setOn(true)
+        phone.receive(report(try message().mode, isEnabled: true, state: .holding))
+        XCTAssertEqual(phone.status, .watchHasSensor)
+        let count = sent.count
+        for minute in 11...13 {
+            now = at(Double(minute))
+            phone.handle(.frame(sensorMinute: UInt16(5_000 + minute)))
+            XCTAssertEqual(phone.status, .phoneHasSensor)
+            XCTAssertEqual(sent.count, count + 1, "the Watch hears it at once, and only once")
+        }
+        settings = Data([2])
+        phone.refresh()
+        XCTAssertEqual(phone.status, .phoneHasSensor, "the same collection goes on")
+    }
+
     func testTheExportedLogShowsBothSidesWithTheIPhonesNumbers() {
         let phone = phone()
         phone.setOn(true)
