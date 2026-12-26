@@ -706,7 +706,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     }
 
     /// The user stopped the sensor on the iPhone before the Watch delivered its last readings.
-    func testTheLastReadingsOfAStoppedSensorAreSavedWithoutAnotherSensor() throws {
+    func testTheLastReadingsOfAStoppedSensorAreSavedWithoutAnotherSensor() async throws {
         let uid = Data([1, 2, 3, 4, 5, 6, 7, 8])
         let profile = DirectWatchLibre2Profile(
             binding: .init(watchID: "watch", deviceID: "TESTSERIAL", sensorSessionID: sensor.id), sensorStartDate: sensor.startDate, sensorUID: uid,
@@ -736,10 +736,12 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(rows().count, 12)
         XCTAssertTrue(rows().allSatisfy { $0.sensor == sensor && $0.isAutomaticWatchReading })
         XCTAssertEqual(minutes(rows().filter { !$0.isSuppressedByFiveMinuteCadence }.map(\.timeStamp)), [12, 17, 22])
+        // The uploads that the import started must not reach the next test.
+        try await settle()
     }
 
     /// The Watch still has readings of an earlier manual handover while it sends automatic ones.
-    func testManualAndAutomaticReadingsInOneMessageAreBothSaved() {
+    func testManualAndAutomaticReadingsInOneMessageAreBothSaved() async throws {
         var all = [20.0, 15, 10].map {
             DirectWatchBgReading(id: "test-\($0)", physicalSensorSessionId: "session", timeStamp: minutesAgo($0), mgDl: 100, overlapWindow: 30,
                                  watchCollectedAt: minutesAgo($0), isAutomatic: $0 == 20 ? nil : true)
@@ -762,6 +764,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(batches().count, 1)
         all = []
         XCTAssertEqual(batches().count, 1, "a manual handover also decides on an empty message")
+        try await settle()
     }
 
     /// 12:05 was deleted. The next processing shows another reading there, as it always did for a manual handover.
