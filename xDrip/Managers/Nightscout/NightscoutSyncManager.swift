@@ -1767,11 +1767,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         guard await uploadDataAsync(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath),
               bgUploadDestination == destination else { return false }
         // During the request it can be deleted, or get another value, which is then sent again.
-        for entry in readings where entry.reading.managedObjectContext != nil && entry.reading.historicalValue == entry.value {
-            entry.reading.watchNightscoutOwned = true
-        }
+        let unchanged = readings.filter { $0.reading.managedObjectContext != nil && $0.reading.historicalValue == $0.value }
+        unchanged.forEach { $0.reading.watchNightscoutOwned = true }
         trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, readings.count)
-        return coreDataManager.saveChangesSynchronously()
+        // Otherwise the same ones would be sent again at once, without an end.
+        return !unchanged.isEmpty && coreDataManager.saveChangesSynchronously()
     }
 
     /// common functionality to upload data to nightscout
