@@ -119,6 +119,13 @@ struct DirectWatchSingleLinkSelection {
         return profile.matches(binding) ? .ready(profile) : .unknown
     }
 
+    // The name is not compared, so this also answers before the iPhone has seen the sensor.
+    static func isInUse(_ profile: DirectWatchLibre2Profile, sensorSessionID: String, watchID: String?, defaults: UserDefaults = .standard) -> Bool {
+        defaults.isMaster && profile.binding.sensorSessionID == sensorSessionID && profile.binding.watchID == watchID
+            && profile.sensorUID == defaults.libreSensorUID && profile.patchInfo == defaults.librePatchInfo
+            && profile.unlockCode == defaults.libreActiveSensorUnlockCode
+    }
+
     static func canPrepare(for peripheralID: NSManagedObjectID, manager: BluetoothPeripheralManaging?) -> Bool {
         guard let manager, let associated = activePeripheral(manager: manager) else { return false }
         return associated.blePeripheral.shouldconnect && associated.objectID == peripheralID

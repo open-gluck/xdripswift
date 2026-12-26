@@ -236,12 +236,16 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         autoHandover.readBluetooth = { [weak self] in
             (self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter)?.isBluetoothOn
         }
+        autoHandover.isStillInUse = { [weak self] profile in
+            guard let self, let sensor = self.sensorsAccessor.fetchActiveSensor() else { return false }
+            return DirectWatchLibre2Phone.isInUse(profile, sensorSessionID: sensor.id, watchID: DirectWatchSingleLinkPhoneCoordinator.selectedWatchID(for: self.session))
+        }
         autoHandover.readSettings = { [weak self] in
-            guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
+            guard let self, let profile = self.autoHandover.settingsProfile else { return nil }
             return self.singleLink.automaticHandoverSettings(for: profile.binding)
         }
         autoHandover.readEssentials = { [weak self] in
-            guard let self, case .ready(let profile) = self.autoHandover.readSensor() else { return nil }
+            guard let self, let profile = self.autoHandover.settingsProfile else { return nil }
             return self.singleLink.automaticHandoverEssentials(for: profile.binding)
         }
         autoHandover.readSensorTime = { [weak self] id in

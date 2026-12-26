@@ -547,6 +547,47 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, sensorStartDate: at(-5_000), at: at(102)), .number(10_204))
     }
 
+    /// Some sensors advertise a name that the iPhone only learns when it sees them. The Watch has the sensor meanwhile.
+    func testChangedSettingsReachTheWatchAfterALaunchWithoutTheSensorsName() throws {
+        phone().setOn(true)
+        sent = []
+        sensor = .unknown
+        settings = Data([2])
+        let relaunched = phone()
+        var isInUse = true
+        relaunched.isStillInUse = { [unowned self] in isInUse && $0.sensorUID == self.uid }
+        relaunched.readSettings = { [unowned self, unowned relaunched] in relaunched.settingsProfile == nil ? nil : self.settings }
+        relaunched.refresh()
+        XCTAssertEqual(sent.last?[Auto.PhoneMessage.settingsKey] as? Data, Data([2]))
+        relaunched.refresh()
+        XCTAssertEqual(sent.count, 1)
+        // For example during a scan.
+        isInUse = false
+        settings = Data([3])
+        relaunched.refresh()
+        XCTAssertEqual(sent.count, 1)
+        sensor = .unavailable
+        isInUse = true
+        XCTAssertNil(relaunched.settingsProfile)
+    }
+
+    func testTheSavedSensorMustStillBeInUse() {
+        let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+        let profile = profile()
+        defaults.isMaster = true
+        defaults.libreSensorUID = profile.sensorUID
+        defaults.librePatchInfo = profile.patchInfo
+        defaults.libreActiveSensorUnlockCode = profile.unlockCode
+        func isInUse(_ session: String = "session", _ watch: String? = "watch") -> Bool {
+            DirectWatchLibre2Phone.isInUse(profile, sensorSessionID: session, watchID: watch, defaults: defaults)
+        }
+        XCTAssertTrue(isInUse())
+        XCTAssertFalse(isInUse("next"))
+        XCTAssertFalse(isInUse("session", nil))
+        defaults.libreSensorUID = Data(repeating: 9, count: 8)
+        XCTAssertFalse(isInUse())
+    }
+
     /// For example a launch before the first unlock. The good file must not be replaced by an empty state.
     func testAStateThatCannotBeReadNowChangesNothing() throws {
         phone().setOn(true)

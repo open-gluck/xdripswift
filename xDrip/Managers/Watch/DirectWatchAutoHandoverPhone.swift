@@ -147,6 +147,7 @@ extension DirectWatchAutoHandover {
     var takeBack: () -> Void = {}
     /// The last number used for this sensor and unlock code, or zero.
     var readStockNumber: (Data, UInt32) -> UInt16 = { _, _ in 0 }
+    var isStillInUse: (DirectWatchLibre2Profile) -> Bool = { _ in false }
     /// The stock number of this sensor must continue above this one.
     var raiseStockNumber: (UInt16, Data) -> Void = { _, _ in }
 
@@ -210,6 +211,18 @@ extension DirectWatchAutoHandover {
     var isOn: Bool { saved.isOn }
     var isActive: Bool { saved.mode?.isEnabled == true }
     var watchReport: Auto.WatchReport? { saved.watchReport.flatMap { $0.generation == saved.mode?.generation ? $0 : nil } }
+
+    /// The sensor whose settings the Watch needs. After a launch, the name of the sensor is only known once the iPhone sees it, and
+    /// the Watch can have it for hours. The saved profile then serves, if `isStillInUse` says that nothing else has changed.
+    var settingsProfile: DirectWatchLibre2Profile? {
+        switch readSensor() {
+        case .ready(let profile): return profile
+        case .unavailable: return nil
+        case .unknown:
+            guard isActive, let profile = Self.profile(of: saved.mode), isStillInUse(profile) else { return nil }
+            return profile
+        }
+    }
 
     /// The switch is only shown for a sensor that can use it, or to turn it off.
     var isAvailable: Bool {
