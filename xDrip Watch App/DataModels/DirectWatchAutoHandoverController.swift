@@ -439,6 +439,11 @@ extension DirectWatchAutoHandover {
                 await ending.value
                 self?.startRadio()
             }
+            // Until the next radio has submitted its request, nothing would wake the app again.
+            beforeSuspension { [weak self] in
+                for _ in 0..<50 where self?.radio == nil { await self?.sleep(0.2) }
+                await self?.settleBeforeSuspension()
+            }
             return
         }
         guard radio == nil, var next = saved, isEnabled || next.mayHavePendingRequest else { return }
@@ -510,14 +515,16 @@ extension DirectWatchAutoHandover {
             prepareForSuspension()
             return
         }
-        beforeSuspension { [weak self] in
-            // Closed straight after a launch, before Bluetooth said whether there is a link.
-            for _ in 0..<10 where self?.isLinkKnown == false { await self?.sleep(0.2) }
-            // Just connected: the first reading needs a few seconds.
-            while self?.isLinkNew == true, self?.isInForeground == false, !Task.isCancelled { await self?.sleep(0.5) }
-            // The disconnect callback submits the next request.
-            if let self, !self.isInForeground, self.prepareForSuspension() { await self.sleep(0.7) }
-        }
+        beforeSuspension { [weak self] in await self?.settleBeforeSuspension() }
+    }
+
+    private func settleBeforeSuspension() async {
+        // Closed straight after a launch, before Bluetooth said whether there is a link.
+        for _ in 0..<10 where !isLinkKnown { await sleep(0.2) }
+        // Just connected: the first reading needs a few seconds.
+        while isLinkNew, !isInForeground, !Task.isCancelled { await sleep(0.5) }
+        // The disconnect callback submits the next request.
+        if !isInForeground, prepareForSuspension() { await sleep(0.7) }
     }
 
     private var isLinkNew: Bool {

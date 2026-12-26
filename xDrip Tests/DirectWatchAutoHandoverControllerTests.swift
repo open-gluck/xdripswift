@@ -1000,6 +1000,25 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertFalse(relaunched.holdsBackOtherRadio)
     }
 
+    /// The iPhone sends a new generation while the Watch waits. Between the two radios nothing would wake the app.
+    func testTheAppStaysAwakeUntilTheNextRadioHasItsRequest() async throws {
+        let controller = try started()
+        controller.background()
+        let first = radio
+        first.onEnd = { try? await Task.sleep(for: .milliseconds(50)) }
+        var work: (@MainActor () async -> Void)?
+        controller.beforeSuspension = { work = $0 }
+        controller.sleep = { [unowned self] _ in
+            try? await Task.sleep(for: .milliseconds(5))
+            if radio !== first, radio.requests.isEmpty { send(.requestNeeded(.disconnected), 1) }
+        }
+        receive(message(try savedRecord().mode, revision: 2, generation: UUID()), by: controller)
+        XCTAssertTrue(radio === first, "never two at once")
+        await (try XCTUnwrap(work))()
+        XCTAssertFalse(radio === first)
+        XCTAssertEqual(radio.requests, [0])
+    }
+
     /// The manual collection starts, and its answer is given, only after the automatic radio is gone, and the app stays awake for it.
     func testAnotherCollectionStartsWhileTheAppIsKeptAwake() async throws {
         for hasTime in [true, false] {
