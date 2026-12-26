@@ -1260,6 +1260,22 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         try third.write([])
         XCTAssertEqual(try Data(contentsOf: third.damagedURL), Data("broken".utf8))
     }
+
+    func testADamagedArchiveIsNotReplacedWithoutACopy() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var archive = DirectWatchArchive<[Int]>(url: directory.appendingPathComponent("archive.json"))
+        // A folder in its place, so that the copy fails.
+        try FileManager.default.createDirectory(at: archive.damagedURL, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: archive.url)
+        XCTAssertThrowsError(try archive.read())
+        XCTAssertFalse(archive.isRead)
+        XCTAssertThrowsError(try archive.write([1]))
+        try FileManager.default.removeItem(at: archive.damagedURL)
+        XCTAssertNil(try archive.read())
+        XCTAssertEqual(try Data(contentsOf: archive.damagedURL), Data("broken".utf8))
+        try archive.write([1])
+    }
 }
 
 /// Each value must be the same after encoding, and together they must have written every field.

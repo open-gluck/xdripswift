@@ -767,10 +767,10 @@ struct DirectWatchArchive<Contents: Codable> {
         do { contents = try JSONDecoder().decode(Contents.self, from: Data(contentsOf: url)) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { contents = nil }
         catch is DecodingError {
+            // Without a copy the file isn't replaced, and this is tried again.
+            try Data(contentsOf: url).write(to: damagedURL, options: .atomic)
             contents = nil
             wasDamaged = true
-            try? FileManager.default.removeItem(at: damagedURL)
-            try? FileManager.default.copyItem(at: url, to: damagedURL)
         }
         isRead = true
         return contents
