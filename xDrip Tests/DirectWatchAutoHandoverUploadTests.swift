@@ -1325,8 +1325,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         defaults.uploadReadingstoDexcomShare = false
         automaticRow(20)
         XCTAssertTrue(core.saveChangesSynchronously())
-        StubServer.mode = .loginPage
-        try await phoneUploads()
+        for mode in [StubServer.Mode.loginPage, .otherEntries] {
+            StubServer.mode = mode
+            try await phoneUploads()
+        }
         StubServer.mode = .up
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.nightscout.keys), [20])
@@ -1445,7 +1447,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
 /// Share refuses a whole request when it has one of its readings. That is the worst case, the real answer is not known.
 private final class StubServer: URLProtocol {
-    enum Mode { case up, down, answerLost, loginPage }
+    enum Mode { case up, down, answerLost, loginPage, otherEntries }
     typealias Entry = (date: Date, hasID: Bool)
 
     private struct State {
@@ -1508,6 +1510,7 @@ private final class StubServer: URLProtocol {
             state.requests += 1
             guard state.mode != .down else { return nil }
             if state.mode == .loginPage { return (200, Data("<html></html>".utf8)) }
+            if state.mode == .otherEntries { return (200, Data(#"[{"type":"sgv","date":1000},null]"#.utf8)) }
             if isShare { return answerShare(path, body) }
             if request.httpMethod == "DELETE" {
                 // Like Nightscout, it looks for the time and type, and not for an id.

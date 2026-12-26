@@ -1796,7 +1796,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
         // Nightscout answers with the saved entries. A login page, for example, also has a successful status.
         guard result.successFull() else { return false }
-        guard let saved = answer.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [Any], saved.count >= payloads.count else {
+        let entries = answer.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [Any] ?? []
+        let saved = Set(entries.compactMap { $0 as? [String: Any] }.filter { $0["type"] as? String == "sgv" }.compactMap { ($0["date"] as? NSNumber)?.int64Value })
+        guard readings.contains(where: { saved.contains($0.date.toMillisecondsAsInt64()) }) else {
             trace("Nightscout answered without the saved entries, the Watch readings are sent again later", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
             return false
         }
@@ -1805,11 +1807,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         func isGone(_ reading: BgReading) -> Bool {
             reading.managedObjectContext == nil || reading.isDeleted || reading.isSuppressedByFiveMinuteCadence
         }
-        let unchanged = readings.filter { !isGone($0.reading) && $0.reading.historicalValue == $0.value }
+        let unchanged = readings.filter { saved.contains($0.date.toMillisecondsAsInt64()) && !isGone($0.reading) && $0.reading.historicalValue == $0.value }
         let gone = readings.filter { isGone($0.reading) }
         unchanged.forEach { $0.reading.watchNightscoutOwned = true }
         gone.filter { $0.reading.managedObjectContext != nil }.forEach { $0.reading.watchNightscoutOwned = false }
-        trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, readings.count)
+        trace("Nightscout accepted %{public}d Watch readings", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, unchanged.count)
         // Otherwise the same ones would be sent again at once, without an end.
         let mayContinue = coreDataManager.saveChangesSynchronously() && !unchanged.isEmpty
         await deleteBgReadingEntriesAtNightscout(timeStamps: gone.map(\.date))
