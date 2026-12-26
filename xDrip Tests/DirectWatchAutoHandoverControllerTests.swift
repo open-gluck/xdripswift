@@ -1120,6 +1120,28 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertTrue(damaged.acceptsSettings(of: message(mode, measuredAt: at(10))))
     }
 
+    func testAClockSetBackHidesNoSilentLinkAndRepeatsNoPause() throws {
+        let controller = try started()
+        connect(600)
+        frame(600)
+        now = at(0)
+        controller.check("test")
+        XCTAssertEqual(radio.disconnects, 0, "the link gets its full time again")
+        now = at(6)
+        controller.check("test")
+        XCTAssertEqual(radio.disconnects, 1)
+
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let paused = try started()
+        for _ in 0..<3 { connect(600); drop(600) }
+        now = at(0)
+        paused.check("test")
+        send(.requestNeeded(.disconnected), 0)
+        XCTAssertEqual(radio.requests.last, 600)
+        send(.requestNeeded(.disconnected), 8)
+        XCTAssertEqual(radio.requests.last, 120)
+    }
+
     func testAStateThatIsReadableAgainContinues() throws {
         _ = try started()
         let data = try Data(contentsOf: stateURL)

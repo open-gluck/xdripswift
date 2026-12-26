@@ -543,10 +543,9 @@ extension DirectWatchAutoHandover {
         retryLoading()
         saveAgain()
         guard isEnabled, var record = saved?.record else { return }
-        if record.resumeDelaysIfDue(at: now()) {
-            write("delayed requests are tried again")
-            update(record)
-        }
+        record.correctFutureTimes(at: now())
+        if record.resumeDelaysIfDue(at: now()) { write("delayed requests are tried again") }
+        update(record)
         radio?.checkConnection()
         let gap = record.gapWhileConnected(at: now())
         guard connection != nil, !isReleasing, gap > Auto.Limits.maximumGapWhileConnected else { return }
@@ -616,6 +615,7 @@ extension DirectWatchAutoHandover {
     private func handle(_ event: Auto.RadioEvent) {
         guard var record = saved?.record else { return }
         let now = now()
+        record.correctFutureTimes(at: now)
         guard isEnabled else {
             // Turned off before Bluetooth was ready. Only the pending request is left to cancel.
             switch event {

@@ -580,6 +580,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
     func testAClockSetBackDoesNotKeepTheHoldOpen() {
         var record = record()
         read(&record, 1_000)
+        record.correctFutureTimes(at: at(0))
         record.readingReceived(sensorMinute: 6_001, at: at(0))
         XCTAssertEqual(record.holdStartedAt, at(0))
         XCTAssertTrue(releases(record, 20))

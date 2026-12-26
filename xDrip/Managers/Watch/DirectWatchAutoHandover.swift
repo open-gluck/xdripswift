@@ -815,6 +815,16 @@ enum DirectWatchAutoHandover {
             date > now.addingTimeInterval(Limits.clockTolerance)
         }
 
+        /// After the clock was set back, times from before would hide a silent link, keep a hold open and repeat a pause until
+        /// the clock has caught up. Call it on each wake and event.
+        mutating func correctFutureTimes(at now: Date) {
+            func corrected(_ date: Date?, latest: Date) -> Date? { date.map { Self.isInFuture($0, latest) ? latest : $0 } }
+            connectedAt = corrected(connectedAt, latest: now)
+            lastWatchReadingAt = corrected(lastWatchReadingAt, latest: now)
+            holdStartedAt = corrected(holdStartedAt, latest: now)
+            notBefore = corrected(notBefore, latest: now.addingTimeInterval(Limits.pauseWithoutReading))
+        }
+
         /// Returns false for news about something else, from the future, or older than what is known.
         mutating func apply(_ news: PhoneEvidence, at now: Date) -> Bool {
             guard news.generation == mode.generation, news.sensorUID == mode.sensorUID,
@@ -848,8 +858,6 @@ enum DirectWatchAutoHandover {
             connectionsWithoutReading = 0
             clearDelay()
             if phase != .holding { takeOver(at: now) }
-            // A clock that was set back would otherwise keep this hold open until it catches up.
-            if let holdStartedAt, Self.isInFuture(holdStartedAt, now) { self.holdStartedAt = now }
             lastWatchReadingAt = now
         }
 
@@ -991,7 +999,7 @@ enum DirectWatchAutoHandover {
         /// A link found without its connect callback, for example after a relaunch. Without a start time, a silent link
         /// would never be closed. A hold that continues keeps its own.
         mutating func adoptConnection(at now: Date) {
-            if connectedAt.map({ Self.isInFuture($0, now) }) ?? true { connectedAt = now }
+            connectedAt = connectedAt ?? now
         }
 
         /// Call when a connection ended after an unlock but before a reading. A refused number looks the same.
