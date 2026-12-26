@@ -737,6 +737,20 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    /// Nothing but the iPhone's own numbers is known, and the sensor is scanned again.
+    func testADamagedNumberFileAfterANormalNumber() throws {
+        for isReservation in [true, false] {
+            try withNumbers { directory, numbers in
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42, stockNumber: 3))
+                numbers.frameReceived(sensorMinute: 5_000, sensorUID: uid, at: at(5_000))
+                XCTAssertEqual(numbers.next(after: 3, sensorUID: uid, unlockCode: 42, at: at(5_000)), .number(10_000))
+                let store = Auto.NumberStore(directory: directory, sensorUID: uid, unlockCode: 42)
+                try Data("broken".utf8).write(to: isReservation ? store.url : Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))
+                XCTAssertEqual(Auto.PhoneNumbers(directory: directory).next(after: 0, sensorUID: uid, unlockCode: 42, at: at(4_990)), .number(10_002))
+            }
+        }
+    }
+
     func testADamagedNumberFileOnlyRefusesWhenNothingElseIsKnown() throws {
         try withNumbers { directory, _ in
             try Data("broken".utf8).write(to: Auto.manualNumberURL(directory: directory, sensorUID: uid, unlockCode: 42))

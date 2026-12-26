@@ -283,7 +283,11 @@ enum DirectWatchAutoHandover {
                 // The caller keeps the last number as well.
                 if saved.isDamaged, otherKnownNumber == 0 { return .failure(.storage) }
                 let next = nextNumber(after: saved.last, otherKnownNumber: max(otherKnownNumber, saved.highest), anchor: anchor, at: now, device: device)
-                if case .success(let reservation) = next { try DirectWatchSettings.writeJSONAtomically(reservation, to: url) }
+                if case .success(let reservation) = next {
+                    // The iPhone keeps it in both files, because one of them can be damaged later.
+                    if device == .phone { try DirectWatchSettings.writeJSONAtomically(reservation.number, to: highestURL) }
+                    try DirectWatchSettings.writeJSONAtomically(reservation, to: url)
+                }
                 return next
             } catch { return .failure(.storage) }
         }
