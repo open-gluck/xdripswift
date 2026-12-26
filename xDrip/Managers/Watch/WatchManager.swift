@@ -269,10 +269,9 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         }
         autoHandover.letGo = { [weak self] duration in
             guard let transmitter = self?.bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter,
-                  transmitter.getConnectionStatus() == .connected else { return false }
+                  transmitter.letGo(for: duration) else { return false }
             // Otherwise iOS could suspend the app at once, and carry out the delayed request minutes late.
             let time = DirectWatchAutoHandover.BackgroundTime("Libre 2 pause")
-            transmitter.letGo(for: duration)
             let start = Date()
             self?.meetingPause = Task { @MainActor in
                 while !Task.isCancelled, !DirectWatchAutoHandover.endsMeeting(startedAt: start, now: Date(),

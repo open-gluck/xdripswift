@@ -286,6 +286,7 @@ final class BluetoothPeripheralDisplayStatusTests: XCTestCase {
 
         XCTAssertFalse(original === replacement)
         XCTAssertEqual(replacement.maxSensorAgeInDays(), 15.5)
+        XCTAssertFalse(replacement.letGo(for: 1), "not connected, so there is no pause for the Watch")
         manager.setBluetoothTransmitterToNil(forBluetoothPeripheral: sensor)
     }
 
