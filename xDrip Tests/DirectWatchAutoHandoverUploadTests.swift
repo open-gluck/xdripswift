@@ -667,7 +667,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             }
             // The import starts the uploads itself.
             if kind == "manual" { try await settle() } else { try await phoneUploads() }
-            XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [3], kind)
+            XCTAssertEqual(StubServer.nightscoutPosts.map(\.count), [3], "\(kind) \(StubServer.nightscoutPosts.map { minutes($0.map(\.date)) })")
             XCTAssertTrue(StubServer.nightscoutPosts.flatMap { $0 }.allSatisfy(\.hasID), kind)
             XCTAssertEqual(StubServer.sharePosts.map(\.count), [3], kind)
             // The answer was lost: Dexcom Share refuses the whole request.
