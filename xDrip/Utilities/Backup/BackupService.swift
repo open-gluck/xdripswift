@@ -25,6 +25,9 @@ final class BackupService: @unchecked Sendable {
         UserDefaults.Key.careLinkPatientAliases.rawValue,
         UserDefaults.Key.careLinkDeviceOffsets.rawValue,
         "pendingHealthKitReplacements",
+        // What was sent or missed belongs to the readings of this installation.
+        BgReadingsAccessor.stateKey(of: .nightscout), BgReadingsAccessor.stateKey(of: .dexcomShare),
+        HealthKitManager.missedWatchReadingsKey,
         // Ignore retired OS-AID delay settings stored on older installations.
         "loopDelaySchedule", "loopDelayValueInMinutes", "timeStampLatestLoopSharedBgReading",
         "healthKitSyncVersion",
