@@ -1646,7 +1646,8 @@ extension DirectWatchSingleLinkRadio {
     private func updateMissedReadingNotification() {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: DirectWatchCompatibility.missedReadingNotificationIDs)
-        guard missedReadingNotificationsEnabled, !storageFailed else { return }
+        // The automatic mode goes on without storage.
+        guard missedReadingNotificationsEnabled, !storageFailed || autoHandover.isEnabled else { return }
         let collectedAt = currentReadings().first { !$0.isWatchBackfill }?.watchCollectedAt
         let reference: Date
         if let activeSingleLink, activeSingleLink.alerts != nil {
@@ -1788,7 +1789,7 @@ extension DirectWatchSingleLinkRadio {
         reading.watchDexcomShareOwned = ownership.dexcomShare
         guard commit(reading, updateSession: updateSession) else {
             // The automatic mode goes on, so its earlier alerts stay.
-            if !isAutomatic { clearNotifications(ConstantsDirectWatch.notificationIDs) }
+            if isAutomatic { updateMissedReadingNotification() } else { clearNotifications(ConstantsDirectWatch.notificationIDs) }
             // A low must be noticed also when it can't be saved.
             alertIfLow(reading, alerts: alerts)
             return false
