@@ -966,8 +966,9 @@ final class BackupService: @unchecked Sendable {
                 reading.watchCollectedLive = record.watchCollectedLive.nsNumber
                 reading.watchAdjustedValue = record.watchAdjustedValue.nsNumber
                 reading.usesWatchCollectedAdjustment = record.usesWatchCollectedAdjustment.nsNumber
-                reading.watchNightscoutOwned = record.watchNightscoutOwned ?? false
-                reading.watchDexcomShareOwned = record.watchDexcomShareOwned ?? false
+                // Another address or account may have got an automatic reading.
+                reading.watchNightscoutOwned = record.watchNightscoutOwned == true && !reading.isAutomaticWatchReading
+                reading.watchDexcomShareOwned = record.watchDexcomShareOwned == true && !reading.isAutomaticWatchReading
             }
             ids.insert(record.id)
             added += 1

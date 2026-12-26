@@ -388,6 +388,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// The choice is made on the main thread before each upload.
     func testAWeekOfReadingsEachMinuteIsChosenQuickly() {
+        remember("test")
         for minute in 1...(7 * 24 * 60 - 10) { automaticRow(Double(minute)).watchNightscoutOwned = minute % 5 == 0 }
         XCTAssertTrue(core.saveChangesSynchronously())
         let startedAt = Date()
@@ -511,6 +512,11 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await watchUploads()
         XCTAssertTrue(StubServer.nightscoutPosts.isEmpty)
         XCTAssertEqual(watch.nightscoutUploader.pendingCount, 0)
+    }
+
+    /// As before the first import. Without it, the flags of automatic rows don't count.
+    private func remember(_ destination: String) {
+        _ = accessor.checkedReadings(for: .nightscout, destination: destination, since: minutesAgo(60), lastUpload: nil, beforeImport: true)
     }
 
     private func rows() -> [BgReading] {
@@ -755,6 +761,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         func chosen(_ destination: String) -> [Double] {
             minutes(accessor.automaticReadingsToUpload(to: .nightscout, destination: destination, since: minutesAgo(60), lastUpload: nil, minutesApart: 4.75).map(\.timeStamp))
         }
+        remember("first")
         automaticRow(20).watchNightscoutOwned = true
         XCTAssertTrue(core.saveChangesSynchronously())
         XCTAssertEqual(chosen("first"), [])
@@ -805,7 +812,9 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             try startOver()
             StubServer.reset()
             defaults.storeFrequentReadingsInNightscout = isFrequent
+            (defaults.timeStampLatestNightscoutUploadedBgReading, defaults.timeStampLatestDexcomShareUploadedBgReading) = (nil, nil)
             // From an earlier handover: only since then are the uploads of the iPhone recorded.
+            XCTAssertTrue(nightscout.checkAutomaticDestination() && share.checkAutomaticDestination())
             let earlier = automaticRow(60)
             (earlier.watchNightscoutOwned, earlier.watchDexcomShareOwned) = (true, true)
             for (last, watch) in [(45.0, []), (40, []), (35, [39.0, 38, 37, 36]), (30, []), (25, [])] {
@@ -937,6 +946,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
     func testTheSpacingBetweenAutomaticAndOtherReadings() throws {
         func chosen(_ build: () -> Void, lastUpload: Date? = nil) throws -> [Double] {
             try startOver()
+            remember("test")
             build()
             XCTAssertTrue(core.saveChangesSynchronously())
             return minutes(accessor.automaticReadingsToUpload(to: .nightscout, destination: "test", since: minutesAgo(60), lastUpload: lastUpload, minutesApart: 4.75).map(\.timeStamp))
@@ -1342,6 +1352,32 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertTrue(core.saveChangesSynchronously())
         XCTAssertEqual(chosen("first"), [])
         XCTAssertEqual(chosen("second"), [18])
+    }
+
+    /// The saved record of the service is lost, for example because the readings come from a backup.
+    func testFlagsOfAnUnknownDestinationDoNotCount() async throws {
+        let row = automaticRow(20)
+        (row.watchNightscoutOwned, row.watchDexcomShareOwned) = (true, true)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        assertServer([20])
+    }
+
+    func testARestoredAutomaticReadingIsNotMarkedAsSent() async throws {
+        let row = automaticRow(20)
+        (row.watchNightscoutOwned, row.watchDexcomShareOwned) = (true, true)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let service = BackupService(coreDataManager: core)
+        let archive = try await service.createBackup(options: BackupOptions(
+            includesSettings: false, includesAccounts: false, includesBgReadings: true, includesTreatments: false, passphrase: "test"))
+        defer { try? FileManager.default.removeItem(at: archive.url.deletingLastPathComponent()) }
+        let inspection = try service.inspectBackup(at: archive.url, passphrase: "test")
+        let other = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        _ = try await BackupService(coreDataManager: other).restore(inspection: inspection, mode: .fillGaps, restoresSettings: false,
+                                                                    restoredAccountCategories: [])
+        let restored = try XCTUnwrap(other.mainManagedObjectContext.fetch(BgReading.fetchRequest()).first)
+        XCTAssertTrue(restored.isAutomaticWatchReading)
+        XCTAssertFalse(restored.watchNightscoutOwned || restored.watchDexcomShareOwned)
     }
 }
 

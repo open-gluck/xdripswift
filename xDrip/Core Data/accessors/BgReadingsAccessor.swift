@@ -85,10 +85,11 @@ class BgReadingsAccessor: ObservableObject {
         guard saved != nil || beforeImport || rows.contains(where: \.isAutomaticWatchReading) else { return ([], [], .distantPast) }
         let digest = destination.sha256()
         var state = saved ?? .init(destination: digest)
-        if state.destination != digest {
+        // Without a saved state, nobody knows who got them.
+        if saved?.destination != digest {
             rows.filter(\.isAutomaticWatchReading).forEach { $0[keyPath: Self.sentFlag(of: service)] = false }
             guard coreDataManager.saveChangesSynchronously() else { return nil }
-            state = .init(destination: digest, ignoredUpload: lastUpload, changedAt: Date())
+            if saved != nil { state = .init(destination: digest, ignoredUpload: lastUpload, changedAt: Date()) }
         }
         if lastUpload != state.ignoredUpload {
             state.ignoredUpload = nil
