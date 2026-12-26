@@ -124,6 +124,8 @@ import Security
     /// They were in a queue that was damaged. Not while it can't be read for a moment.
     var hasNoSettings: Bool { !storageReadFailed && store.configuration == nil }
 
+    var settingsRevision: Double? { store.configuration.flatMap { $0.returnedGrantID == nil ? $0.revision : nil } }
+
     private func readStore() {
         do {
             store = try JSONDecoder().decode(Store.self, from: Data(contentsOf: storeURL))

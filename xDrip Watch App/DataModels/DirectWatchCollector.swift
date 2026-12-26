@@ -515,6 +515,7 @@ extension DirectWatchSingleLinkRadio {
         }
         if singleLinkBlocksConfiguredRadio { uploadCoordinator.restoreSingleLinkUploads(revision: nil) }
         restoreSingleLinkRadio()
+        if canUseAutoHandover { autoHandover.compareUploadSettings(with: uploadCoordinator.settingsRevision) }
         if canUseAutoHandover, let revision = autoHandover.saved?.uploadRevision {
             uploadCoordinator.restoreSingleLinkUploads(revision: revision)
         }

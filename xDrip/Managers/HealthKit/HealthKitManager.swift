@@ -299,7 +299,7 @@ public class HealthKitManager: NSObject {
         })
     }
 
-    /// The others are stored already or too close to a stored or chosen one, and leave the pending list.
+    /// What is stored already or too close to a stored one leaves the pending list. Next to a chosen one, it waits for that save.
     func automaticReadingsToStore(_ readings: [BgReadingSnapshot], stored: [(id: String, date: Date, value: Double)]) -> [BgReadingSnapshot] {
         // It can be turned off during the query.
         guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized else { return [] }
@@ -321,7 +321,9 @@ public class HealthKitManager: NSObject {
             stored.contains { $0.id == reading.id && abs($0.value - (pendingHealthKitReplacements[reading.id] ?? 0)) > 0.01 }
         } + BgReading.spaced(
             waiting.filter { !storedIDs.contains($0.id) }, by: \.timeStamp, taken: stored.map(\.date), minutesApart: minutesApart)
-        let leftOut = Set(waiting.map(\.id)).subtracting(chosen.map(\.id))
+        let leftOut = Set(waiting.filter { reading in
+            storedIDs.contains(reading.id) || stored.contains { abs($0.date.timeIntervalSince(reading.timeStamp)) < minutesApart * 60 }
+        }.map(\.id)).subtracting(chosen.map(\.id))
         if !leftOut.isEmpty { pendingHealthKitReplacements = pendingHealthKitReplacements.filter { !leftOut.contains($0.key) } }
         return chosen
     }

@@ -425,6 +425,15 @@ extension DirectWatchAutoHandover {
         onChange()
     }
 
+    /// At launch. The app can have ended after the uploaders saved newer settings and before this did. They are used at once, and the
+    /// iPhone sends all settings again.
+    func compareUploadSettings(with revision: Double?) {
+        guard isEnabled, var next = saved, let old = next.uploadRevision, old != revision else { return }
+        if let revision, revision > old { next.uploadRevision = revision }
+        next.settingsAt = nil
+        keep(next)
+    }
+
     /// Sent to the iPhone with other messages. The uploaders keep their settings, and can lose them alone.
     func report(from defaults: UserDefaults = .standard, hasNoUploadSettings: Bool = false) -> Auto.WatchReport? {
         saveAgain()

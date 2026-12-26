@@ -1123,6 +1123,9 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         func chosen(_ snapshots: [BgReadingSnapshot], stored: [BgReading]) -> [Double] {
             minutes(manager.automaticReadingsToStore(snapshots, stored: stored.map { ($0.id, $0.timeStamp, 100) }).map(\.timeStamp))
         }
+        // Nothing is stored yet, and saving the chosen one can fail.
+        XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp >= minutesAgo(4) }, stored: []), [4])
+        XCTAssertEqual(waiting(), Set(rows.map(\.id)))
         // The newest one arrived first and is stored. None of the others may be lost because of it.
         XCTAssertEqual(chosen(snapshots.filter { $0.timeStamp >= minutesAgo(5) }, stored: [rows[0]]), [5])
         XCTAssertEqual(waiting(), Set((5..<20).map { rows[$0].id }), "the stored one and those that are too close don't wait any more")
@@ -1147,7 +1150,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         rows[15].calculatedValue = 120
         XCTAssertTrue(core.saveChangesSynchronously())
         manager.takeOverMissedWatchReadings()
-        XCTAssertEqual(waiting(), Set(rows.indices.filter { $0 != 10 }.map { rows[$0].id }))
+        // The hidden one was next to a chosen one. The next pass doesn't find it any more.
+        XCTAssertEqual(waiting().subtracting([rows[10].id]), Set(rows.indices.filter { $0 != 10 }.map { rows[$0].id }))
         XCTAssertEqual(chosen(snapshots.filter { (minutesAgo(15)...minutesAgo(14)).contains($0.timeStamp) }, stored: [rows[14], rows[15]]), [15], "only the changed value")
         XCTAssertFalse(waiting().contains(rows[14].id))
     }
@@ -1462,6 +1466,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let row = automaticRow(20)
         (row.watchNightscoutOwned, row.watchDexcomShareOwned) = (true, true)
         automaticRow(18).isSuppressedByFiveMinuteCadence = true
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        let (recovered, manual) = (ownRow(30, isLive: false), ownRow(40))
+        BgReadingsAccessor.markAsSent(recovered, nightscout: true, dexcomShare: false, isAutomatic: true)
+        manual.watchNightscoutOwned = true
         XCTAssertTrue(core.saveChangesSynchronously())
         let service = BackupService(coreDataManager: core)
         let archive = try await service.createBackup(options: BackupOptions(
@@ -1481,6 +1489,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let restored = try XCTUnwrap(other.mainManagedObjectContext.fetch(BgReading.fetchRequest()).first { $0.id == row.id })
         XCTAssertTrue(restored.isAutomaticWatchReading)
         XCTAssertFalse(restored.watchNightscoutOwned || restored.watchDexcomShareOwned)
+        let owned = try other.mainManagedObjectContext.fetch(BgReading.fetchRequest()).filter(\.watchNightscoutOwned).map(\.id)
+        XCTAssertEqual(owned, [manual.id], "only the one of a manual handover")
     }
 
     /// The app of the Watch can be started before the first unlock after a restart. Each queue recovers without the other one.
@@ -1637,6 +1647,23 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(5)
         nightscout.replaceBgReadingsInNightscout(bgReadings: [recovered, own])
         try await settle()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [10])
+    }
+
+    /// The Watch reports its copy while the correction waits.
+    func testAWaitingCorrectionOfAReadingTheWatchSentIsDropped() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        let recovered = ownRow(20, isLive: false)
+        let own = ownRow(10)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        nightscout.replaceBgReadingsInNightscout(bgReadings: [recovered, own])
+        try await settle()
+        XCTAssertEqual(StubServer.nightscout.count, 0, "nothing is uploaded yet, so they wait")
+        BgReadingsAccessor.markAsSent(recovered, nightscout: true, dexcomShare: false, isAutomatic: true)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(5)
+        try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.nightscout.keys), [10])
     }
 
@@ -2038,8 +2065,10 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         let restarted = DirectWatchUploadCoordinator(nightscoutUploader: .init(directory: watchDirectory, send: StubServer.fromWatch),
                                                      dexcomShareUploader: .init(directory: watchDirectory, send: StubServer.fromWatch))
         XCTAssertTrue(restarted.hasNoSettings, "the Watch asks the iPhone for them")
+        XCTAssertNil(restarted.settingsRevision)
         startWatch()
         XCTAssertFalse(watch.hasNoSettings)
+        XCTAssertEqual(watch.settingsRevision, defaults.double(forKey: DirectWatchSettings.revisionKey))
         XCTAssertTrue(watch.nightscoutUploader.isReady && watch.dexcomShareUploader.isReady)
         for name in names {
             XCTAssertEqual(try Data(contentsOf: watchDirectory.appendingPathComponent(name + ".damaged")), Data("broken".utf8))

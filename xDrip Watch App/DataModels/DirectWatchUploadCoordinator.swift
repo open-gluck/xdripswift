@@ -130,6 +130,12 @@ import Foundation
 
     var hasNoSettings: Bool { nightscoutUploader.hasNoSettings || dexcomShareUploader.hasNoSettings }
 
+    /// Of the settings that both uploaders have saved, unless they are from a manual handover.
+    var settingsRevision: Double? {
+        let (nightscout, dexcomShare) = (nightscoutUploader.settingsRevision, dexcomShareUploader.settingsRevision)
+        return nightscout == dexcomShare ? nightscout : nil
+    }
+
     func compareQueues(with readings: [DirectWatchBgReading], pendingIDs: Set<String>) {
         reconcileStagedReadings(in: readings)
         // The app can have ended after the iPhone confirmed readings and before their uploads were given back.

@@ -614,6 +614,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     }
     
     private func replacementsOfUploadedReadings() -> [BgReadingReplacementPayload] {
+        // The Watch can have reported its copy after the correction was queued.
+        for date in BgReadingsAccessor.sentByWatch(to: .nightscout) { pendingHistoricalBgReplacements.removeValue(forKey: date) }
         guard !pendingHistoricalBgReplacements.isEmpty else { return [] }
         let latestUploaded = UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading ?? .distantPast
         // Nightscout has these already, although the iPhone's own uploads are older.

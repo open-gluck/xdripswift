@@ -551,6 +551,8 @@ final class BackupService: @unchecked Sendable {
         let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
         request.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: true)]
         request.fetchBatchSize = 1000
+        // These count as sent only for the addresses of this installation, like the automatic readings themselves.
+        let (inNightscout, inDexcomShare) = (BgReadingsAccessor.sentByWatch(to: .nightscout), BgReadingsAccessor.sentByWatch(to: .dexcomShare))
         return try context.fetch(request).map {
             BackupBgReading(
                 id: $0.id,
@@ -582,8 +584,8 @@ final class BackupService: @unchecked Sendable {
                 watchCollectedLive: $0.watchCollectedLive?.boolValue,
                 watchAdjustedValue: $0.watchAdjustedValue?.doubleValue,
                 usesWatchCollectedAdjustment: $0.usesWatchCollectedAdjustment?.boolValue,
-                watchNightscoutOwned: $0.watchNightscoutOwned ? true : nil,
-                watchDexcomShareOwned: $0.watchDexcomShareOwned ? true : nil
+                watchNightscoutOwned: $0.watchNightscoutOwned && !inNightscout.contains($0.timeStamp) ? true : nil,
+                watchDexcomShareOwned: $0.watchDexcomShareOwned && !inDexcomShare.contains($0.timeStamp) ? true : nil
             )
         }
     }
