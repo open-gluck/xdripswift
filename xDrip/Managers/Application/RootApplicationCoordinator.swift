@@ -1482,10 +1482,17 @@ import AppIntents
                             newReadingCreated = true
                             statisticsManager?.invalidate()
                         }
-                        // After an automatic handover, the iPhone uploads its own copy itself.
-                        if matchingReading.isAutomaticWatchReading || glucose.automaticWatchIDPrefix == nil {
-                            if glucose.watchNightscoutOwned { matchingReading.watchNightscoutOwned = true }
-                            if glucose.watchDexcomShareOwned { matchingReading.watchDexcomShareOwned = true }
+                        // After an automatic handover, the iPhone uploads and corrects its own copy itself, unless a service got the
+                        // Watch's copy before the iPhone's upload came that far.
+                        let isShared = matchingReading.isAutomaticWatchReading || glucose.automaticWatchIDPrefix == nil
+                        func isStillToSend(after lastUpload: Date?) -> Bool {
+                            matchingReading.watchAdjustedValue == nil && matchingReading.timeStamp > lastUpload ?? .distantPast
+                        }
+                        if glucose.watchNightscoutOwned, isShared || isStillToSend(after: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading) {
+                            matchingReading.watchNightscoutOwned = true
+                        }
+                        if glucose.watchDexcomShareOwned, isShared || isStillToSend(after: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading) {
+                            matchingReading.watchDexcomShareOwned = true
                         }
                     } else if duplicateReading, !glucose.valueIsFromWatch, allowsSharedCollection,
                               matchingReading?.recordPhoneCollection(isBackfill: glucose.isHistoricalCollection) == true {

@@ -688,9 +688,9 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             try await syncAll()
             try await phoneUploads()
             XCTAssertFalse(row.isAutomaticWatchReading)
-            XCTAssertFalse(row.watchNightscoutOwned || row.watchDexcomShareOwned, "a new address gets it, too")
+            XCTAssertEqual([row.watchNightscoutOwned, row.watchDexcomShareOwned], [watchSent, watchSent])
             for dates in [Array(StubServer.nightscout.keys), Array(StubServer.share)] {
-                XCTAssertTrue(minutes(dates).map { ($0 * 10).rounded() / 10 }.contains(20.1))
+                XCTAssertEqual(minutes(dates).map { ($0 * 10).rounded() / 10 }, [watchSent ? 20 : 20.1], "once, and not a few seconds apart")
             }
         }
     }
