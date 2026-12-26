@@ -1161,10 +1161,14 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         _ = ownRow(20)
         // Newer, but it arrived before that, so Apple Health had it.
         automaticRow(5).watchReceivedAt = minutesAgo(4)
+        // The Watch sent it late.
+        let old = automaticRow(8 * 24 * 60)
+        row.watchReceivedAt = old.watchReceivedAt
         XCTAssertTrue(core.saveChangesSynchronously())
+        let both = [row.id, old.id].sorted()
         defaults.storeReadingsInHealthkit = true
         defaults.timeStampLatestHealthKitStoreBgReading = now
-        for (isInitialized, expected) in [(false, []), (true, [row.id]), (true, [])] {
+        for (isInitialized, expected) in [(false, []), (true, both), (true, [])] {
             defaults.removeObject(forKey: "pendingHealthKitReplacements")
             let manager = HealthKitManager(coreDataManager: core, isInitialized: isInitialized)
             if !isInitialized { manager.takeOverWatchReadings([row]) }
@@ -1178,7 +1182,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         manager.takeOverWatchReadings([row])
         manager.healthKitInitialized = true
         manager.storeBgReadings()
-        XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), [row.id])
+        XCTAssertEqual((defaults.dictionary(forKey: "pendingHealthKitReplacements") ?? [:]).keys.sorted(), both)
     }
 
     func testAppleHealthGetsAReadingOnceAlsoAfterAFailedSave() async throws {

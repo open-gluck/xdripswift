@@ -250,14 +250,20 @@ public class HealthKitManager: NSObject {
 
     /// When the first reading arrived while Apple Health was off or not authorized.
     static let missedWatchReadingsKey = "healthKitMissedWatchReadings"
+    /// The newest ones, because it can have been off for months. A week with a reading each minute.
+    static let maximumMissedReadings = 7 * 24 * 60
 
     /// Only what arrived while it was off. Everything else was stored once, and the user can have deleted it in Apple Health.
     /// After a failed fetch, the next storage tries again.
     func takeOverMissedWatchReadings() {
         guard UserDefaults.standard.storeReadingsInHealthkit, healthKitInitialized,
-              let missed = UserDefaults.standard.object(forKey: Self.missedWatchReadingsKey) as? Date,
-              let readings = try? bgReadingsAccessor.automaticReadings(since: Date(timeIntervalSinceNow: -7 * 24 * 60 * 60)) else { return }
-        takeOverWatchReadings(readings.filter { $0.watchReceivedAt ?? .distantPast >= missed })
+              let missed = UserDefaults.standard.object(forKey: Self.missedWatchReadingsKey) as? Date else { return }
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "id BEGINSWITH %@ AND watchReceivedAt >= %@", BgReading.automaticWatchIDPrefix, missed as NSDate)
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: false)]
+        request.fetchLimit = Self.maximumMissedReadings
+        guard let readings = try? coreDataManager.mainManagedObjectContext.fetch(request) else { return }
+        takeOverWatchReadings(readings)
         UserDefaults.standard.removeObject(forKey: Self.missedWatchReadingsKey)
     }
 
