@@ -913,10 +913,11 @@ enum DirectWatchAutoHandover {
         }
 
         /// For readings from the sensor's history. The ones after the last known reading are missing on both devices, also
-        /// those from before this hold.
+        /// those from before this hold. When none is known, the iPhone gets all of them and only adds what it doesn't have.
         func permitsBackfill(measuredAt date: Date) -> Bool {
             guard let holdStartedAt else { return false }
-            return date > min(holdStartedAt, evidence?.lastOwnReadingAt ?? readingBeforeHoldAt ?? holdStartedAt)
+            guard let last = evidence?.lastOwnReadingAt ?? readingBeforeHoldAt else { return true }
+            return date > min(holdStartedAt, last)
         }
 
         private func phoneCollected(after start: Date, before end: Date) -> Bool {

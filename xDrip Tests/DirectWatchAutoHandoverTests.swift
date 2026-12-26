@@ -1222,7 +1222,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         var record = record()
         XCTAssertFalse(record.permitsBackfill(measuredAt: at(5)))
         read(&record, 10)
-        XCTAssertFalse(record.permitsBackfill(measuredAt: at(9)), "the iPhone may have it")
+        XCTAssertTrue(record.permitsBackfill(measuredAt: at(9)), "nothing is known about the iPhone's readings")
         XCTAssertTrue(record.permitsBackfill(measuredAt: at(11)))
         // The iPhone was away during the release, and said nothing.
         for minute in 11...30 { read(&record, Double(minute)) }
