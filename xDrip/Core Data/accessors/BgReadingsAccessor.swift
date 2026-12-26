@@ -75,6 +75,24 @@ class BgReadingsAccessor: ObservableObject {
         service == .nightscout ? \.watchNightscoutOwned : \.watchDexcomShareOwned
     }
 
+    private static func savedState(of service: DirectWatchUploadService) -> ServiceState? {
+        UserDefaults.standard.data(forKey: stateKey(of: service)).flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) }
+    }
+
+    /// The Watch says which services have its copy of a reading that is stored already.
+    static func markAsSent(_ row: BgReading, nightscout: Bool, dexcomShare: Bool, isAutomatic: Bool, defaults: UserDefaults = .standard) {
+        for (service, isSent, lastUpload) in [(DirectWatchUploadService.nightscout, nightscout, defaults.timeStampLatestNightscoutUploadedBgReading),
+                                              (.dexcomShare, dexcomShare, defaults.timeStampLatestDexcomShareUploadedBgReading)] where isSent {
+            if isAutomatic {
+                // The iPhone's own row counts as sent once its upload has come that far. Then it also corrects it.
+                guard row.isAutomaticWatchReading || row.timeStamp > lastUpload ?? .distantPast else { continue }
+                // A late message can be about the address before a change. The new one then gets the reading, at worst twice.
+                guard row.watchReceivedAt ?? .distantFuture > savedState(of: service)?.changedAt ?? .distantPast else { continue }
+            }
+            row[keyPath: sentFlag(of: service)] = true
+        }
+    }
+
     /// The flags belong to one address or account. When there is another one, it gets the readings, too. Returns the rows and the
     /// iPhone's own uploads that this destination has, or nil when that is not certain now.
     /// `beforeImport`: the first readings are about to arrive.
@@ -83,7 +101,7 @@ class BgReadingsAccessor: ObservableObject {
         let defaults = UserDefaults.standard
         let key = Self.stateKey(of: service)
         guard let rows = try? automaticOrSentReadings(since: earliest) else { return nil }
-        let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) }
+        let saved = Self.savedState(of: service)
         guard saved != nil || beforeImport || rows.contains(where: \.isAutomaticWatchReading) else { return ([], [], .distantPast) }
         let digest = destination.sha256()
         var state = saved ?? .init(destination: digest)

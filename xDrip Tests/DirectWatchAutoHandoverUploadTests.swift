@@ -680,7 +680,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// The iPhone recovered a reading itself, then the Watch delivers its live copy of the same minute. It stays the iPhone's.
     func testAReadingTheIPhoneRecoveredFirst() async throws {
-        for watchSent in [true, false] {
+        for (watchSent, isAdjusted, hasEnded) in [(true, false, false), (false, false, false), (true, true, false), (true, false, true)] {
             try startOver()
             defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(60)
             defaults.timeStampLatestDexcomShareUploadedBgReading = minutesAgo(60)
@@ -690,8 +690,17 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
             collect(20)
             try await watchUploads()
             StubServer.mode = .up
-            try await syncAll()
+            if isAdjusted { readings[0].watchAdjustment = .init(algorithmVersion: WatchReadingAdjustment.currentAlgorithmVersion, adjustedValue: 110) }
+            if hasEnded {
+                // The import for a sensor that was stopped.
+                _ = try RootApplicationCoordinator.insertEarlierWatchReadings(readings.map(watch.forPhone), sensorID: sensor.id, deviceName: "test",
+                                                                              receivedAt: Date(), context: core.mainManagedObjectContext)
+                XCTAssertTrue(core.saveChangesSynchronously())
+            } else {
+                try await syncAll()
+            }
             try await phoneUploads()
+            XCTAssertEqual(row.watchAdjustedValue != nil, isAdjusted)
             XCTAssertFalse(row.isAutomaticWatchReading)
             XCTAssertEqual([row.watchNightscoutOwned, row.watchDexcomShareOwned], [watchSent, watchSent])
             for dates in [Array(StubServer.nightscout.keys), Array(StubServer.share)] {

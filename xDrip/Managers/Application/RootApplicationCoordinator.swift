@@ -1212,10 +1212,8 @@ import AppIntents
         for (reading, bounds) in entries {
             let idPrefix = BgReading.automaticWatchIDPrefix(for: reading)
             if let row = existing.first(where: { bounds.contains($0.timeStamp) && $0.canBeReading(withIDPrefix: idPrefix) }) {
-                if row.valueIsFromWatch {
-                    if reading.watchNightscoutOwned == true { row.watchNightscoutOwned = true }
-                    if reading.watchDexcomShareOwned == true { row.watchDexcomShareOwned = true }
-                }
+                BgReadingsAccessor.markAsSent(row, nightscout: reading.watchNightscoutOwned == true, dexcomShare: reading.watchDexcomShareOwned == true,
+                                              isAutomatic: true)
                 rows.append(row)
                 continue
             }
@@ -1482,18 +1480,8 @@ import AppIntents
                             newReadingCreated = true
                             statisticsManager?.invalidate()
                         }
-                        // After an automatic handover, the iPhone uploads and corrects its own copy itself, unless a service got the
-                        // Watch's copy before the iPhone's upload came that far.
-                        let isShared = matchingReading.isAutomaticWatchReading || glucose.automaticWatchIDPrefix == nil
-                        func isStillToSend(after lastUpload: Date?) -> Bool {
-                            matchingReading.watchAdjustedValue == nil && matchingReading.timeStamp > lastUpload ?? .distantPast
-                        }
-                        if glucose.watchNightscoutOwned, isShared || isStillToSend(after: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading) {
-                            matchingReading.watchNightscoutOwned = true
-                        }
-                        if glucose.watchDexcomShareOwned, isShared || isStillToSend(after: UserDefaults.standard.timeStampLatestDexcomShareUploadedBgReading) {
-                            matchingReading.watchDexcomShareOwned = true
-                        }
+                        BgReadingsAccessor.markAsSent(matchingReading, nightscout: glucose.watchNightscoutOwned, dexcomShare: glucose.watchDexcomShareOwned,
+                                                      isAutomatic: glucose.automaticWatchIDPrefix != nil)
                     } else if duplicateReading, !glucose.valueIsFromWatch, allowsSharedCollection,
                               matchingReading?.recordPhoneCollection(isBackfill: glucose.isHistoricalCollection) == true {
                         collectionProvenanceChanged = true
