@@ -1587,6 +1587,19 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(minutes(StubServer.share), [20])
     }
 
+    /// Its time can be some seconds apart from the Watch's copy, which Nightscout has.
+    func testSmoothingAddsNoSecondEntryForAReadingTheWatchSent() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        let (recovered, own) = (ownRow(20, isLive: false), ownRow(10))
+        XCTAssertTrue(core.saveChangesSynchronously())
+        BgReadingsAccessor.markAsSent(recovered, nightscout: true, dexcomShare: false, isAutomatic: true)
+        defaults.timeStampLatestNightscoutUploadedBgReading = minutesAgo(5)
+        nightscout.replaceBgReadingsInNightscout(bgReadings: [recovered, own])
+        try await settle()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [10])
+    }
+
     func testAReadingOfAManualHandoverStaysWithTheWatchAfterAnAddressChange() async throws {
         defaults.uploadReadingstoDexcomShare = false
         XCTAssertTrue(nightscout.checkAutomaticDestination())

@@ -475,8 +475,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             if reading.isAutomaticWatchReading { return isDestinationChecked && reading.watchNightscoutOwned }
             return !(reading.watchNightscoutOwned && reading.watchAdjustedValue != nil)
         }
+        // A correction would become a second entry next to the one of the Watch.
+        let sentByWatch = BgReadingsAccessor.sentByWatch(to: .nightscout)
         let bgReadingsToReplace = bgReadings
-            .filter { !NightscoutImportService.isImportedBgReadingID($0.id) }
+            .filter { !NightscoutImportService.isImportedBgReadingID($0.id) && !sentByWatch.contains($0.timeStamp) }
             .filter(iPhoneCanRewrite)
             .sorted { $0.timeStamp < $1.timeStamp }
             .map {
