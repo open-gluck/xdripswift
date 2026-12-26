@@ -303,16 +303,22 @@ final class BluetoothPeripheralDisplayStatusTests: XCTestCase {
         let context = coreDataManager.mainManagedObjectContext
         let sensor = Sensor(startDate: Date(), nsManagedObjectContext: context)
         let libre2 = Libre2(address: UUID().uuidString, name: "test", alias: nil, nsManagedObjectContext: context)
-        libre2.blePeripheral.shouldconnect = false
-        manager.bluetoothPeripherals.append(libre2)
-        manager.bluetoothTransmitters.append(nil)
-        func isUnavailable(_ manager: BluetoothPeripheralManager?) -> Bool {
-            if case .unavailable = DirectWatchLibre2Phone.automaticSensor(manager: manager, readActiveSensor: { sensor }, watchID: "watch") { return true }
+        let earlier = Libre2(address: UUID().uuidString, name: "earlier", alias: nil, nsManagedObjectContext: context)
+        for (entry, serial) in [(libre2, "current"), (earlier, "earlier")] {
+            entry.blePeripheral.sensorSerialNumber = serial
+            entry.blePeripheral.shouldconnect = false
+            manager.bluetoothPeripherals.append(entry)
+            manager.bluetoothTransmitters.append(nil)
+        }
+        func isUnavailable(_ manager: BluetoothPeripheralManager?, savedSerial: String? = "current") -> Bool {
+            if case .unavailable = DirectWatchLibre2Phone.automaticSensor(manager: manager, readActiveSensor: { sensor }, watchID: "watch",
+                                                                          savedSerial: savedSerial) { return true }
             return false
         }
         XCTAssertFalse(isUnavailable(manager), "only turned off")
         manager.deleteBluetoothPeripheral(bluetoothPeripheral: libre2)
-        XCTAssertTrue(isUnavailable(manager))
+        XCTAssertTrue(isUnavailable(manager), "the entry of an earlier sensor doesn't matter")
+        XCTAssertFalse(isUnavailable(manager, savedSerial: nil), "no saved mode")
         XCTAssertFalse(isUnavailable(nil), "during the launch")
     }
 

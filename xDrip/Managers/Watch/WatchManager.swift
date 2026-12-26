@@ -230,7 +230,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             guard let self else { return .unknown }
             return DirectWatchLibre2Phone.automaticSensor(
                 manager: self.bluetoothPeripheralManager, readActiveSensor: { try self.sensorsAccessor.activeSensor() },
-                watchID: DirectWatchSingleLinkPhoneCoordinator.selectedWatchID(for: self.session))
+                watchID: DirectWatchSingleLinkPhoneCoordinator.selectedWatchID(for: self.session),
+                savedSerial: self.autoHandover.savedSerial)
         }
         autoHandover.isManualHandoverActive = { DirectWatchSettings.requiresLibreReturnBeforePhoneConnection }
         autoHandover.hasOtherSetup = { DirectWatchSettings.configuration != nil }

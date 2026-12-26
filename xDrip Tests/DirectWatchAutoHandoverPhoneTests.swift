@@ -700,6 +700,24 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertNil(relaunched.settingsProfile)
     }
 
+    /// For example when the user adds the sensor again.
+    func testASensorThatComesBackTurnsTheModeOnAgain() throws {
+        let phone = phone()
+        XCTAssertNil(phone.savedSerial)
+        phone.setOn(true)
+        XCTAssertEqual(phone.savedSerial, "TESTSERIAL")
+        let first = try message().mode
+        sensor = .unavailable
+        phone.refresh()
+        XCTAssertFalse(try message().mode.isEnabled)
+        XCTAssertTrue(phone.isOn, "the choice of the user stays")
+        sensor = .ready(profile())
+        phone.refresh()
+        let second = try message().mode
+        XCTAssertTrue(second.isEnabled)
+        XCTAssertNotEqual(second.generation, first.generation)
+    }
+
     func testTheSavedSensorMustStillBeInUse() {
         let defaults = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
         let profile = profile()
@@ -1285,8 +1303,8 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         (defaults.isMaster, defaults.suppressUnLockPayLoad) = (true, false)
         func failed() throws -> Sensor? { throw CocoaError(.fileReadUnknown) }
         func isUnavailable(_ sensor: DirectWatchAutoHandoverPhone.Sensor) -> Bool { if case .unavailable = sensor { return true } else { return false } }
-        XCTAssertFalse(isUnavailable(DirectWatchLibre2Phone.automaticSensor(manager: nil, readActiveSensor: failed, watchID: "watch")))
-        XCTAssertTrue(isUnavailable(DirectWatchLibre2Phone.automaticSensor(manager: nil, readActiveSensor: { nil }, watchID: "watch")))
+        XCTAssertFalse(isUnavailable(DirectWatchLibre2Phone.automaticSensor(manager: nil, readActiveSensor: failed, watchID: "watch", savedSerial: "1")))
+        XCTAssertTrue(isUnavailable(DirectWatchLibre2Phone.automaticSensor(manager: nil, readActiveSensor: { nil }, watchID: "watch", savedSerial: "1")))
     }
 }
 

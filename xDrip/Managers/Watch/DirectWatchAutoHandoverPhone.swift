@@ -211,6 +211,7 @@ extension DirectWatchAutoHandover {
 
     var isOn: Bool { saved.isOn }
     var isActive: Bool { saved.mode?.isEnabled == true }
+    var savedSerial: String? { Self.profile(of: saved.mode)?.binding.deviceID }
     var watchReport: Auto.WatchReport? { saved.watchReport.flatMap { $0.generation == saved.mode?.generation ? $0 : nil } }
 
     /// The sensor whose settings the Watch needs. After a launch, the name of the sensor is only known once the iPhone sees it, and

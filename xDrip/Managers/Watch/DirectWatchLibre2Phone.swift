@@ -101,8 +101,9 @@ struct DirectWatchSingleLinkSelection {
     }
 
     /// The sensor the automatic handover may use. The iPhone keeps its transmitter, so nothing is captured or stopped here.
+    /// `savedSerial` is the one of the saved mode.
     static func automaticSensor(manager: BluetoothPeripheralManaging?, readActiveSensor: () throws -> Sensor?,
-                                watchID: String?) -> DirectWatchAutoHandoverPhone.Sensor {
+                                watchID: String?, savedSerial: @autoclosure () -> String?) -> DirectWatchAutoHandoverPhone.Sensor {
         let defaults = UserDefaults.standard
         guard defaults.isMaster, !defaults.suppressUnLockPayLoad else { return .unavailable }
         let activeSensor: Sensor?
@@ -112,8 +113,8 @@ struct DirectWatchSingleLinkSelection {
         guard let manager, let watchID else { return .unknown }
         guard let transmitter = manager.getCGMTransmitter() else {
             // Without a transmitter it is turned off, being replaced or removed. Only a removed one is gone from the store.
-            let saved = try? sensor.managedObjectContext?.fetch(Libre2.fetchRequest())
-            return saved?.contains { !$0.usesGen2 } == false ? .unavailable : .unknown
+            guard let savedSerial = savedSerial(), let entries = try? sensor.managedObjectContext?.fetch(Libre2.fetchRequest()) else { return .unknown }
+            return entries.contains { $0.blePeripheral.sensorSerialNumber == savedSerial } ? .unknown : .unavailable
         }
         guard let libre2 = transmitter as? CGMLibre2Transmitter, !libre2.usesGen2, libre2.isWebOOPEnabled() else { return .unavailable }
         guard let binding = binding(for: manager.getBluetoothPeripheral(for: libre2) as? Libre2, sensor: sensor, watchID: watchID),
