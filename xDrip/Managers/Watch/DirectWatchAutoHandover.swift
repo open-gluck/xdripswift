@@ -244,7 +244,27 @@ enum DirectWatchAutoHandover {
             do { return try DirectWatchAutoHandover.load(Anchor.self, from: ageURL) } catch is DecodingError { return nil }
         }
 
-        func saveAge(_ anchor: Anchor) throws { try DirectWatchSettings.writeJSONAtomically(anchor, to: ageURL) }
+        /// `watchMayCompete` while the Watch hasn't confirmed that it stopped, so that its last number can be unknown.
+        func saveAge(_ anchor: Anchor, watchMayCompete: Bool) throws {
+            try DirectWatchSettings.writeJSONAtomically(SavedAge(sensorMinute: anchor.sensorMinute, receivedAt: anchor.receivedAt,
+                                                                 watchMayCompete: watchMayCompete), to: ageURL)
+        }
+
+        /// The age of an earlier sensor that the Watch may have used without telling. Nil for others.
+        func ageWithUnknownNumber() throws -> Anchor? {
+            do {
+                return try DirectWatchAutoHandover.load(SavedAge.self, from: ageURL).flatMap {
+                    $0.watchMayCompete == true ? Anchor(sensorMinute: $0.sensorMinute, receivedAt: $0.receivedAt) : nil
+                }
+            } catch is DecodingError { return nil }
+        }
+
+        /// An anchor with one more field.
+        private struct SavedAge: Codable {
+            let sensorMinute: UInt16
+            let receivedAt: Date
+            var watchMayCompete: Bool?
+        }
 
         /// The only place that answers what this device saved for the sensor. Throws when a file can't be read now.
         func saved() throws -> SavedNumbers {
@@ -463,13 +483,16 @@ enum DirectWatchAutoHandover {
                     loadFailed = false
                 }
                 var number = Int(max(highest, stockNumber)) + 1
-                if let state, state.sensorUID == sensorUID, state.unlockCode == unlockCode {
-                    if let anchor = state.anchor {
-                        switch store.reserve(otherKnownNumber: max(highest, stockNumber), anchor: anchor, at: now, device: .phone) {
-                        case .success(let reservation): return .number(reservation.number)
-                        case .failure(let refusal): return .refused(refusal)
-                        }
+                let isCurrent = state?.sensorUID == sensorUID && state?.unlockCode == unlockCode
+                let anchor: Anchor?
+                do { anchor = isCurrent ? state?.anchor : try store.ageWithUnknownNumber() } catch { return .refused(.storage) }
+                if let anchor {
+                    switch store.reserve(otherKnownNumber: max(highest, stockNumber), anchor: anchor, at: now, device: .phone) {
+                    case .success(let reservation): return .number(reservation.number)
+                    case .failure(let refusal): return .refused(refusal)
                     }
+                }
+                if isCurrent {
                     // Only a frame tells the age of a new sensor. The Watch can know it already, from an earlier use of the mode.
                     number += number % 2
                 } else if highest == 0 {
@@ -502,7 +525,7 @@ enum DirectWatchAutoHandover {
                 guard next != state else { return !loadFailed }
                 do {
                     if let state, let anchor = state.anchor, next?.sensorUID != state.sensorUID || next?.unlockCode != state.unlockCode {
-                        try store(state.sensorUID, state.unlockCode).saveAge(anchor)
+                        try store(state.sensorUID, state.unlockCode).saveAge(anchor, watchMayCompete: next != nil)
                     }
                     if let next { try DirectWatchSettings.writeJSONAtomically(next, to: url) } else { try FileManager.default.removeItem(at: url) }
                 } catch { return false }

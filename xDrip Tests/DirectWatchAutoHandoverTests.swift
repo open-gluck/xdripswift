@@ -695,6 +695,35 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         }
     }
 
+    /// Another sensor was scanned by mistake, while the Watch used the first one. The iPhone never heard of the Watch's last number.
+    func testReturningToAnEarlierSensorContinuesWithItsAge() throws {
+        let other = Data([9])
+        for isConfirmed in [false, true] {
+            try withNumbers { directory, numbers in
+                XCTAssertTrue(numbers.turnOn(sensorUID: uid, unlockCode: 42))
+                numbers.frameReceived(sensorMinute: 1_000, sensorUID: uid, at: start)
+                XCTAssertEqual(numbers.next(after: 0, sensorUID: uid, unlockCode: 42, at: start), .number(2_000))
+                if isConfirmed {
+                    XCTAssertTrue(numbers.turnOff())
+                    XCTAssertEqual(numbers.watchIsOff(sensorUID: uid, lastNumber: 2_001), 2_001)
+                }
+                XCTAssertTrue(numbers.turnOn(sensorUID: other, unlockCode: 42))
+                XCTAssertTrue(numbers.turnOff())
+                let relaunched = Auto.PhoneNumbers(directory: directory)
+                guard !isConfirmed else {
+                    XCTAssertEqual(relaunched.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(60)), .number(2_002))
+                    return
+                }
+                XCTAssertEqual(relaunched.next(after: 0, sensorUID: uid, unlockCode: 42, at: at(60)), .number(2_120))
+                // The Watch stopped, but nobody knows its last number for the first sensor.
+                XCTAssertNotNil(relaunched.watchIsOff(sensorUID: other, lastNumber: 5))
+                XCTAssertEqual(relaunched.next(after: 2_120, sensorUID: uid, unlockCode: 42, at: at(61)), .number(2_122))
+                XCTAssertTrue(relaunched.turnOn(sensorUID: uid, unlockCode: 42))
+                XCTAssertEqual(relaunched.next(after: 2_122, sensorUID: uid, unlockCode: 42, at: at(62)), .number(2_124))
+            }
+        }
+    }
+
     /// The mode is off, the sensor is scanned again and the app is relaunched. One file of the numbers is damaged.
     func testADamagedNumberFileNeverLeadsToALowerNumber() throws {
         for (isReservation, knowsAge, startDate) in [(true, true, nil), (false, true, nil), (false, false, start), (true, false, start)] as [(Bool, Bool, Date?)] {
