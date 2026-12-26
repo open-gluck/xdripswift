@@ -38,6 +38,7 @@ public class HealthKitManager: NSObject {
     
     /// Main-thread-only timestamps currently being written to HealthKit to prevent overlap across runs.
     private var timeStampsOfBgReadingsCurrentlyBeingSaved = Set<Date>()
+    private var completedSaves = 0
 
     /// Main-thread-only replacement IDs and their latest requested values. Persist them so
     /// a locked phone or a restart cannot strand corrections outside the smoothing window.
@@ -254,9 +255,12 @@ public class HealthKitManager: NSObject {
             HKQuery.predicateForSamples(withStart: first.addingTimeInterval(-spacing), end: last.addingTimeInterval(spacing), options: []),
             HKQuery.predicateForObjects(from: HKSource.default())
         ])
+        let savesBefore = completedSaves
         healthStore.execute(HKSampleQuery(sampleType: bloodGlucoseType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                // The result can miss what was stored during the query.
+                guard self.completedSaves == savesBefore else { return self.retryPendingBgReplacements() }
                 guard let samples, error == nil else {
                     trace("failed query healthkit BG readings around those of the Watch, error = %{public}@", log: self.log, category: ConstantsLog.categoryHealthKitManager, type: .error, error?.localizedDescription ?? "missing query results")
                     return
@@ -446,6 +450,7 @@ public class HealthKitManager: NSObject {
                     guard let self = self else { return }
                     self.timeStampsOfBgReadingsCurrentlyBeingSaved.remove(timeStampLastReadingToUpload)
                     if success {
+                        self.completedSaves += 1
                         // A newer smoothing pass may have arrived during this operation.
                         // Clear only the value we actually saved; leave newer corrections queued.
                         if !shouldUpdateLatestTimeStamp, self.pendingHealthKitReplacements[bgReading.id] == valueToStore {
