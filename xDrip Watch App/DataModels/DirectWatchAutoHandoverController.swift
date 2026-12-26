@@ -305,7 +305,9 @@ extension DirectWatchAutoHandover {
 
     /// `knownPeripheralID` must belong to the sensor of the message. `isAllowed` is as above.
     func receive(_ message: Auto.PhoneMessage, settings: Settings?, knownPeripheralID: UUID?, isAllowed: Bool?) {
-        guard let isAllowed else { return write("message ignored, the storage of the readings doesn't work now") }
+        // An "off" needs no storage.
+        guard isAllowed != nil || !message.mode.isEnabled else { return write("message ignored, the storage of the readings doesn't work now") }
+        let isAllowed = isAllowed ?? false
         retryLoading()
         let now = now()
         let mode = message.mode

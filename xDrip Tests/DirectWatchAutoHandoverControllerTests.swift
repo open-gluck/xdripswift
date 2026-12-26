@@ -917,7 +917,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             relaunched.launch(isAllowed: nil)
             if isUnreadable { try setReadable(true, stateURL) }
             relaunched.foreground()
-            receive(message(mode, revision: 5, isEnabled: false), by: relaunched, isAllowed: nil)
+            receive(message(mode, revision: 5), by: relaunched, isAllowed: nil)
             relaunched.background()
             XCTAssertTrue(relaunched.isEnabled)
             XCTAssertEqual(radios.count, count)
@@ -925,6 +925,22 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
             relaunched.launch(isAllowed: true)
             XCTAssertEqual(radios.count, count + 1)
         }
+    }
+
+    /// The readings can't be saved, but the user turned the mode off on the iPhone.
+    func testAnOffWorksWhileTheStorageOfTheReadingsFails() throws {
+        let controller = try started()
+        connect(0)
+        frame(0)
+        let mode = try savedRecord().mode
+        receive(message(mode, revision: 5), by: controller, isAllowed: nil)
+        XCTAssertTrue(controller.isEnabled)
+        receive(message(mode, revision: 0, isEnabled: false), by: controller, isAllowed: nil)
+        XCTAssertTrue(controller.isEnabled, "an older one")
+        receive(message(mode, revision: 6, isEnabled: false), by: controller, isAllowed: nil)
+        XCTAssertFalse(controller.isEnabled)
+        XCTAssertFalse(radio.mayUnlock)
+        XCTAssertFalse(try savedRecord().mode.isEnabled)
     }
 
     /// The app can end after the first save, and then continues with what is in it.
