@@ -91,7 +91,10 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
     /// The caller saves the grant before invoking this method. The stock initializer starts its Bluetooth central.
     func start() -> Bool {
         guard transmitter == nil else { return true }
-        guard retiringTransmitter == nil, let known = Self.highestNumber(for: profile) else { return false }
+        guard retiringTransmitter == nil else { return false }
+        // Also when a file can't be read now, because the iPhone has let go already. The transmitter checks both files before it unlocks.
+        let known = Self.highestNumber(for: profile) ?? max(
+            Self.numberStore(for: profile).highestReadable(), DirectWatchAutoHandover.liveWatchNumber(sensorUID: profile.sensorUID))
         let defaults = UserDefaults.standard
         defaults.libreSensorUID = profile.sensorUID
         defaults.librePatchInfo = profile.patchInfo
@@ -124,11 +127,13 @@ final class DirectWatchLibre2Radio: DirectWatchSingleLinkRadio, DirectWatchSingl
               let stored = defaults.libre1DerivedAlgorithmParameters,
               let expected = try? encoder.encode(profile.parameters),
               (try? encoder.encode(stored)) == expected else { return nil }
-        let store = DirectWatchAutoHandover.NumberStore(directory: counterURL(for: profile).deletingLastPathComponent(),
-                                                        sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
-        let reserved = max(counter, store.highestReadable())
+        let reserved = max(counter, numberStore(for: profile).highestReadable())
         guard profile.acceptsUnlockCounter(reserved) else { return nil }
         return reserved
+    }
+
+    nonisolated private static func numberStore(for profile: DirectWatchLibre2Profile) -> DirectWatchAutoHandover.NumberStore {
+        .init(directory: counterURL(for: profile).deletingLastPathComponent(), sensorUID: profile.sensorUID, unlockCode: profile.unlockCode)
     }
 
     nonisolated fileprivate static func counterURL(for profile: DirectWatchLibre2Profile) -> URL {
