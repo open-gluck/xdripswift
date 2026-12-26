@@ -23,6 +23,7 @@ import Security
     private static let credentialsKey = DirectWatchUploadSettings.dexcomShareCredentialsKey
     private static let keychainService = "xdrip.directWatch.dexcomShare"
     private static let maximumPendingReadings = 2016
+    private static let lookback: TimeInterval = 8 * 60 * 60
 
     var isReady: Bool { uploadStatus?.isReady == true }
     var pendingCount: Int { uploadStatus?.pending ?? 0 }
@@ -96,6 +97,7 @@ import Security
     private var storageReadFailed = false
     private var session: (account: Account, id: String)?
     private var retryTask: Task<Void, Never>?
+    private var pause = DirectWatchUploadPause()
     private var uploadStatus: DirectWatchUploadServiceStatus?
 
     // MARK: - Initialization
@@ -212,6 +214,7 @@ import Security
         diagnose("Configuration applied: enabled=\(next.enabled), scheduleActive=\(scheduleIsActive), pending=\(pendingCount)")
         let saved = save()
         if requirePersistence, !saved { store.credentialSaveFailedForRevision = next.revision }
+        pause.allowAttempt()
         publish()
         uploadNextReading()
         return saved || !requirePersistence
@@ -250,7 +253,7 @@ import Security
               let baseURL = configuration.baseURL, let username = configuration.username,
               let serialNumber = configuration.serialNumber, !serialNumber.isEmpty,
               let credentials = loadCredentials(baseURL: baseURL, username: username),
-              let collectedAt, collectedAt >= configuration.enabledSince,
+              let collectedAt, isAutomatic == true || collectedAt >= configuration.enabledSince,
               store.deliveries[id] == nil else { return false }
         guard canAcceptNewReading else {
             store.lastError = "Dexcom Share upload queue is full"
@@ -273,6 +276,7 @@ import Security
             publish()
             return false
         }
+        pause.allowAttempt()
         return true
     }
 
@@ -322,8 +326,18 @@ import Security
 
     // MARK: - Delivery
 
+    /// Like the iPhone, which only sends the last eight hours. The iPhone still gets the older ones.
+    private func dropOldAutomaticDeliveries() {
+        let earliest = Date(timeIntervalSinceNow: -Self.lookback)
+        let old = store.deliveries.filter { $0.value.isAutomatic == true && $0.value.uploadedAt == nil && $0.value.payload.date < earliest }
+        guard !old.isEmpty else { return }
+        giveBack(Set(old.keys))
+    }
+
     private func uploadNextReading() {
-        guard !isUploading, let configuration = store.configuration, configuration.enabled,
+        guard !isUploading else { return }
+        dropOldAutomaticDeliveries()
+        guard pause.isOver(), let configuration = store.configuration, configuration.enabled,
               configuration.revision != store.credentialSaveFailedForRevision,
               configuration.scheduleIsOn(at: .now), let delivery = nextDelivery(configuration: configuration) else { return }
         guard let credentials = loadCredentials(baseURL: delivery.baseURL, username: delivery.username) else {
@@ -419,6 +433,17 @@ import Security
             body: body, query: [URLQueryItem(name: "sessionId", value: sessionID)])
     }
 
+    private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            let answer = try await sendRequest(request)
+            pause.requestEnded(hasAnswer: true)
+            return answer
+        } catch {
+            pause.requestEnded(hasAnswer: false)
+            throw error
+        }
+    }
+
     private func request(_ delivery: Delivery, revision: Double, path: String, body: [String: Any]? = nil,
                          query: [URLQueryItem] = [], authentication: Bool = false) async throws -> Data {
         try requireCurrentConfiguration(revision, delivery: delivery)
@@ -443,7 +468,7 @@ import Security
         diagnose("POST \(path) started: measuredAt=\(measuredAt)")
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await sendRequest(request)
+            (data, response) = try await send(request)
         } catch {
             diagnose("POST \(path) failed: measuredAt=\(measuredAt), error=\(Self.diagnosticCode(error))")
             throw error
@@ -530,7 +555,7 @@ import Security
                       && mayDeliver($0.payload.sampleID, configuration: configuration)
               })
                 .min(by: { ($0.retryAt ?? .distantPast) < ($1.retryAt ?? .distantPast) }) else { return }
-        let retryDelay = max(1, (next.retryAt ?? .now).timeIntervalSinceNow)
+        let retryDelay = max(1, max(next.retryAt ?? .now, pause.until ?? .now).timeIntervalSinceNow)
         let delay = configuration.scheduleIsOn(at: .now) ? min(retryDelay, DirectWatchUploadRetry.maximumDelay)
             : DirectWatchUploadRetry.scheduleCheckInterval
         retryTask = Task { [weak self] in

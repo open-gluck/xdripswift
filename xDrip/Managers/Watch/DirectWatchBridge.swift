@@ -391,6 +391,22 @@ enum DirectWatchUploadRetry {
     }
 }
 
+/// Without a network, every waiting reading would fail on its own. One attempt is enough to notice whether it is back.
+struct DirectWatchUploadPause {
+    private var failures = 0
+    private(set) var until: Date?
+
+    mutating func requestEnded(hasAnswer: Bool, at now: Date = .now) {
+        failures = hasAnswer ? 0 : failures + 1
+        until = hasAnswer ? nil : now.addingTimeInterval(min(15 * 60, DirectWatchUploadRetry.delay(afterFailures: failures)))
+    }
+
+    /// For a new reading or changed settings.
+    mutating func allowAttempt() { until = nil }
+
+    func isOver(at now: Date = .now) -> Bool { DirectWatchUploadRetry.isDue(until, at: now) }
+}
+
 enum DirectWatchServiceReadingStatus: Equatable {
     case disabled, notTracked, pending, uploaded, error
 }

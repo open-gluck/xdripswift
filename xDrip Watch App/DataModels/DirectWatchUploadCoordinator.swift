@@ -216,7 +216,8 @@ import Foundation
                                                  dexcomShare: isLeftOut(\.watchDexcomShareOwned, spacing?.dexcomShareMinutes))
         // The iPhone can have the same history with other times.
         guard !reading.isWatchBackfill else { return leftOut }
-        let collectedAt = reading.watchCollectedAt ?? .distantPast
+        // It was collected now, so after the uploads were turned on. The clock can have been set back since then.
+        let collectedAt = Date.distantFuture
         let previous: () -> DirectWatchBgReading? = {
             readings.first { $0.timeStamp < reading.timeStamp && $0.physicalSensorSessionId == reading.physicalSensorSessionId }
         }

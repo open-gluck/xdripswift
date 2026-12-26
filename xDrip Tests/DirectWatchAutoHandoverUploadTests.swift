@@ -9,7 +9,7 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         .nightscoutEnabled, .nightscoutUrl, .nightscoutPort, .nightscoutAPIKey, .nightscoutToken, .isMaster, .masterUploadDataToNightscout,
         .timeStampLatestNSUploadedBgReadingToNightscout, .nightscoutUseSchedule, .nightscoutSchedule, .storeFrequentReadingsInNightscout,
         .uploadReadingstoDexcomShare, .dexcomShareAccountName, .dexcomSharePassword, .dexcomShareUploadSerialNumber, .useUSDexcomShareurl,
-        .dexcomShareUploadUseSchedule, .timeStampLatestDexcomShareUploadedBgReading, .transmitterTypeAsString, .useFiveMinuteReadings,
+        .dexcomShareUploadUseSchedule, .dexcomShareUploadSchedule, .timeStampLatestDexcomShareUploadedBgReading, .transmitterTypeAsString, .useFiveMinuteReadings,
         .fiveMinuteReadingsStartTimeStamp, .postProcessingStartTimeStamp, .postProcessingSourceContextIdentifier, .activeSensorStartDate,
         .enableAdjustment, .enableGlucoseAdjustment, .enableCurveAdjustment, .enableSmoothing, .enableLatestReadingSmoothing
     ]
@@ -1675,21 +1675,82 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         XCTAssertEqual(watch.nightscoutUploader.pendingCount, 0)
     }
 
-    /// The address changes while the Watch waits for an answer, which is then lost.
-    func testTheWatchDoesNotAskTheOldAddressAfterAChange() async throws {
-        defaults.uploadReadingstoDexcomShare = false
+    /// The address or the password changes while the Watch waits for an answer, which is then lost.
+    func testTheWatchDoesNotAskWithTheOldSettingsAfterAChange() async throws {
+        for changesAddress in [true, false] {
+            try startOver()
+            defaults.uploadReadingstoDexcomShare = false
+            sendSettings()
+            StubServer.holdsWatch = true
+            collect(10)
+            for _ in 0..<40 where StubServer.held < 1 { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertEqual(StubServer.held, 1)
+            StubServer.mode = .answerLost
+            if changesAddress { defaults.nightscoutUrl = "https://second.invalid" } else { defaults.nightscoutAPIKey = "changed" }
+            sendSettings()
+            StubServer.holdsWatch = false
+            try await settle()
+            XCTAssertEqual(StubServer.nightscoutPosts.count, 1)
+            XCTAssertEqual(StubServer.requests, 1, "it asked whether the reading had arrived")
+            defaults.nightscoutUrl = "https://first.invalid"
+        }
+    }
+
+    /// The Watch is alone for a while. Each waiting reading would fail on its own.
+    func testWithoutANetworkTheWatchTriesOnlyOnce() async throws {
+        defaults.nightscoutUseSchedule = true
+        defaults.nightscoutSchedule = "0"
+        defaults.dexcomShareUploadUseSchedule = true
+        defaults.dexcomShareUploadSchedule = "0"
         sendSettings()
-        StubServer.holdsWatch = true
+        let waiting = (1...20).map { Double($0) * 5 + 5 }
+        for minute in waiting.reversed() { collect(minute) }
+        XCTAssertEqual(StubServer.requests, 0)
+        StubServer.mode = .down
+        defaults.nightscoutUseSchedule = false
+        defaults.dexcomShareUploadUseSchedule = false
+        sendSettings()
+        try await watchUploads()
+        // Nightscout is also asked whether the reading arrived.
+        XCTAssertLessThanOrEqual(StubServer.requestsOfWatch, 3)
+        StubServer.mode = .up
+        collect(5)
+        try await watchUploads()
+        // The two that failed keep their own delay.
+        XCTAssertGreaterThanOrEqual(StubServer.nightscout.count, 20)
+        XCTAssertGreaterThanOrEqual(StubServer.share.count, 20)
+        try await syncAll()
+        assertServer([5] + waiting)
+    }
+
+    func testTheWatchSendsOnlyTheLastEightHoursToDexcomShare() async throws {
+        for minute in [600.0, 20] { collect(minute) }
+        try await watchUploads()
+        assertServer([20, 600], shareExpected: [20])
+        XCTAssertEqual(pending.count, 2)
+    }
+
+    /// The clock was set back after the uploads were turned on.
+    func testUploadsThatWereTurnedOnInTheFuture() async throws {
+        for key in Self.otherKeys where key.hasSuffix("EnabledSince") { defaults.set(Date(timeIntervalSinceNow: 3600), forKey: key) }
+        sendSettings()
         collect(10)
-        for _ in 0..<40 where StubServer.held < 1 { try await Task.sleep(for: .milliseconds(25)) }
-        XCTAssertEqual(StubServer.held, 1)
-        StubServer.mode = .answerLost
+        try await watchUploads()
+        assertServer([10])
+    }
+
+    /// The iPhone recovered the reading itself, and heard that the Watch had sent it. Then the address changes.
+    func testARecoveredReadingOfTheIPhoneAlsoGetsToTheNewAddress() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        let row = ownRow(20, isLive: false)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        BgReadingsAccessor.markAsSent(row, nightscout: true, dexcomShare: false, isAutomatic: true)
+        XCTAssertTrue(row.watchNightscoutOwned)
         defaults.nightscoutUrl = "https://second.invalid"
-        sendSettings()
-        StubServer.holdsWatch = false
-        try await settle()
-        XCTAssertEqual(StubServer.nightscoutPosts.count, 1)
-        XCTAssertEqual(StubServer.requests, 1, "it asked whether the reading had arrived")
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [20])
+        XCTAssertEqual(StubServer.nightscoutHosts, ["second.invalid"])
     }
 
     /// The user removes the password during the first of several requests.
@@ -1810,6 +1871,7 @@ private final class StubServer: URLProtocol {
     private struct State {
         var mode = Mode.up
         var requests = 0
+        var requestsOfWatch = 0
         var nightscout: [Date: (id: String?, json: [String: Any])] = [:]
         var nightscoutPosts: [[Entry]] = []
         var hosts: Set<String> = []
@@ -1847,6 +1909,7 @@ private final class StubServer: URLProtocol {
     static var failsAfterPosts: Int? { get { lock.withLock { state.failsAfterPosts } } set { lock.withLock { state.failsAfterPosts = newValue } } }
     static var held: Int { lock.withLock { state.held } }
     static var requests: Int { lock.withLock { state.requests } }
+    static var requestsOfWatch: Int { lock.withLock { state.requestsOfWatch } }
     static var nightscout: [Date: (id: String?, json: [String: Any])] { lock.withLock { state.nightscout } }
     static var nightscoutPosts: [[Entry]] { lock.withLock { state.nightscoutPosts } }
     static var nightscoutHosts: Set<String> { lock.withLock { state.hosts } }
@@ -1854,6 +1917,7 @@ private final class StubServer: URLProtocol {
     static var sharePosts: [[Date]] { lock.withLock { state.sharePosts } }
 
     @MainActor static func fromWatch(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.withLock { state.requestsOfWatch += 1 }
         if request.httpMethod == "POST", holdsWatch {
             lock.withLock { state.held += 1 }
             while holdsWatch { try await Task.sleep(for: .milliseconds(20)) }
