@@ -1777,8 +1777,10 @@ extension DirectWatchSingleLinkRadio {
         reading.watchNightscoutOwned = ownership.nightscout
         reading.watchDexcomShareOwned = ownership.dexcomShare
         guard commit(reading, updateSession: updateSession) else {
-            // Missing history of the automatic mode changes nothing about the live reading before it, or its alert.
-            if !isAutomatic || !reading.isWatchBackfill { clearNotifications(ConstantsDirectWatch.notificationIDs) }
+            // The automatic mode goes on, so its earlier alerts stay.
+            if !isAutomatic { clearNotifications(ConstantsDirectWatch.notificationIDs) }
+            // A low must be noticed also when it can't be saved.
+            alertIfLow(reading, alerts: alerts)
             return false
         }
         if isAutomatic || ownership.nightscout || ownership.dexcomShare {
@@ -1793,8 +1795,14 @@ extension DirectWatchSingleLinkRadio {
         log("Cloud upload route: measuredAt=\(reading.timeStamp.ISO8601Format()), iPhoneReachable=\(phoneReachable), phoneSyncDisabled=\(phoneSyncDisabled), enabled=\(uploadCoordinator.cloudUploadEnabled), Nightscout(queued=\(queued.nightscout), ready=\(nightscout.isReady), scheduleActive=\(nightscout.scheduleIsActive), pending=\(nightscout.pendingCount)), DexcomShare(queued=\(queued.dexcomShare), ready=\(share.isReady), scheduleActive=\(share.scheduleIsActive), pending=\(share.pendingCount))")
         reportStoredReading(reading)
         updateMissedReadingNotification()
+        alertIfLow(reading, alerts: alerts)
+        sync()
+        return true
+    }
+
+    private func alertIfLow(_ reading: DirectWatchBgReading, alerts: GrantSettings.Alerts?) {
         let now = Date()
-        if let alerts, DirectWatchAlertPolicy.mayNotify(collecting: (collectionIsEnabled || activeSingleLink != nil || autoHandover.isHolding) && !storageFailed,
+        if let alerts, DirectWatchAlertPolicy.mayNotify(collecting: collectionIsEnabled || liveSingleLinkGrant != nil || autoHandover.isHolding,
                                                        lastPhoneContact: lastPhoneContactAt, now: now),
            let alert = DirectWatchAlertPolicy.glucoseAlert(value: reading.effectiveGlucoseInMgDl, measuredAt: reading.timeStamp, now: now,
                 isBackfill: reading.isWatchBackfill,
@@ -1814,8 +1822,6 @@ extension DirectWatchSingleLinkRadio {
                 UserDefaults.standard.set(now, forKey: ConstantsDirectWatch.lastLowAlertKey)
             }
         }
-        sync()
-        return true
     }
 
     private func storedReading(withID id: String) -> DirectWatchBgReading? {
