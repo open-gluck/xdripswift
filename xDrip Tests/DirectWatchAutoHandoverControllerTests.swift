@@ -1096,6 +1096,26 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
         XCTAssertEqual(controller.alerts, alerts(true))
     }
 
+    /// The uploads take the settings before the message is handled.
+    func testSettingsAreComparedWithAStateThatIsReadableAgain() throws {
+        let first = controller()
+        let mode = try record().mode
+        now = at(10)
+        receive(message(mode, measuredAt: at(10)), by: first, settings: .init(alerts: Self.alerts, uploadRevision: 7), knownPeripheralID: UUID())
+        try setReadable(false, stateURL)
+        let relaunched = controller()
+        relaunched.launch(isAllowed: true)
+        XCTAssertFalse(relaunched.acceptsSettings(of: message(mode, measuredAt: at(10))), "what is saved is not known")
+        try setReadable(true, stateURL)
+        XCTAssertFalse(relaunched.acceptsSettings(of: message(mode, measuredAt: at(9))))
+        XCTAssertTrue(relaunched.acceptsSettings(of: message(mode, measuredAt: at(10))))
+        // A damaged file is replaced by the next fresh message.
+        try Data("broken".utf8).write(to: stateURL)
+        let damaged = controller()
+        XCTAssertFalse(damaged.acceptsSettings(of: message(mode, measuredAt: at(8))))
+        XCTAssertTrue(damaged.acceptsSettings(of: message(mode, measuredAt: at(10))))
+    }
+
     func testAStateThatIsReadableAgainContinues() throws {
         _ = try started()
         let data = try Data(contentsOf: stateURL)

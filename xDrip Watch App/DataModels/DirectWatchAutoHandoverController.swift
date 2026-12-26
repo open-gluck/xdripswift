@@ -290,11 +290,17 @@ extension DirectWatchAutoHandover {
     /// Settings of an older message must not replace newer ones, also when it arrives later.
     func acceptsSettings(of message: Auto.PhoneMessage, isComplete: Bool = true) -> Bool {
         guard message.mode.isEnabled else { return false }
-        guard let saved, !loadFailed else { return true }
+        retryLoading()
+        if loadFailed { return isDamaged && isFresh(message) }
+        guard let saved else { return true }
         guard message.mode.revision >= saved.record.mode.revision else { return false }
         guard message.mode.generation == saved.record.mode.generation,
               let settingsAt = [saved.settingsAt, isComplete ? nil : saved.alertsAt].compactMap({ $0 }).max() else { return true }
         return message.sentAt >= settingsAt || settingsAt > now().addingTimeInterval(Auto.Limits.clockTolerance)
+    }
+
+    private func isFresh(_ message: Auto.PhoneMessage) -> Bool {
+        abs(now().timeIntervalSince(message.sentAt)) <= Auto.Limits.messageIsFreshFor
     }
 
     /// `knownPeripheralID` must belong to the sensor of the message. `isAllowed` is as above.
@@ -310,7 +316,7 @@ extension DirectWatchAutoHandover {
         if saved == nil || loadFailed {
             if loadFailed, !isDamaged { return write("message ignored, the saved state can't be read yet") }
             // The damaged state may have been a newer "off".
-            if loadFailed, abs(now.timeIntervalSince(message.sentAt)) > Auto.Limits.messageIsFreshFor {
+            if loadFailed, !isFresh(message) {
                 return write("message ignored, it is too old to replace the state that could not be read")
             }
             // Also for "off", because a lost request can only be cancelled with the sensor's identifier.
