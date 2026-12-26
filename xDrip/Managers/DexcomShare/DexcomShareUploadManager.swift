@@ -371,21 +371,24 @@ struct DexcomShareBackfillReading {
             let destination = config.backfillDestination
             var delivered = backfillReceipts(for: destination, since: earliest)
             var cursor = defaults.timeStampLatestDexcomShareUploadedBgReading
+            var batchRefusal: ShareError?
             if let batch = makeBatch(fromDate, lastConnectionStatusChangeTimeStamp), !batch.readings.isEmpty {
                 let uploadStartedAt = Date()
-                try await postReadings(batch.readings, configuration: config, generation: currentGeneration, token: &token)
-                // Persist the dispositions before advancing the cursor to avoid replaying normal rows as backfill.
-                if !batch.evaluatedWatchReadings.isEmpty {
-                    delivered.formUnion(batch.evaluatedWatchReadings)
-                    saveBackfillReceipts(delivered, for: destination, since: earliest)
-                }
-                cursor = batch.latestReading
-                defaults.timeStampLatestDexcomShareUploadedBgReading = cursor
-                recordUploadSuccess(count: batch.readings.count)
-                trace("Dexcom Share upload accepted: readings=%{public}@ newest=%{public}@ elapsedMs=%{public}@", log: log,
-                      category: ConstantsLog.categoryDexcomShareUploadManager, type: .info,
-                      batch.readings.count.description, batch.latestReading.ISO8601Format(),
-                      Int(Date().timeIntervalSince(uploadStartedAt) * 1_000).description)
+                do {
+                    try await postReadings(batch.readings, configuration: config, generation: currentGeneration, token: &token)
+                    // Persist the dispositions before advancing the cursor to avoid replaying normal rows as backfill.
+                    if !batch.evaluatedWatchReadings.isEmpty {
+                        delivered.formUnion(batch.evaluatedWatchReadings)
+                        saveBackfillReceipts(delivered, for: destination, since: earliest)
+                    }
+                    cursor = batch.latestReading
+                    defaults.timeStampLatestDexcomShareUploadedBgReading = cursor
+                    recordUploadSuccess(count: batch.readings.count)
+                    trace("Dexcom Share upload accepted: readings=%{public}@ newest=%{public}@ elapsedMs=%{public}@", log: log,
+                          category: ConstantsLog.categoryDexcomShareUploadManager, type: .info,
+                          batch.readings.count.description, batch.latestReading.ISO8601Format(),
+                          Int(Date().timeIntervalSince(uploadStartedAt) * 1_000).description)
+                } catch let error as ShareError { batchRefusal = error }
             }
 
             var backfilledCount = 0
@@ -410,7 +413,9 @@ struct DexcomShareBackfillReading {
                     refusal = error
                 }
             }
-            for reading in cursor.map({ $0 >= earliest ? makeBackfill(earliest, $0, delivered) : [] }) ?? [] where !delivered.contains(reading.measuredAt) {
+            // As before, not after a refused batch.
+            let backfill = cursor.map { batchRefusal == nil && $0 >= earliest ? makeBackfill(earliest, $0, delivered) : [] } ?? []
+            for reading in backfill where !delivered.contains(reading.measuredAt) {
                 // A duplicate response can only confirm the one historical value in this request.
                 try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token)
                 delivered.insert(reading.measuredAt)
@@ -422,7 +427,7 @@ struct DexcomShareBackfillReading {
                 trace("Dexcom Share accepted %{public}@ recovered readings",
                       log: log, category: ConstantsLog.categoryDexcomShareUploadManager, type: .info, backfilledCount.description)
             }
-            if let refusal { throw refusal }
+            if let refusal = batchRefusal ?? refusal { throw refusal }
         } catch {
             guard isCurrent(currentGeneration), !(error is CancellationError) else { return }
             state.uploadError = errorMessage(error)

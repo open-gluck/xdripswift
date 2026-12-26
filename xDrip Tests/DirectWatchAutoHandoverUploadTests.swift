@@ -1426,6 +1426,20 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         try await phoneUploads()
         assertServer([20, 30, 39, 50, 60])
     }
+
+    func testARefusedReadingOfTheIPhoneDoesNotHoldBackTheOthersInDexcomShare() async throws {
+        automaticRow(20)
+        let own = ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.neverAccept(own.timeStamp)
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [20])
+        XCTAssertNil(defaults.timeStampLatestDexcomShareUploadedBgReading)
+        XCTAssertNotNil(share.state.uploadError)
+        StubServer.neverAccept()
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [5, 20])
+    }
 }
 
 /// One server for both devices. It keeps one Nightscout entry per time and type, and refuses another `_id` for it. Dexcom
