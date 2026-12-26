@@ -23,6 +23,8 @@ class BgReadingsAccessor: ObservableObject {
 
     // MARK: - public functions
 
+    func saveChanges() { coreDataManager.saveChanges() }
+
 
     /// - Gives 2 latest readings with calculatedValue != 0, minimum time between the two readings specified by minimumTimeIntervalInMinutes
     ///

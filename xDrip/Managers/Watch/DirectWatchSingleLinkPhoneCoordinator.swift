@@ -930,8 +930,7 @@ final class DirectWatchSingleLinkPhoneCoordinator: @unchecked Sendable {
     static func uploadSpacing(_ defaults: UserDefaults = .standard) -> DirectWatchUploadSpacing {
         .init(nightscoutMinutes: defaults.storeFrequentReadingsInNightscout && !defaults.useFiveMinuteReadings
                 ? ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutesFrequentUploads : ConstantsNightscout.minimiumTimeBetweenTwoReadingsInMinutes,
-              dexcomShareMinutes: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes,
-              phoneChooses: defaults.useFiveMinuteReadings)
+              dexcomShareMinutes: ConstantsDexcomShare.minimiumTimeBetweenTwoReadingsInMinutes)
     }
 
     /// One place for manual and automatic handovers, so that both upload to the same services.

@@ -211,8 +211,7 @@ extension DirectWatchSingleLinkRadio {
     ) -> Set<String>? {
         guard !isConfigured, configuration == nil, returnedUploadGrantID == id,
               configurationRevision == revision, uploadCoordinator.allowsReturnedUpload(at: revision) else { return nil }
-        // Readings of an earlier automatic collection can still wait as well.
-        return Set(readings.lazy.filter { ($0.collectionSessionId == id.generation || $0.isAutomatic == true) && $0[keyPath: ownership] == true }.map(\.id))
+        return Set(readings.lazy.filter { $0.collectionSessionId == id.generation && $0[keyPath: ownership] == true }.map(\.id))
     }
 
     var activeSingleLinkSensorStartDate: Date? { activeSingleLink?.radio.sensorStartDate ?? autoHandover.profile?.sensorStartDate }
@@ -2026,7 +2025,7 @@ extension DirectWatchSingleLinkRadio {
     }
 
     private func encodeForPhone(_ readings: some Sequence<DirectWatchBgReading>) -> Data? {
-        DirectWatchBgReading.encodeSyncBatch(readings.map { uploadCoordinator.forPhone($0, spacing: autoHandover.saved?.uploadSpacing) })
+        DirectWatchBgReading.encodeSyncBatch(readings.map { uploadCoordinator.forPhone($0) })
     }
 
     private func queuePendingBatch() {

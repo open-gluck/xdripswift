@@ -3,6 +3,38 @@ import CoreData
 
 public class BgReading: NSManagedObject {
 
+    /// Starts the id of a row that an automatic handover created. For these rows, `watchNightscoutOwned` and
+    /// `watchDexcomShareOwned` only say that the service has the reading, sent by either device.
+    static let automaticWatchIDPrefix = "watch-auto:"
+
+    var isAutomaticWatchReading: Bool { id.hasPrefix(Self.automaticWatchIDPrefix) }
+
+    /// The automatic readings that a service doesn't have and should get, oldest first. `nearby` holds everything around them.
+    /// A reading that is too close to another one is left out. That is not saved, so the next call decides it again.
+    static func automaticReadingsToUpload(_ readings: [BgReading], among nearby: [BgReading], sent: KeyPath<BgReading, Bool>,
+                                          queued: Set<Date> = [], minutesApart: Double) -> [BgReading] {
+        let taken = (nearby.filter { reading in
+            if reading[keyPath: sent] { return true }
+            // The iPhone uploads these itself.
+            return !reading.isAutomaticWatchReading && !reading.isSuppressedByFiveMinuteCadence && reading.calculatedValue > 0
+                && !NightscoutImportService.isImportedBgReadingID(reading.id)
+        }.map(\.timeStamp) + queued).sorted()
+        var next = 0
+        var last = Date.distantPast
+        return readings.filter {
+            $0.isAutomaticWatchReading && !$0[keyPath: sent] && !$0.isSuppressedByFiveMinuteCadence && $0.calculatedValue > 0
+        }.sorted { $0.timeStamp < $1.timeStamp }.filter { reading in
+            while next < taken.count, taken[next] <= reading.timeStamp {
+                last = max(last, taken[next])
+                next += 1
+            }
+            guard reading.timeStamp.timeIntervalSince(last) >= minutesApart * 60,
+                  next == taken.count || taken[next].timeIntervalSince(reading.timeStamp) >= minutesApart * 60 else { return false }
+            last = reading.timeStamp
+            return true
+        }
+    }
+
     func recordWatchAdjustment(_ adjustment: WatchReadingAdjustment) {
         usesWatchCollectedAdjustment = true
         watchAdjustedValue = adjustment.adjustedValue.map { NSNumber(value: $0) }

@@ -209,16 +209,12 @@ import Foundation
 
     private static let phoneAnswerTime: TimeInterval = 45
 
-    /// The reading as the iPhone gets it. For each service it says whether the iPhone has nothing more to do.
-    func forPhone(_ reading: DirectWatchBgReading, spacing: DirectWatchUploadSpacing?) -> DirectWatchBgReading {
+    /// The reading as the iPhone gets it. For each service it says whether it was sent. The iPhone decides on all others.
+    func forPhone(_ reading: DirectWatchBgReading) -> DirectWatchBgReading {
         guard reading.isAutomatic == true else { return reading }
-        func isDone(_ status: DirectWatchServiceReadingStatus, _ isLeftOut: Bool?) -> Bool {
-            if isLeftOut == true { return spacing?.phoneChooses != true }
-            return status == .uploaded
-        }
         var reading = reading
-        reading.watchNightscoutOwned = isDone(nightscoutUploader.readingStatus(forId: reading.id), reading.watchNightscoutOwned)
-        reading.watchDexcomShareOwned = isDone(dexcomShareUploader.readingStatus(forId: reading.id), reading.watchDexcomShareOwned)
+        reading.watchNightscoutOwned = nightscoutUploader.readingStatus(forId: reading.id) == .uploaded
+        reading.watchDexcomShareOwned = dexcomShareUploader.readingStatus(forId: reading.id) == .uploaded
         return reading
     }
 

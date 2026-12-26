@@ -235,7 +235,7 @@ final class DirectWatchAutoHandoverControllerTests: XCTestCase {
 
     func testTheUploadPermissionEndsWithTheMode() throws {
         let controller = controller()
-        let spacing = DirectWatchUploadSpacing(nightscoutMinutes: 4.75, dexcomShareMinutes: 4.75, phoneChooses: false)
+        let spacing = DirectWatchUploadSpacing(nightscoutMinutes: 4.75, dexcomShareMinutes: 4.75)
         receive(message(try record().mode), by: controller, settings: .init(alerts: Self.alerts, uploadRevision: 7, uploadSpacing: spacing), knownPeripheralID: UUID())
         XCTAssertEqual(controller.saved?.uploadRevision, 7)
         XCTAssertEqual(controller.saved?.uploadSpacing, spacing)

@@ -307,8 +307,6 @@ enum DirectWatchUploadService: String, Codable, CaseIterable {
 struct DirectWatchUploadSpacing: Codable, Equatable {
     let nightscoutMinutes: Double
     let dexcomShareMinutes: Double
-    /// With five-minute readings, the iPhone uploads the ones it shows, so it needs all others back.
-    let phoneChooses: Bool
 }
 
 struct DirectWatchUploadRow: Identifiable {

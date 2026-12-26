@@ -843,7 +843,7 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         let result = try XCTUnwrap(insert())
         XCTAssertEqual(result.confirmed, ["0", "1", "2"])
         XCTAssertEqual(result.inserted.map(\.calculatedValue), [100, 101, 102])
-        XCTAssertTrue(result.inserted.allSatisfy { $0.sensor == old && $0.valueIsFromWatch })
+        XCTAssertTrue(result.inserted.allSatisfy { $0.sensor == old && $0.valueIsFromWatch && $0.isAutomaticWatchReading })
         try context.save()
         // The same batch again is confirmed, but adds nothing.
         readings[0].watchNightscoutOwned = true

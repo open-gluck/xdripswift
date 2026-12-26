@@ -1160,7 +1160,9 @@ import AppIntents
                                                                        receivedAt: Date(), context: context) else { continue }
                 // The five-minute setting belongs to the active sensor. `handleSourceContextChanged` turned it off when that one
                 // started, so these rows are not hidden here.
-                takeOverWatchUploads(of: result.rows, among: result.rows)
+                if let first = result.rows.map(\.timeStamp).min(), let last = result.rows.map(\.timeStamp).max() {
+                    takeOverWatchUploads(of: result.rows, among: try context.fetch(Self.requestForUploads(from: first, to: last)))
+                }
                 guard coreDataManager.saveChangesSynchronously() else { continue }
                 saved += result.confirmed
                 guard !result.inserted.isEmpty else { continue }
@@ -1206,6 +1208,7 @@ import AppIntents
             let row = NoCalibrator().createNewBgReading(rawData: reading.mgDl, timeStamp: reading.timeStamp, sensor: sensor, last3Readings: &previous,
                 lastCalibrationsForActiveSensorInLastXDays: &calibrations, firstCalibration: nil, lastCalibration: nil, deviceName: deviceName,
                 nsManagedObjectContext: context)
+            if reading.isAutomatic == true { row.id = BgReading.automaticWatchIDPrefix + row.id }
             row.valueIsFromWatch = true
             row.watchReceivedAt = receivedAt
             row.watchCollectedAt = reading.watchCollectedAt
@@ -1223,26 +1226,19 @@ import AppIntents
         return (entries.map(\.reading.id), inserted, rows)
     }
 
-    private static let uploadNeighbourhood = 5.0
-
-    /// The iPhone uploads what the Watch didn't send. Call this before the rows are confirmed, and before a normal upload.
-    private func takeOverWatchUploads(of rows: [BgReading], among nearby: [BgReading]) {
-        let rows = rows.filter(\.valueIsFromWatch)
-        if UserDefaults.standard.useFiveMinuteReadings { Self.leaveOutReadingsNearSentOnes(rows, among: nearby) }
-        nightscoutSyncManager?.takeOverWatchReadings(rows)
-        healthKitManager?.takeOverWatchReadings(rows)
+    /// Everything that can be too close to a reading in this time.
+    private static func requestForUploads(from first: Date, to last: Date) -> NSFetchRequest<BgReading> {
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@", first.addingTimeInterval(-5 * 60) as NSDate,
+                                        last.addingTimeInterval(5 * 60) as NSDate)
+        return request
     }
 
-    /// With five-minute readings, the iPhone shows other readings than the ones the Watch sent. Those next to them are not
-    /// uploaded as well.
-    static func leaveOutReadingsNearSentOnes(_ rows: [BgReading], among nearby: [BgReading]) {
-        for flag in [\BgReading.watchNightscoutOwned, \BgReading.watchDexcomShareOwned] {
-            let sent = nearby.filter { $0.valueIsFromWatch && $0[keyPath: flag] }.map(\.timeStamp)
-            for row in rows where !row[keyPath: flag] && !row.isSuppressedByFiveMinuteCadence
-                && sent.contains(where: { abs($0.timeIntervalSince(row.timeStamp)) < ConstantsBgSmoothing.fiveMinuteCadenceMinimumTimeBetweenReadingsInMinutes * 60 }) {
-                row[keyPath: flag] = true
-            }
-        }
+    /// The iPhone uploads what the Watch didn't send. Call this before the rows are confirmed, and before a normal upload.
+    /// Dexcom Share finds them itself.
+    private func takeOverWatchUploads(of rows: [BgReading], among nearby: [BgReading]) {
+        nightscoutSyncManager?.takeOverWatchReadings(rows, among: nearby)
+        healthKitManager?.takeOverWatchReadings(rows.filter(\.isAutomaticWatchReading))
     }
 
     private func importActiveSensorReadings(_ readings: [DirectWatchBgReading]) -> [String] {
@@ -1327,11 +1323,7 @@ import AppIntents
         let takeOverUploads = { [self] in
             guard needsTakeOver else { return }
             needsTakeOver = false
-            let nearby = Self.uploadNeighbourhood * 60
-            let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
-            request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@", overlap.fetchBounds.lowerBound.addingTimeInterval(-nearby) as NSDate,
-                                            overlap.fetchBounds.upperBound.addingTimeInterval(nearby) as NSDate)
-            guard let rows = fetchRows(request) else {
+            guard let rows = fetchRows(Self.requestForUploads(from: overlap.fetchBounds.lowerBound, to: overlap.fetchBounds.upperBound)) else {
                 takeOverFailed = true
                 return
             }
@@ -1528,6 +1520,9 @@ import AppIntents
 
                             let deviceName = watchImportSource?.deviceName ?? cgmTransmitter.flatMap { getCGMTransmitterDeviceName(for: $0) }
                             let newReading = calibrator.createNewBgReading(rawData: glucose.glucoseLevelRaw, timeStamp: glucose.timeStamp, sensor: activeSensor, last3Readings: &last3ReadingsForNewReading, lastCalibrationsForActiveSensorInLastXDays: &lastCalibrationsForActiveSensorInLastXDays, firstCalibration: firstCalibrationForActiveSensor, lastCalibration: lastCalibrationForActiveSensor, deviceName: deviceName, nsManagedObjectContext: coreDataManager.mainManagedObjectContext)
+                            if glucose.valueIsFromWatch, automaticDates.contains(glucose.timeStamp) {
+                                newReading.id = BgReading.automaticWatchIDPrefix + newReading.id
+                            }
                             newReading.valueIsFromWatch = glucose.valueIsFromWatch
                             newReading.watchReceivedAt = glucose.watchReceivedAt
                             newReading.watchCollectedAt = glucose.watchCollectedAt
