@@ -1774,7 +1774,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             return payload
         }
         let destination = bgUploadDestination
-        guard await uploadDataAsync(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath),
+        let answer = await withCheckedContinuation { continuation in
+            uploadDataAndGetResponse(dataToUpload: payloads, httpMethod: "POST", path: nightscoutEntriesPath) { data, result in
+                continuation.resume(returning: result.successFull() ? data : nil)
+            }
+        }
+        // Nightscout answers with the saved entries. A login page, for example, also has a successful status.
+        guard let saved = answer.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [Any], saved.count >= payloads.count,
               bgUploadDestination == destination else { return false }
         // During the request it can be hidden or deleted, or get another value, which is then sent again.
         func isGone(_ reading: BgReading) -> Bool {
