@@ -722,6 +722,8 @@ enum DirectWatchAutoHandover {
         var version = DirectWatchAutoHandover.version
         /// The Watch learned of this sensor from a message without alert and upload settings.
         var needsSettings: Bool?
+        /// Like the one of `PhoneMessage`. Reports can arrive late and in another order.
+        var order: Double?
 
         var payload: [String: Any] { DirectWatchAutoHandover.payload(self, key: Self.key) }
         static func decode(_ payload: [String: Any]) -> Self? { DirectWatchAutoHandover.decode(payload, key: key) }

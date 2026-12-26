@@ -478,11 +478,12 @@ extension DirectWatchAutoHandover {
             raiseStockNumber(floor, report.sensorUID)
             write("the Watch confirmed that it stopped, stock unlock numbers continue above \(floor)")
         }
-        if report.state != saved.watchReport?.state || report.version != saved.watchReport?.version {
+        let isOutdated = watchReport?.order.map { $0 > report.order ?? .infinity } ?? false
+        if !isOutdated, report.state != saved.watchReport?.state || report.version != saved.watchReport?.version {
             write("Watch says: \(report.state.rawValue), last number \(report.lastNumber), handover version \(report.version)")
         }
         var next = saved
-        next.watchReport = report
+        if !isOutdated { next.watchReport = report }
         if next != saved { _ = save(next) }
         // The Watch turned it off itself, for another collection that is over now. It only accepts a newer revision.
         if isActive, report.revision == mode.revision, !report.isEnabled, !isManualHandoverActive(), !hasOtherSetup() { return correct(report) }

@@ -1080,7 +1080,7 @@ final class DirectWatchAutoHandoverTests: XCTestCase {
         let request = Auto.MeetingRequest(generation: mode.generation, isFinished: true)
         let answer = Auto.MeetingAnswer(generation: mode.generation, refusal: .glucoseIsLow)
         let report = Auto.WatchReport(generation: mode.generation, revision: 2.5, isEnabled: true, sensorUID: uid, lastNumber: 403,
-                                      state: .holding, version: 99, needsSettings: true)
+                                      state: .holding, version: 99, needsSettings: true, order: 4.5)
         XCTAssertEqual(Auto.PhoneMessage.decode(message.payload), message)
         XCTAssertEqual(Auto.MeetingRequest.decode(request.payload), request)
         XCTAssertEqual(Auto.MeetingAnswer.decode(answer.payload), answer)

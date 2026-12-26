@@ -473,6 +473,25 @@ final class DirectWatchAutoHandoverPhoneTests: XCTestCase {
         XCTAssertNil(phone.status)
     }
 
+    func testALateReportDoesNotReplaceANewerOne() throws {
+        let phone = phone()
+        phone.setOn(true)
+        let mode = try message().mode
+        func receive(_ state: Auto.WatchState, number: UInt16, order: Double?) {
+            var report = report(mode, isEnabled: true, number: number, state: state)
+            report.order = order
+            phone.receive(report)
+        }
+        receive(.released, number: 10_001, order: 2)
+        receive(.holding, number: 10_005, order: 1)
+        XCTAssertEqual(phone.status, .searching)
+        XCTAssertEqual(numbers.highestNumber(sensorUID: uid, unlockCode: 42), 10_005, "its number still counts")
+        receive(.holding, number: 10_005, order: 3)
+        XCTAssertEqual(phone.status, .watchHasSensor)
+        receive(.released, number: 10_005, order: nil)
+        XCTAssertEqual(phone.status, .searching, "an older version sends no order")
+    }
+
     /// While the mode is off, nobody says that the iPhone lost the sensor.
     func testTurningOnAgainDoesNotAssumeThatTheIPhoneStillHasTheSensor() throws {
         let phone = phone()

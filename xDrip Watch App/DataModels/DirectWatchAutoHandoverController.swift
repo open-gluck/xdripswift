@@ -444,7 +444,8 @@ extension DirectWatchAutoHandover {
         let isStopped = !isEnabled && !saved.mayHavePendingRequest && !needsSave && isCertain
         return Auto.WatchReport(generation: mode.generation, revision: mode.revision, isEnabled: !isStopped,
                                 sensorUID: mode.sensorUID, lastNumber: lastNumber, state: state ?? .off,
-                                needsSettings: isEnabled && (saved.settingsAt == nil || hasNoUploadSettings) ? true : nil)
+                                needsSettings: isEnabled && (saved.settingsAt == nil || hasNoUploadSettings) ? true : nil,
+                                order: Auto.PhoneMessage.nextOrder(at: now(), in: defaults))
     }
 
     /// The highest number known for the sensor, for the radio and for the iPhone. Not certain while a file can't be read.
