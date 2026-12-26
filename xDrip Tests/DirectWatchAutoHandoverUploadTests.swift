@@ -1487,6 +1487,8 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
 
     /// Three refused readings end an upload. The next one goes on behind them.
     func testReadingsThatAreNeverAcceptedDoNotStopEachUploadAtTheSamePlace() async throws {
+        DirectWatchRefusedReadings.retryDelay = 0
+        defer { DirectWatchRefusedReadings.retryDelay = 60 * 60 }
         let rows = [60.0, 50, 40, 30, 20].map { automaticRow($0) }
         // Only this one is too close to a refused one.
         automaticRow(39)
@@ -1500,6 +1502,23 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         StubServer.neverAccept()
         try await phoneUploads()
         assertServer([20, 30, 39, 50, 60])
+    }
+
+    func testARefusedReadingIsLeftAloneForAnHour() async throws {
+        let refused = automaticRow(20)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.neverAccept(refused.timeStamp)
+        try await phoneUploads()
+        XCTAssertNotNil(share.state.uploadError)
+        ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        assertServer([5])
+        XCTAssertNil(share.state.uploadError)
+        let requests = StubServer.requests
+        try await phoneUploads()
+        XCTAssertEqual(StubServer.requests, requests)
+        XCTAssertNil(share.state.uploadError)
     }
 
     func testARefusedReadingOfTheIPhoneDoesNotHoldBackTheOthersInDexcomShare() async throws {
@@ -1533,7 +1552,50 @@ final class DirectWatchAutoHandoverUploadTests: XCTestCase {
         StubServer.reportsKnownFirst()
         try await phoneUploads()
         XCTAssertEqual(minutes(StubServer.share), [5, 20, 30])
+        XCTAssertEqual(defaults.timeStampLatestDexcomShareUploadedBgReading, known.timeStamp.addingTimeInterval(-60), "it gets a second chance")
+        try await phoneUploads()
         XCTAssertEqual(defaults.timeStampLatestDexcomShareUploadedBgReading, newest.timeStamp)
+    }
+
+    func testAPassingRefusalNextToAKnownReadingLosesNothing() async throws {
+        defaults.nightscoutEnabled = false
+        let known = ownRow(30)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try await phoneUploads()
+        defaults.timeStampLatestDexcomShareUploadedBgReading = known.timeStamp.addingTimeInterval(-60)
+        let refused = ownRow(10)
+        ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        StubServer.neverAccept(refused.timeStamp)
+        StubServer.reportsKnownFirst()
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [5, 30])
+        StubServer.neverAccept()
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.share), [5, 10, 30])
+        XCTAssertNil(share.state.uploadError)
+    }
+
+    /// The first address still has the entry of the Watch, with the id of the Watch.
+    func testBackAtTheFirstAddressTheReadingsOfTheWatchAreNoConflict() async throws {
+        defaults.uploadReadingstoDexcomShare = false
+        sendSettings()
+        collect(20)
+        try await watchUploads()
+        XCTAssertNotNil(StubServer.nightscout.values.first?.id)
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        let row = ownRow(20, isLive: false)
+        row.timeStamp = try XCTUnwrap(StubServer.nightscout.keys.first)
+        BgReadingsAccessor.markAsSent(row, nightscout: true, dexcomShare: false, isAutomatic: true)
+        ownRow(5)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let first = defaults.nightscoutUrl
+        defaults.nightscoutUrl = "https://second.invalid"
+        XCTAssertTrue(nightscout.checkAutomaticDestination())
+        defaults.nightscoutUrl = first
+        try await phoneUploads()
+        XCTAssertEqual(minutes(StubServer.nightscout.keys), [5, 20])
+        XCTAssertNotNil(defaults.timeStampLatestNightscoutUploadedBgReading)
     }
 
     /// The readings are hidden during their upload, and the address changes while they are being removed from the old one.

@@ -129,8 +129,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     private var bgReadingsReplacementTask: Task<Void, Never>?
     private var bgReadingsReplacementTaskIdentifier: String?
     private var automaticReadingsTask: Task<Void, Never>?
-    /// What this address didn't accept. Each upload goes on with the others, and tries these again once the others are through.
-    private var refusedReadings = (destination: "", dates: Set<Date>())
+    /// What this address didn't accept.
+    private var refusedReadings = (destination: "", readings: DirectWatchRefusedReadings())
     private var bgReadingsReplacementBlocksDirectLiveUpload = false
     private var pendingDirectBgUploadAfterReplacement = false
     private var pendingDirectBgUploadLastConnectionStatusChangeTimeStamp: Date?
@@ -1706,11 +1706,15 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             
             // map readings to dictionaryRepresentation
             let dateFormatter = Date.ISODateFormatter()
+            // After an automatic handover, this address can have some of them from the Watch, with another id. See checkedReadings.
+            let canHaveWatchEntries = BgReadingsAccessor.hasUploadState(for: .nightscout)
             let bgReadingsDictionaryRepresentation = bgReadingsToUpload.map { reading in
                 let trend = bgReadingsAccessor.historicalUploadTrend(for: reading)
-                return reading.dictionaryRepresentationForNightscoutUpload(
+                var payload = reading.dictionaryRepresentationForNightscoutUpload(
                     reuseDateFormatter: dateFormatter, direction: BgReading.slopeName(slope: trend.slope, hidden: trend.hidden)
                 )
+                if canHaveWatchEntries { payload.removeValue(forKey: "_id") }
+                return payload
             }
             
             // store the timestamp of the newest reading in this uploaded batch
@@ -1775,13 +1779,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         guard UserDefaults.standard.nightscoutEnabled, hasNightscoutAccess, shouldAllowNightscoutBgWrites(),
               historicalBgUploadScheduleAllowsWrites else { return false }
         let destination = bgUploadDestination
-        if refusedReadings.destination != destination { refusedReadings = (destination, []) }
+        if refusedReadings.destination != destination { refusedReadings = (destination, .init()) }
         let readings = bgReadingsAccessor.automaticReadingsToUpload(
             to: .nightscout, destination: destination, since: earliestAutomaticReading, lastUpload: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading,
-            minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes, refused: refusedReadings.dates
+            minutesApart: DirectWatchSingleLinkPhoneCoordinator.uploadSpacing().nightscoutMinutes, refused: refusedReadings.readings.dates
         ).prefix(size).map { (reading: $0, value: $0.historicalValue, date: $0.timeStamp) }
         guard !readings.isEmpty else {
-            refusedReadings.dates = []
+            refusedReadings.readings.forgetWhenDue()
             return false
         }
         let formatter = Date.ISODateFormatter()
@@ -1800,7 +1804,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             // Smaller requests find the reading that is to blame, so that it doesn't hold back the others.
             size = readings.count > 1 ? readings.count / 2 : ConstantsNightscout.maxReadingsToUpload
             if readings.count == 1 {
-                refusedReadings.dates.insert(readings[0].date)
+                refusedReadings.readings.insert(readings[0].date)
                 refusals += 1
             }
             return refusals < 3

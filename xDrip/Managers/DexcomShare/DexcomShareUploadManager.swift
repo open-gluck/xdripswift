@@ -59,9 +59,9 @@ struct DexcomShareBackfillReading {
     private var loginTaskID: UUID?
     private var uploadTask: Task<Void, Never>?
     private var needsAnotherUploadPass = false
-    /// Readings of an automatic handover that this account didn't accept. Each upload goes on with the others, and tries these
-    /// again once the others are through.
-    private var refusedReadings = Set<Date>()
+    private var refusedReadings = DirectWatchRefusedReadings()
+    /// Own readings that were refused once when they were sent one by one. That can also be a passing problem.
+    private var refusedOnce = Set<String>()
     /// Invalidates responses started before the account, mode or enable setting changed.
     private var generation = UUID()
     private var configuration: Configuration
@@ -294,7 +294,8 @@ struct DexcomShareBackfillReading {
         uploadTask?.cancel()
         uploadTask = nil
         needsAnotherUploadPass = false
-        refusedReadings = []
+        refusedReadings = .init()
+        refusedOnce = []
         state.reset()
         return true
     }
@@ -396,13 +397,13 @@ struct DexcomShareBackfillReading {
             var refusals = 0
             var refusal: ShareError?
             while refusals < 3 {
-                guard let reading = nextAutomaticReading(destination, earliest, refusedReadings) else {
-                    refusedReadings = []
+                guard let reading = nextAutomaticReading(destination, earliest, refusedReadings.dates) else {
+                    refusedReadings.forgetWhenDue()
                     break
                 }
                 do {
                     let isSent = try await postReadings([reading.payload], configuration: config, generation: currentGeneration, token: &token) {
-                        self.nextAutomaticReading(destination, earliest, self.refusedReadings)?.measuredAt == reading.measuredAt
+                        self.nextAutomaticReading(destination, earliest, self.refusedReadings.dates)?.measuredAt == reading.measuredAt
                     }
                     guard isSent else { continue }
                     reading.markAsSent?()
@@ -461,13 +462,17 @@ struct DexcomShareBackfillReading {
                 break
             } catch let error as ShareError {
                 if error.code == "DuplicateEgvPosted" {
-                    // One known reading refuses the whole request. Sent one by one, the others arrive. One that is never accepted
-                    // must not hold them back.
+                    // One known reading refuses the whole request. Sent one by one, the others arrive. One that is refused gets a
+                    // second chance with the next upload. After that, it must not hold back the others.
+                    var refusal: ShareError?
                     for reading in readings where readings.count > 1 {
                         do {
                             try await postReadings([reading], configuration: config, generation: currentGeneration, token: &token)
-                        } catch let error as ShareError where error.isAboutReadings {}
+                        } catch let error as ShareError where error.isAboutReadings {
+                            if refusedOnce.insert(reading["ST"] as? String ?? "").inserted { refusal = error }
+                        }
                     }
+                    if let refusal { throw refusal }
                     break
                 }
                 if ["SessionNotValid", "SessionIdNotFound"].contains(error.code), !retriedSession {

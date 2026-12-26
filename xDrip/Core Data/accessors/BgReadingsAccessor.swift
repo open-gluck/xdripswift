@@ -75,6 +75,9 @@ class BgReadingsAccessor: ObservableObject {
         service == .nightscout ? \.watchNightscoutOwned : \.watchDexcomShareOwned
     }
 
+    /// Whether a reading of an automatic handover ever arrived for this service.
+    static func hasUploadState(for service: DirectWatchUploadService) -> Bool { savedState(of: service) != nil }
+
     private static func savedState(of service: DirectWatchUploadService) -> ServiceState? {
         UserDefaults.standard.data(forKey: stateKey(of: service)).flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) }
     }
