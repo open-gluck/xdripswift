@@ -215,8 +215,10 @@ private struct WatchAGPProfilePoint {
                 }
                 merged.append((reading.timeStamp, reading.effectiveGlucoseInMgDl, true))
             }
+            // After the clock was set back, readings from before can look newer than the current one, also those of a new chart.
+            let latestPhoneDate = phoneReadingsGeneratedAt > now.timeIntervalSince1970 + 60 ? directWatchCollector.latestMeasurement(at: now) : now.addingTimeInterval(60)
             merged = merged.filter { point in
-                point.date > earliest && (point.fromWatch || !watchOwnedBounds.contains { $0.contains(point.date) })
+                point.date > earliest && (point.fromWatch || point.date <= latestPhoneDate) && (point.fromWatch || !watchOwnedBounds.contains { $0.contains(point.date) })
             }.sorted { $0.date > $1.date }
         }
         let dates = hasWatchSession ? merged.map(\.date) : phoneReadings.dates
@@ -228,11 +230,10 @@ private struct WatchAGPProfilePoint {
         var slopeOrdinal = phoneReadings.slopeOrdinal
         var deltaValueInUserUnit = phoneReadings.deltaValueInUserUnit
         let unitsDiffer = isMgDl != phoneReadings.isMgDl
-        if merged.count > 1, (hasWatchSession && unitsDiffer) || merged.contains(where: { $0.fromWatch }) {
-            let minutes = merged[0].date.timeIntervalSince(merged[1].date) / 60
-            let slope = minutes > 0 ? (merged[0].value - merged[1].value) / minutes : 0
-            slopeOrdinal = DirectWatchGlucoseTrend.classify(slopeMgDlPerMinute: slope).ordinal
-            deltaValueInUserUnit = (merged[0].value - merged[1].value) / (isMgDl ? 1 : 18)
+        if let change = DirectWatchGlucoseTrend.newestChange(in: merged, ignoresPhoneTrend: hasWatchSession && unitsDiffer,
+                                                               isAutomatic: directWatchCollector.showsAutoHandoff) {
+            slopeOrdinal = DirectWatchGlucoseTrend.classify(slopeMgDlPerMinute: change.perMinute).ordinal
+            deltaValueInUserUnit = change.delta / (isMgDl ? 1 : 18)
         } else if unitsDiffer {
             deltaValueInUserUnit = isMgDl ? deltaValueInUserUnit.mmolToMgdl() : deltaValueInUserUnit.mgDlToMmol()
         }
@@ -885,6 +886,7 @@ private struct WatchAGPProfilePoint {
             acknowledgeReadings: directWatchCollector.acknowledgeReadings,
             applyConfiguration: processDirectWatchConfiguration
         )
+        directWatchCollector.receiveAutoHandoff(dictionary)
         if let ids = dictionary["directWatchUnacknowledged"] as? [String] {
             directWatchCollector.deferUnacknowledgedReadings(ids)
         }
@@ -1141,6 +1143,7 @@ extension WatchStateModel: WCSessionDelegate {
                 self.probePhoneLink()
             }
             self.directWatchCollector.sync()
+            self.directWatchCollector.meetSensorIfNeeded()
             // retry AGP requests that were made before the phone became reachable
             self.sendPendingAGPRequestIfPossible()
         }
@@ -1225,6 +1228,14 @@ extension WatchStateModel: WCSessionDelegate {
                 if receipt != nil && request.action != .ready {
                     self.discardSupersededHandoff()
                     self.objectWillChange.send()
+                }
+                if case .started? = receipt, let start = self.directWatchCollector.pendingStart(of: request.id) {
+                    Task { @MainActor in
+                        let isStarted = await start.value
+                        self.directWatchCollector.log("\(diagnostic), acknowledged=\(isStarted), after the automatic handoff")
+                        replyHandler(request.reply(after: isStarted ? receipt : nil))
+                    }
+                    return
                 }
                 self.directWatchCollector.log("\(diagnostic), acknowledged=\(receipt != nil)")
                 replyHandler(request.reply(after: receipt))
