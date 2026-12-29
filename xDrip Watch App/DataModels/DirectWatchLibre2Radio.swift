@@ -621,6 +621,9 @@ private final class DirectWatchAutoHandoffTransmitter: DirectWatchLibre2Diagnost
     private var target: CBPeripheral?
     private var hasConnectedSinceLaunch = false
     private var hasFoundCharacteristics = false
+    /// Hundreds of messages of the iPhone can arrive at once, and each one checks the link. watchOS ends an app that needs more than
+    /// 2 seconds of processor time for them.
+    private var isCheckWaiting = false
 
     init(peripheralID: UUID?, profile: DirectWatchLibre2Profile, anchor: DirectWatchAutoHandoff.Anchor, phoneNumber: UInt16, mayUnlock: Bool,
          radio: DirectWatchLibre2Radio, log: @escaping @MainActor @Sendable (String) -> Void) {
@@ -645,8 +648,13 @@ private final class DirectWatchAutoHandoffTransmitter: DirectWatchLibre2Diagnost
 
     func checkConnection() {
         runOnCentralQueue { [weak self] in
-            guard let self, let target = self.target, self.discoveryManager?.state == .poweredOn else { return }
+            guard let self, !self.isCheckWaiting, let target = self.target, self.discoveryManager?.state == .poweredOn else { return }
+            self.isCheckWaiting = true
             self.report(.requestNeeded(.init(target.state)))
+            // After the controller handled the report, and after the request it may have submitted.
+            DispatchQueue.main.async { [weak self] in
+                self?.runOnCentralQueue { [weak self] in self?.isCheckWaiting = false }
+            }
         }
     }
 
